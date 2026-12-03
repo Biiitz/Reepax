@@ -2516,16 +2516,13 @@ public partial class MainWindow : Window
     {
         var package = GetPackageFromSender(sender);
         if (package == null) return;
-        var packages = ViewModel.GetPackagesForContextAction(package);
-        await ShowChangeDownloadPathDialogAsync(packages);
+        await ViewModel.ChangeContextDownloadPathsAsync(package, ChooseDownloadDestination);
     }
 
-    private async System.Threading.Tasks.Task ShowChangeDownloadPathDialogAsync(DownloadPackage[] packages)
+    private string? ChooseDownloadDestination()
     {
-        if (!ViewModel.CanChangeDownloadPaths(packages)) return;
         var dialog = new Microsoft.Win32.OpenFolderDialog { Title = Loc.Get("Dialog_SelectDownloadDestination") };
-        if (dialog.ShowDialog(this) != true || string.IsNullOrWhiteSpace(dialog.FolderName)) return;
-        await ViewModel.ChangeDownloadPathsAsync(packages, dialog.FolderName);
+        return dialog.ShowDialog(this) == true ? dialog.FolderName : null;
     }
 
     private void CreateGameInstallFolder_MenuItem_Click(object sender, RoutedEventArgs e)

@@ -114,6 +114,23 @@ internal static partial class WindowDownloadFlowWorker
             Assert.Equal(new long?[] { null, firstOffset, secondOffset }, source.Ranges
                 .Where(request => request.File == item.FileName).Select(request => request.Start));
 
+            var otherPackage = new DownloadPackage { Name = "Other selection", IsExpanded = false };
+            var otherItem = new DownloadItem { FileName = "other.bin", OriginalUrl = "https://example.test/other",
+                Status = DownloadStatus.Paused, IsSelected = true };
+            otherPackage.AddItems([otherItem]);
+            queue.Packages.Add(otherPackage);
+            item.IsSelected = true;
+            var opened = new List<string>();
+            main.ViewModel.DefaultBrowserLauncher = uri => opened.Add(uri.AbsoluteUri);
+            await ActivateMenuAsync(item, "Menu_OpenInBrowser");
+            Assert.Equal(new[] { url }, opened);
+            Assert.True(otherItem.IsSelected);
+            otherPackage.IsExpanded = true;
+            opened.Clear();
+            await ActivateMenuAsync(item, "Menu_OpenInBrowser");
+            Assert.Equal(new[] { url, otherItem.OriginalUrl }, opened);
+            queue.Packages.Remove(otherPackage);
+
             // Keep retries queued so that only the menu action can mutate their state.
             queue.ActiveDownloadsCountOverride = () => queue.MaxConcurrentDownloads;
             string md5 = new('a', 32);
@@ -200,9 +217,12 @@ internal static partial class WindowDownloadFlowWorker
                 menu.RaiseEvent(new RoutedEventArgs(ContextMenu.OpenedEvent));
             }
 
-            var action = label == "Menu_RetryWithoutLegacyMd5"
-                ? Assert.Single(menu.Items.OfType<MenuItem>(), entry => Equals(entry.Tag, "RetryWithoutLegacyMd5"))
-                : Assert.IsType<MenuItem>(menu.Items[0]);
+            var action = label switch
+            {
+                "Menu_RetryWithoutLegacyMd5" => Assert.Single(menu.Items.OfType<MenuItem>(), entry => Equals(entry.Tag, "RetryWithoutLegacyMd5")),
+                "Menu_OpenInBrowser" => Assert.Single(menu.Items.OfType<MenuItem>(), entry => Equals(entry.Header, Loc.Get(label))),
+                _ => Assert.IsType<MenuItem>(menu.Items[0])
+            };
             Assert.Equal(Loc.Get(label), action.Header);
             Assert.Equal(Visibility.Visible, action.Visibility);
             string icon = label switch
@@ -212,7 +232,8 @@ internal static partial class WindowDownloadFlowWorker
                 "Menu_RetryWithoutLegacyMd5" => "IconShield",
                 _ => "IconPlay"
             };
-            Assert.Same(main.FindResource(icon), Assert.IsType<System.Windows.Shapes.Path>(action.Icon).Data);
+            if (label != "Menu_OpenInBrowser")
+                Assert.Same(main.FindResource(icon), Assert.IsType<System.Windows.Shapes.Path>(action.Icon).Data);
             if (keyboard)
             {
                 action.Focus();

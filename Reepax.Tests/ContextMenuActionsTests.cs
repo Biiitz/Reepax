@@ -69,6 +69,136 @@ public sealed class ContextMenuActionsTests : IDisposable
     }
 
     [Fact]
+    public async Task ChangePaths_SearchExcludesSelectedHiddenPackages()
+    {
+        var first = AddPackage("Visible First");
+        var second = AddPackage("Visible Second");
+        var hidden = AddPackage("Hidden");
+        first.IsSelected = second.IsSelected = hidden.IsSelected = true;
+        string hiddenDirectory = hidden.SaveDirectory;
+        string hiddenPath = hidden.Items[0].SaveFilePath!;
+        _vm.SearchFilterText = "Visible";
+        Assert.DoesNotContain(hidden, _vm.RootPackages);
+
+        string destination = Path.Combine(_root, "Target");
+        Assert.True(await _vm.ChangeDownloadPathsAsync(_vm.GetPackagesForContextAction(first), destination));
+
+        Assert.Equal(Path.Combine(destination, first.Name), first.SaveDirectory);
+        Assert.Equal(Path.Combine(destination, second.Name), second.SaveDirectory);
+        Assert.Equal(hiddenDirectory, hidden.SaveDirectory);
+        Assert.Equal(hiddenPath, hidden.Items[0].SaveFilePath);
+        Assert.Equal("complete", File.ReadAllText(hiddenPath));
+        Assert.Equal("partial", File.ReadAllText(hiddenPath + ".part"));
+        Assert.Equal("checkpoint", File.ReadAllText(hiddenPath + ".part.segments"));
+        Assert.True(hidden.IsSelected);
+        _vm.ClearSearchFilter();
+        Assert.Contains(hidden, _vm.GetPackagesForContextAction(first));
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, true)]
+    public async Task ChangePaths_RechecksOriginalTargetsAfterFolderDialog(bool hideContext, bool cancel, bool waitForPathGate)
+    {
+        var context = AddPackage("Before After Context");
+        var hiddenAfter = AddPackage("Before Other");
+        var shownAfter = AddPackage("After");
+        context.IsSelected = hiddenAfter.IsSelected = shownAfter.IsSelected = true;
+        _vm.SearchFilterText = "Before";
+        string destination = Path.Combine(_root, "Target");
+        var packages = new[] { context, hiddenAfter, shownAfter };
+        var originals = packages.Select(package => (Package: package, Directory: package.SaveDirectory,
+            Path: package.Items[0].SaveFilePath!)).ToArray();
+
+        string filterAfter = hideContext ? "Before Other" : "After";
+        Task<bool> operation;
+        using (waitForPathGate ? await PackagePathOperationGate.Instance.EnterAsync() : null)
+        {
+            operation = _vm.ChangeContextDownloadPathsAsync(context, () =>
+            {
+                if (!waitForPathGate) _vm.SearchFilterText = filterAfter;
+                return cancel ? null : destination;
+            });
+            if (waitForPathGate)
+            {
+                Assert.False(operation.IsCompleted);
+                _vm.SearchFilterText = filterAfter;
+            }
+        }
+
+        bool moved = await operation;
+        Assert.Equal(!hideContext && !cancel, moved);
+        foreach (var (package, directory, path) in originals)
+        {
+            string expected = moved && package == context ? Path.Combine(destination, package.Name) : directory;
+            string target = Path.Combine(expected, Path.GetFileName(path));
+            Assert.Equal(expected, package.SaveDirectory);
+            Assert.Equal(target, package.Items[0].SaveFilePath);
+            Assert.Equal("complete", File.ReadAllText(target));
+            Assert.Equal("partial", File.ReadAllText(target + ".part"));
+            Assert.Equal("checkpoint", File.ReadAllText(target + ".part.segments"));
+            Assert.True(package.IsSelected);
+        }
+        Assert.Equal(moved, Directory.Exists(destination));
+    }
+
+    [Fact]
+    public async Task ChangePaths_SinglePackageGesturePreservesOtherVisibleSelections()
+    {
+        var clicked = AddPackage("Clicked");
+        var other = AddPackage("Other");
+        clicked.IsSelected = other.IsSelected = true;
+        string otherDirectory = other.SaveDirectory;
+        string otherFile = other.Items[0].SaveFilePath!;
+        string destination = Path.Combine(_root, "Target");
+
+        Assert.True(await _vm.ChangeContextDownloadPathsAsync(clicked, () => destination, includeSelectedPackages: false));
+
+        Assert.Equal(Path.Combine(destination, clicked.Name), clicked.SaveDirectory);
+        Assert.Equal(otherDirectory, other.SaveDirectory);
+        Assert.Equal("complete", File.ReadAllText(otherFile));
+        Assert.Equal("partial", File.ReadAllText(otherFile + ".part"));
+        Assert.Equal("checkpoint", File.ReadAllText(otherFile + ".part.segments"));
+        Assert.True(other.IsSelected);
+    }
+
+    [Fact]
+    public void ResetSorting_StatusFilterExcludesSelectedHiddenPackages()
+    {
+        var visible = AddPackage("Visible");
+        var hidden = AddPackage("Hidden");
+        var previousFilter = _vm.SelectedStatusFilter;
+        try
+        {
+            foreach (var package in new[] { visible, hidden })
+            {
+                package.Items.Add(new DownloadItem { FileName = "another.bin", Status = DownloadStatus.Paused });
+                package.IsSelected = true;
+                _vm.MoveItemAfter(package.Items[0], package.Items[1]);
+            }
+            hidden.Items[0].Status = hidden.Items[1].Status = DownloadStatus.Completed;
+            visible.RecalculateAggregates(force: true);
+            hidden.RecalculateAggregates(force: true);
+            var hiddenOrder = hidden.Items.ToArray();
+            var hiddenIndices = hiddenOrder.Select(item => item.OriginalOrderIndex).ToArray();
+            _vm.SelectedStatusFilter = DownloadStatusFilter.Paused;
+            Assert.Contains(visible, _vm.RootPackages);
+            Assert.DoesNotContain(hidden, _vm.RootPackages);
+
+            Assert.True(_vm.ResetPackageSortingCommand.CanExecute(visible));
+            _vm.ResetPackageSortingCommand.Execute(visible);
+
+            Assert.Equal("data.bin", visible.Items[0].FileName);
+            Assert.Equal(hiddenOrder, hidden.Items);
+            Assert.Equal(hiddenIndices, hidden.Items.Select(item => item.OriginalOrderIndex));
+            Assert.True(hidden.IsSelected);
+        }
+        finally { _vm.SelectedStatusFilter = previousFilter; }
+    }
+
+    [Fact]
     public async Task ChangePaths_MovesSelectedPackagesWithPartialDownloadsAndKeepsUnselectedPackage()
     {
         var first = AddPackage("First");

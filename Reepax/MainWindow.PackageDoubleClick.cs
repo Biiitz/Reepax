@@ -47,7 +47,7 @@ public partial class MainWindow
             switch (action)
             {
                 case PackageDoubleClickAction.ChangeDownloadPath:
-                    await ShowChangeDownloadPathDialogAsync(new[] { package });
+                    await ViewModel.ChangeContextDownloadPathsAsync(package, ChooseDownloadDestination, includeSelectedPackages: false);
                     break;
                 case PackageDoubleClickAction.CreateInstallFolder:
                     ShowCreateInstallFolderDialog(package);

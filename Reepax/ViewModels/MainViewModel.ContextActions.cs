@@ -20,16 +20,21 @@ public partial class MainViewModel
 
     internal DownloadItem[] GetItemsForContextAction(DownloadItem item)
     {
-        if (!Packages.Any(package => package.Items.Contains(item))) return Array.Empty<DownloadItem>();
+        if (SelectedMainTab != AppMainTab.Downloads) return [];
+        var visible = EnumerateVisiblePackages().Where(package => package.IsExpanded)
+            .SelectMany(package => package.Items).ToArray();
+        if (!visible.Contains(item)) return [];
         return item.IsSelected
-            ? Packages.SelectMany(package => package.Items).Where(entry => entry.IsSelected).Distinct().ToArray()
-            : new[] { item };
+            ? visible.Where(entry => entry.IsSelected).Distinct().ToArray()
+            : [item];
     }
 
     internal DownloadPackage[] GetPackagesForContextAction(DownloadPackage package)
     {
-        if (!Packages.Contains(package)) return Array.Empty<DownloadPackage>();
-        return package.IsSelected ? Packages.Where(entry => entry.IsSelected).ToArray() : new[] { package };
+        if (SelectedMainTab != AppMainTab.Downloads) return [];
+        var visible = EnumerateVisiblePackages().ToArray();
+        if (!visible.Contains(package)) return [];
+        return package.IsSelected ? visible.Where(entry => entry.IsSelected).ToArray() : [package];
     }
 
     internal void OpenItemsInDefaultBrowser(DownloadItem item)
@@ -67,7 +72,22 @@ public partial class MainViewModel
         package.ItemsSnapshot.Any(item => item.IsVerifyingIntegrity || DownloadEngine.Instance.IsDownloading(item.Id) ||
             _queueManager.IsItemActive(item));
 
-    internal async Task<bool> ChangeDownloadPathsAsync(DownloadPackage[] packages, string destination)
+    internal async Task<bool> ChangeContextDownloadPathsAsync(DownloadPackage contextPackage, Func<string?> chooseDestination,
+        bool includeSelectedPackages = true)
+    {
+        var packages = GetPackagesForContextAction(contextPackage);
+        if (!includeSelectedPackages && packages.Length > 0) packages = [contextPackage];
+        if (!CanChangeDownloadPaths(packages)) return false;
+        var destination = chooseDestination();
+        if (string.IsNullOrWhiteSpace(destination)) return false;
+
+        // A modal dialog can change which rows are visible. Only keep targets from the original selection.
+        packages = packages.Intersect(GetPackagesForContextAction(contextPackage)).ToArray();
+        return packages.Length > 0 && await ChangeDownloadPathsAsync(packages, destination, contextPackage);
+    }
+
+    internal async Task<bool> ChangeDownloadPathsAsync(DownloadPackage[] packages, string destination,
+        DownloadPackage? contextPackage = null)
     {
         packages = packages.Distinct().ToArray();
         if (!CanChangeDownloadPaths(packages))
@@ -85,6 +105,11 @@ public partial class MainViewModel
         try
         {
             using var lease = await PackagePathOperationGate.Instance.EnterAsync();
+            if (contextPackage != null)
+            {
+                packages = packages.Intersect(GetPackagesForContextAction(contextPackage)).ToArray();
+                if (packages.Length == 0) return false;
+            }
             if (packages.Any(package => !Packages.Contains(package)))
                 throw new InvalidOperationException("The selected packages are no longer available.");
             items = packages.SelectMany(package => package.ItemsSnapshot).Distinct().ToArray();
