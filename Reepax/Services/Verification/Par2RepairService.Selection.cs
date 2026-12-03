@@ -17,7 +17,7 @@ public partial class Par2RepairService
     }
 
     private PackagePar2Selection? SelectPackagePar2(DownloadPackage package, CancellationToken token,
-        IReadOnlyList<IReadOnlyDictionary<string, (ulong Length, byte[] Md5)>>? staleLooseSets = null)
+        IReadOnlyList<IReadOnlyDictionary<string, (ulong Length, byte[] Md5)>>? skippedLooseSets = null)
     {
         var listed = package.ItemsSnapshot
             .Where(item => IsPar2File(item.FileName) || IsPar2File(item.SaveFilePath))
@@ -31,7 +31,7 @@ public partial class Par2RepairService
         if (existing != null) return new(existing);
 
         var listedPaths = listed.Select(item => item.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var loose = FindArchivePar2(package, listedPaths, staleLooseSets, token);
+        var loose = FindArchivePar2(package, listedPaths, skippedLooseSets, token);
         if (loose != null) return loose;
 
         // A listed file still advertises an expected repair step while its download is pending.
@@ -39,7 +39,7 @@ public partial class Par2RepairService
     }
 
     private PackagePar2Selection? FindArchivePar2(DownloadPackage package, HashSet<string> listedPaths,
-        IReadOnlyList<IReadOnlyDictionary<string, (ulong Length, byte[] Md5)>>? staleLooseSets, CancellationToken token)
+        IReadOnlyList<IReadOnlyDictionary<string, (ulong Length, byte[] Md5)>>? skippedLooseSets, CancellationToken token)
     {
         if (package.RequiresRecoveredPathConfirmation || string.IsNullOrWhiteSpace(package.SaveDirectory))
             return null;
@@ -71,7 +71,7 @@ public partial class Par2RepairService
                     metadata.Read(stream, token, requireValidPackets: true);
                     if (!metadata.IsComplete) continue;
                     var targetFiles = metadata.GetTargetFiles(directory);
-                    if (staleLooseSets?.Any(stale => DescribesSameFiles(stale, targetFiles)) == true) continue;
+                    if (skippedLooseSets?.Any(skipped => DescribesSameFiles(skipped, targetFiles)) == true) continue;
                     var targets = targetFiles.Keys;
                     if (!targets.All(target => extractor.IsArchiveFile(target) && archives.Any(archive =>
                         string.Equals(Path.GetDirectoryName(archive), Path.GetDirectoryName(target), StringComparison.OrdinalIgnoreCase) &&
@@ -106,16 +106,20 @@ public partial class Par2RepairService
         first.Count == second.Count && first.All(file => second.TryGetValue(file.Key, out var other) &&
             file.Value.Length == other.Length && file.Value.Md5.AsSpan().SequenceEqual(other.Md5));
 
-    private static async Task<bool> IsStaleLooseSetAsync(DownloadPackage package, string directory,
+    private enum LooseSetEvidence { None, NoExpectedChecksum, Stale }
+
+    private static async Task<LooseSetEvidence> InspectLooseSetAsync(DownloadPackage package, string directory,
         IReadOnlyDictionary<string, (ulong Length, byte[] Md5)> targets, CancellationToken token)
     {
         (string Path, string Checksum)[] expectedChecksums;
         using (await PackagePathOperationGate.Instance.EnterAsync(token))
         {
             var affected = await ConfirmRepairTargetsAsync(package, directory, targets.Keys.ToArray(), token);
-            if (affected == null) return false;
+            if (affected == null) return LooseSetEvidence.None;
             expectedChecksums = GetExpectedChecksums(affected);
         }
+
+        if (expectedChecksums.Length == 0) return LooseSetEvidence.NoExpectedChecksum;
 
         // Only skip the set if none of its targets with a supplied checksum need repair.
         bool conflicts = false;
@@ -127,7 +131,7 @@ public partial class Par2RepairService
                 await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
                     64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
                 if (!await ChecksumVerificationService.Instance.MatchesExpectedChecksumAsync(path, checksum, token))
-                    return false;
+                    return LooseSetEvidence.None;
                 if (!conflicts)
                 {
                     var target = targets[path];
@@ -138,9 +142,9 @@ public partial class Par2RepairService
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                return false;
+                return LooseSetEvidence.None;
             }
         }
-        return conflicts;
+        return conflicts ? LooseSetEvidence.Stale : LooseSetEvidence.None;
     }
 }

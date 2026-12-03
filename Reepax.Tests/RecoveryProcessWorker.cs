@@ -155,6 +155,26 @@ internal static class RecoveryProcessWorker
             await service.RepairAsync(Path.Combine(directory, "data.par2"));
             throw new IOException("The reconstruction finished before the requested crash boundary.");
         }
+        if (boundary is "loose-unconfirmed" or "loose-committed")
+        {
+            string archive = Path.Combine(directory, "repair.zip");
+            var loosePackage = new DownloadPackage { Name = "downloads", SaveDirectory = directory };
+            loosePackage.AddItems([new DownloadItem { FileName = "repair.zip", SaveFilePath = archive, Status = DownloadStatus.Completed }]);
+            QueueManager.Instance.Packages.Add(loosePackage);
+            if (boundary == "loose-committed")
+                Par2RepairService.RepairDecisionSaved = ReportBoundary;
+
+            await Par2RepairService.Instance.ProcessPackagePar2Async(loosePackage, null, null, default, (_, targets) =>
+            {
+                if (targets.Count != 1 || targets[0] != archive) throw new IOException("Unexpected PAR2 confirmation targets.");
+                if (boundary == "loose-unconfirmed") ReportBoundary();
+                return true;
+            });
+            throw new IOException("The loose repair finished before the requested crash boundary.");
+
+            void ReportBoundary() => stop(new(Environment.ProcessId, boundary, false, false, false, 0, null));
+        }
+
         string target = Path.Combine(directory, "repair.bin");
         var package = new DownloadPackage { Name = "Recovery sample", SaveDirectory = directory };
         var item = new DownloadItem { FileName = "repair.bin", SaveFilePath = target, Status = DownloadStatus.Completed };

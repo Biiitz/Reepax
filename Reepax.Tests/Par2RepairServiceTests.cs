@@ -641,6 +641,59 @@ You need 4 more recovery blocks to be able to repair.
     }
 
     [Theory]
+    [InlineData("intact")]
+    [InlineData("damaged")]
+    [InlineData("missing")]
+    public async Task LoosePar2_AutomaticRepairRequiresEvidenceForEachChangedVolume(string secondState)
+    {
+        string directory = Directory.CreateTempSubdirectory("ReepaxPkg_").FullName;
+        try
+        {
+            string first = Path.Combine(directory, "Example.7z.001");
+            string second = Path.Combine(directory, "Example.7z.002");
+            byte[] firstBytes = Enumerable.Range(0, 100).Select(index => (byte)index).ToArray();
+            byte[] secondBytes = Enumerable.Range(100, 100).Select(index => (byte)index).ToArray();
+            File.WriteAllBytes(first, firstBytes);
+            File.WriteAllBytes(second, secondBytes);
+            string parity = await CreateParityAsync(directory, first, second);
+
+            var package = new DownloadPackage { Name = "Example package", SaveDirectory = directory };
+            var firstItem = AddCompletedItem(package, first);
+            firstItem.ExpectedChecksum = Convert.ToHexString(SHA256.HashData(firstBytes));
+            var secondItem = AddCompletedItem(package, second);
+            string? secondFingerprint = secondItem.CalculatedChecksum;
+            byte[] damagedFirst = firstBytes.ToArray();
+            damagedFirst[30] ^= 0x5a;
+            File.WriteAllBytes(first, damagedFirst);
+            byte[] currentSecond = secondBytes.ToArray();
+            if (secondState == "damaged")
+            {
+                currentSecond[30] ^= 0x5a;
+                File.WriteAllBytes(second, currentSecond);
+            }
+            else if (secondState == "missing") File.Delete(second);
+            byte[] unrelated = [8, 5, 3];
+            File.WriteAllBytes(first + ".1", unrelated);
+            var service = new Par2RepairService();
+            Assert.Equal(Par2VerificationStatus.RepairPossible, (await service.VerifyAsync(parity)).Status);
+            var statuses = new List<string>();
+            Assert.True(await service.ProcessPackagePar2Async(package, statuses.Add));
+
+            bool repaired = secondState == "intact";
+            Assert.Equal(repaired ? firstBytes : damagedFirst, File.ReadAllBytes(first));
+            Assert.Equal(secondState != "missing", File.Exists(second));
+            if (secondState != "missing") Assert.Equal(currentSecond, File.ReadAllBytes(second));
+            Assert.Equal(secondFingerprint, secondItem.CalculatedChecksum);
+            Assert.Equal(Loc.Get(repaired ? "Status_Par2Repaired" : "Status_Par2UnconfirmedSetSkipped"), statuses[^1]);
+            Assert.Equal(unrelated, File.ReadAllBytes(first + ".1"));
+            Assert.False(File.Exists(first + ".2"));
+            Assert.Empty(Directory.GetDirectories(directory, ".par2-work-*"));
+            Assert.Empty(Directory.GetFiles(directory, "*.journal", SearchOption.AllDirectories));
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    [Theory]
     [InlineData("changed-part-mismatch")]
     [InlineData("unchanged-part-mismatch")]
     [InlineData("cancel-before-publication")]

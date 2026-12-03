@@ -263,22 +263,66 @@ public sealed class PackagePipelineTests
 
         await fixture.DownloadArchiveAsync();
 
-        Assert.Equal(repairable, await (await fixture.NextExtractionAsync()).WaitAsync(TimeSpan.FromSeconds(20)));
-        Assert.Equal(repairable ? fixture.OriginalArchive : fixture.ServedArchive,
+        bool repairedAutomatically = listed && repairable;
+        Assert.Equal(repairedAutomatically, await (await fixture.NextExtractionAsync()).WaitAsync(TimeSpan.FromSeconds(20)));
+        Assert.Equal(repairedAutomatically ? fixture.OriginalArchive : fixture.ServedArchive,
             File.ReadAllBytes(fixture.Archive.SaveFilePath!));
-        Assert.Equal(repairable ? fixture.Payload : fixture.PreviousOutput, File.ReadAllBytes(fixture.OutputPath));
+        Assert.Equal(repairedAutomatically ? fixture.Payload : fixture.PreviousOutput, File.ReadAllBytes(fixture.OutputPath));
         Assert.Equal(unrelated, File.ReadAllBytes(foreign));
-        Assert.Equal(repairable ? NextTaskStepState.Done : NextTaskStepState.Failed,
+        Assert.Equal(!listed || repairable ? NextTaskStepState.Done : NextTaskStepState.Failed,
             Assert.Single(fixture.Package.NextTaskSteps, step => step.Key == "Par2").State);
-        Assert.Equal(repairable, fixture.Package.IsFullyCompleted);
+        Assert.Equal(repairedAutomatically, fixture.Package.IsFullyCompleted);
+
+        if (listed || !repairable) return;
+
+        var viewModel = new MainViewModel();
+        string archive = fixture.Archive.SaveFilePath!;
+        var previousConfirmation = Reepax.Views.ConfirmDialog.ShowDialogOverrideForTesting;
+        var parity = Directory.GetFiles(fixture.Package.SaveDirectory, "*.par2").ToDictionary(path => path, File.ReadAllBytes);
+        bool approve = false;
+        int prompts = 0;
+        Reepax.Views.ConfirmDialog.ShowDialogOverrideForTesting = () =>
+        {
+            prompts++;
+            Assert.Equal(fixture.ServedArchive, File.ReadAllBytes(archive));
+            Assert.False(File.Exists(archive + ".1"));
+            return approve;
+        };
+        try
+        {
+            await viewModel.Par2RepairPackageCommand.ExecuteAsync(fixture.Package);
+            Assert.Equal(1, prompts);
+            Assert.Contains(Loc.Get("Status_Par2LooseRepairDeclined"), fixture.Package.StatusMessage);
+            Assert.Equal(fixture.ServedArchive, File.ReadAllBytes(archive));
+            Assert.Equal(fixture.PreviousOutput, File.ReadAllBytes(fixture.OutputPath));
+            Assert.Equal(PackagePipelineFixture.Hash(fixture.ServedArchive), fixture.Archive.CalculatedChecksum);
+            Assert.Empty(Directory.GetDirectories(fixture.Package.SaveDirectory, ".par2-work-*"));
+
+            approve = true;
+            await viewModel.Par2RepairPackageCommand.ExecuteAsync(fixture.Package);
+            Assert.Equal(2, prompts);
+            Assert.Equal(Loc.Get("Status_Par2Repaired"), viewModel.StatusSummary);
+            Assert.Equal(fixture.OriginalArchive, File.ReadAllBytes(archive));
+            Assert.Equal(fixture.ServedArchive, File.ReadAllBytes(archive + ".1"));
+            Assert.Null(fixture.Archive.CalculatedChecksum);
+            Assert.True(await fixture.RetryExtractionAsync());
+            Assert.Equal(fixture.Payload, File.ReadAllBytes(fixture.OutputPath));
+            Assert.Equal(fixture.ServedArchive, File.ReadAllBytes(archive + ".1"));
+            Assert.All(parity, entry => Assert.Equal(entry.Value, File.ReadAllBytes(entry.Key)));
+            fixture.AssertUnaffectedFiles();
+        }
+        finally { Reepax.Views.ConfirmDialog.ShowDialogOverrideForTesting = previousConfirmation; }
     }
 
     [Theory]
-    [InlineData("loose")]
-    [InlineData("index-only")]
-    [InlineData("matching-alternative")]
-    [InlineData("listed")]
-    public async Task LocalDownload_PreservesVerifiedArchiveWhenParityTargetsAnOlderVersion(string indexKind)
+    [InlineData("loose", true)]
+    [InlineData("index-only", true)]
+    [InlineData("matching-alternative", true)]
+    [InlineData("listed", true)]
+    [InlineData("loose", false)]
+    [InlineData("index-only", false)]
+    [InlineData("matching-alternative", false)]
+    public async Task LocalDownload_PreservesVerifiedArchiveWhenParityTargetsAnOlderVersion(string indexKind, bool hasExpectedChecksum)
     {
         const string fileName = "example.zip";
         byte[] oldPayload = [2, 3, 5, 7];
@@ -289,6 +333,7 @@ public sealed class PackagePipelineTests
         await using var fixture = await PackagePipelineFixture.CreateForFilesAsync(
             new Dictionary<string, byte[]> { [fileName] = newArchive });
         var item = Assert.Single(fixture.Package.Items);
+        if (!hasExpectedChecksum) item.ExpectedChecksum = null;
         string directory = fixture.Package.SaveDirectory;
         fixture.Package.Name = Path.GetFileName(directory);
         Assert.True(MainViewModel.IsDedicatedPackageDirectory(fixture.Package, directory));
@@ -353,7 +398,7 @@ public sealed class PackagePipelineTests
         Assert.Equal(listed ? 0 : 1, fixture.NotificationCount);
         Assert.Empty(Directory.GetDirectories(directory, ".par2-work-*"));
 
-        if (indexKind == "loose")
+        if (indexKind == "loose" && hasExpectedChecksum)
         {
             var viewModel = new MainViewModel();
             await viewModel.Par2RepairPackageCommand.ExecuteAsync(fixture.Package);

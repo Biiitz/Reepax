@@ -1175,7 +1175,8 @@ public partial class MainViewModel : ObservableObject
             if (!await Services.Verification.Par2RepairService.Instance.ProcessPackagePar2Async(
                 package,
                 msg => package.StatusMessage = msg,
-                pct => package.StatusMessage = Loc.Format("Status_Par2Repairing", pct.ToString("0.0"))))
+                pct => package.StatusMessage = Loc.Format("Status_Par2Repairing", pct.ToString("0.0")),
+                ct: default, confirmLooseRepair: ConfirmLoosePar2Repair))
                 return;
 
             if (package.RequiresArchivePassword)
@@ -1191,6 +1192,14 @@ public partial class MainViewModel : ObservableObject
                 package.SetNextTaskFailed("Par2");
                 StatusSummary = Loc.Get("Status_Par2RepairFailedGeneric");
             }
+        }
+
+        static bool ConfirmLoosePar2Repair(string index, IReadOnlyList<string> targets)
+        {
+            string directory = Path.GetDirectoryName(index)!;
+            string files = string.Join(Environment.NewLine, targets.Select(path => Path.GetRelativePath(directory, path)));
+            return Views.ConfirmDialog.Show(Loc.Get("Dialog_ConfirmLoosePar2Repair_Title"),
+                Loc.Format("Dialog_ConfirmLoosePar2Repair_Message", Path.GetFileName(index), files), isDanger: true);
         }
     }
 

@@ -173,10 +173,13 @@ public sealed partial class ProcessRecoveryTests : IDisposable
     [InlineData("committed-changed")]
     [InlineData("checked-unpublished")]
     [InlineData("checked-committed")]
+    [InlineData("loose-unconfirmed")]
+    [InlineData("loose-committed")]
     public async Task KilledPar2Repair_RestoresOnlyItsProvenBackup(string boundary)
     {
         PrepareDestination();
-        string path = Path.Combine(Downloads, "repair.bin");
+        bool loose = boundary is "loose-unconfirmed" or "loose-committed";
+        string path = Path.Combine(Downloads, loose ? "repair.zip" : "repair.bin");
         byte[] original = Data(32 * 1024, 23);
         File.WriteAllBytes(path, original);
         await Par2RepairServiceTests.CreateParityAsync(Downloads, path);
@@ -187,9 +190,10 @@ public sealed partial class ProcessRecoveryTests : IDisposable
         string unrelated = Path.Combine(Downloads, "other.bin.2");
         File.WriteAllBytes(unrelated, Unaffected);
         string journals = Path.Combine(_directory.FullName, "appdata", "Par2Recovery");
-        bool staged = boundary is "checked-unpublished" or "checked-committed";
-        bool committed = boundary is "committed" or "committed-changed" or "checked-committed";
-        if (staged)
+        bool checkedRepair = boundary is "checked-unpublished" or "checked-committed";
+        bool staged = loose || checkedRepair;
+        bool committed = boundary is "committed" or "committed-changed" or "checked-committed" or "loose-committed";
+        if (checkedRepair)
             File.WriteAllText(Path.Combine(_directory.FullName, "repair.sha256"), Convert.ToHexString(SHA256.HashData(original)));
 
         await using (var child = new RecoveryChildProcess(_directory.FullName, "par2-crash", boundary, "none", 1))
@@ -268,7 +272,8 @@ public sealed partial class ProcessRecoveryTests : IDisposable
             await RecoverAsync();
             Assert.True(File.Exists(path), "The original PAR2 target was not restored.");
             Assert.Equal(committed ? original : damaged, File.ReadAllBytes(path));
-            Assert.False(File.Exists(path + ".2"));
+            if (loose && committed) Assert.Equal(damaged, File.ReadAllBytes(path + ".2"));
+            else Assert.False(File.Exists(path + ".2"));
             Assert.Equal(Unaffected, File.ReadAllBytes(path + ".1"));
             Assert.Equal(Unaffected, File.ReadAllBytes(unrelated));
             if (boundary is "partial" or "locked-target" or "foreign-backup")

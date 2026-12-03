@@ -42,6 +42,7 @@ public class Par2VerifyResult
 public class Par2RepairResult
 {
     public bool Success { get; set; }
+    internal bool UnconfirmedLooseSet { get; init; }
     public int RepairedFilesCount { get; set; }
     public string? ErrorMessage { get; set; }
     public string? RawOutput { get; set; }
@@ -322,7 +323,9 @@ public partial class Par2RepairService
 
     private async Task<Par2RepairResult> RepairCoreAsync(
         string par2FilePath, bool purgeBackups, Action<string>? statusCallback, Action<double>? progressCallback,
-        CancellationToken ct, DownloadPackage? package = null)
+        CancellationToken ct, DownloadPackage? package = null,
+        IReadOnlyDictionary<string, (ulong Length, byte[] Md5)>? looseTargets = null,
+        Func<string, IReadOnlyList<string>, bool>? confirmLooseRepair = null)
     {
         var exePath = ResolvePar2ExecutablePath();
         if (string.IsNullOrEmpty(exePath))
@@ -373,7 +376,8 @@ public partial class Par2RepairService
             using (await PackagePathOperationGate.Instance.EnterAsync(ct))
                 RepairBackupScope.RecoverPending(workingDir);
             repairInput = await Task.Run(() => PackageRepairInput.Open(par2FilePath, workingDir, ct), ct);
-            if (repairInput == null) return UnconfirmedRepairTargets();
+            if (repairInput == null || (looseTargets != null && !DescribesSameFiles(looseTargets, repairInput.TargetFiles)))
+                return UnconfirmedRepairTargets();
             using (package == null ? null : await PackagePathOperationGate.Instance.EnterAsync(ct))
             {
                 if (package != null)
@@ -382,12 +386,16 @@ public partial class Par2RepairService
                     if (affected == null) return UnconfirmedRepairTargets();
                     expectedChecksums = GetExpectedChecksums(affected);
                     ct.ThrowIfCancellationRequested();
-                    foreach (var (_, item) in affected)
-                        item.CalculatedChecksum = null;
+                    if (looseTargets == null)
+                        foreach (var (_, item) in affected)
+                            item.CalculatedChecksum = null;
+                    else if (expectedChecksums.Length == 0 && confirmLooseRepair == null)
+                        return new Par2RepairResult { UnconfirmedLooseSet = true };
                 }
 
-                // Keep the live files untouched until the supplied checksums have been checked.
-                backups = RepairBackupScope.Capture(par2FilePath, repairInput.Targets, useWorkspace: expectedChecksums.Length > 0);
+                // Verify loose replacements before publishing any change to live files.
+                backups = RepairBackupScope.Capture(par2FilePath, repairInput.Targets,
+                    useWorkspace: looseTargets != null || expectedChecksums.Length > 0);
                 backups.PrepareRecovery(workingDir);
                 if (backups.WorkspacePath == null) StartNative();
             }
@@ -434,6 +442,27 @@ public partial class Par2RepairService
                     RecoverAfterFailure();
                     return new Par2RepairResult { ErrorMessage = Loc.Get("Status_Par2RepairChecksumMismatch"), RawOutput = output };
                 }
+                var looseOutputs = looseTargets == null ? null : backups.GetWorkspaceOutputPaths();
+                if (looseOutputs != null)
+                {
+                    var unconfirmed = looseOutputs.Except(expectedChecksums.Select(target => target.Path),
+                        StringComparer.OrdinalIgnoreCase).ToArray();
+                    if (unconfirmed.Length > 0)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        if (confirmLooseRepair == null)
+                        {
+                            backups.FinishRecovery(success: false, purgeBackups: false);
+                            return new Par2RepairResult { UnconfirmedLooseSet = true };
+                        }
+                        if (!confirmLooseRepair(par2FilePath, unconfirmed))
+                        {
+                            backups.FinishRecovery(success: false, purgeBackups: false);
+                            return new Par2RepairResult { ErrorMessage = Loc.Get("Status_Par2LooseRepairDeclined") };
+                        }
+                        purgeBackups = false;
+                    }
+                }
                 using var publication = await PackagePathOperationGate.Instance.EnterAsync(ct);
                 if (package != null)
                 {
@@ -443,6 +472,9 @@ public partial class Par2RepairService
                         backups.FinishRecovery(success: false, purgeBackups: false);
                         return UnconfirmedRepairTargets();
                     }
+                    if (looseOutputs != null)
+                        foreach (var (path, item) in affected)
+                            if (looseOutputs.Contains(path)) item.CalculatedChecksum = null;
                 }
                 ct.ThrowIfCancellationRequested();
                 RepairWorkspaceVerified?.Invoke(workspace);
@@ -537,23 +569,22 @@ public partial class Par2RepairService
         }
     }
 
-    /// <summary>
-    /// Processes PAR2 verification and necessary repair for a package before extraction.
-    /// Returns true if files are intact (or successfully repaired), false if unrepairable.
-    /// </summary>
-    private async Task<bool> ProcessPackagePar2CoreAsync(
+    private enum PackagePar2Outcome { Succeeded, Failed, UnconfirmedLooseSet }
+
+    private async Task<PackagePar2Outcome> ProcessPackagePar2CoreAsync(
         DownloadPackage package,
-        string primaryPar2,
+        PackagePar2Selection selection,
         Par2VerifyResult verifyResult,
-        Action<string>? statusCallback = null,
-        Action<double>? progressCallback = null,
-        CancellationToken ct = default)
+        Action<string>? statusCallback,
+        Action<double>? progressCallback,
+        CancellationToken ct,
+        Func<string, IReadOnlyList<string>, bool>? confirmLooseRepair)
     {
         if (verifyResult.Status == Par2VerificationStatus.AllFilesIntact)
         {
             AppLogger.Info("[Par2RepairService] All files are intact; no repair is required.");
             statusCallback?.Invoke(Loc.Get("Status_Par2Intact"));
-            return true;
+            return PackagePar2Outcome.Succeeded;
         }
 
         if (verifyResult.Status == Par2VerificationStatus.RepairPossible)
@@ -562,24 +593,27 @@ public partial class Par2RepairService
             statusCallback?.Invoke(Loc.Format("Status_Par2Repairing", "0"));
 
             var repairResult = await RepairCoreAsync(
-                primaryPar2,
+                selection.Path,
                 purgeBackups: true,
                 statusCallback,
                 pct => progressCallback?.Invoke(pct),
                 ct,
-                package);
+                package,
+                selection.LooseTargets,
+                confirmLooseRepair);
 
+            if (repairResult.UnconfirmedLooseSet) return PackagePar2Outcome.UnconfirmedLooseSet;
             if (repairResult.Success)
             {
                 AppLogger.Info($"[Par2RepairService] Repair completed; {repairResult.RepairedFilesCount} files repaired.");
                 statusCallback?.Invoke(Loc.Get("Status_Par2Repaired"));
-                return true;
+                return PackagePar2Outcome.Succeeded;
             }
             else
             {
                 AppLogger.Error($"[Par2RepairService] Repair failed: {repairResult.ErrorMessage}");
                 statusCallback?.Invoke(Loc.Format("Status_Par2RepairFailed", repairResult.ErrorMessage ?? string.Empty));
-                return false;
+                return PackagePar2Outcome.Failed;
             }
         }
 
@@ -588,13 +622,13 @@ public partial class Par2RepairService
             var missing = verifyResult.NeededRecoveryBlocks > 0 ? verifyResult.NeededRecoveryBlocks : 1;
             AppLogger.Warn($"[Par2RepairService] Repair unavailable: {missing} recovery blocks are missing.");
             statusCallback?.Invoke(Loc.Format("Status_Par2RepairFailedMissingBlocks", missing));
-            return false;
+            return PackagePar2Outcome.Failed;
         }
 
         // Failed verification
         AppLogger.Warn($"[Par2RepairService] PAR2 verification failed: {verifyResult.ErrorMessage}");
         statusCallback?.Invoke(Loc.Format("Status_Par2VerifyFailed", verifyResult.ErrorMessage ?? string.Empty));
-        return false;
+        return PackagePar2Outcome.Failed;
     }
 
     private static Par2RepairResult UnconfirmedRepairTargets()

@@ -27,8 +27,12 @@ public partial class Par2RepairService
 
     internal sealed record RepairActivity(Task Finished, IReadOnlyCollection<string> Directories);
 
-    public async Task<bool> ProcessPackagePar2Async(DownloadPackage package, Action<string>? statusCallback = null,
+    public Task<bool> ProcessPackagePar2Async(DownloadPackage package, Action<string>? statusCallback = null,
         Action<double>? progressCallback = null, CancellationToken ct = default)
+        => ProcessPackagePar2Async(package, statusCallback, progressCallback, ct, confirmLooseRepair: null);
+
+    internal async Task<bool> ProcessPackagePar2Async(DownloadPackage package, Action<string>? statusCallback,
+        Action<double>? progressCallback, CancellationToken ct, Func<string, IReadOnlyList<string>, bool>? confirmLooseRepair)
     {
         if (package == null)
             return true;
@@ -44,7 +48,8 @@ public partial class Par2RepairService
 
         async Task<bool> ProcessAsync(Action<string> trackDirectory)
         {
-            var staleLooseSets = new List<IReadOnlyDictionary<string, (ulong Length, byte[] Md5)>>();
+            var skippedLooseSets = new List<IReadOnlyDictionary<string, (ulong Length, byte[] Md5)>>();
+            string statusIfNoSelection = "Status_NoPar2FilesFound";
             while (true)
             {
                 PackagePar2Selection? selection;
@@ -52,15 +57,14 @@ public partial class Par2RepairService
                 {
                     if (package.ItemsSnapshot.Any(item => item.IsUnavailableForProcessing))
                         return false;
-                    selection = SelectPackagePar2(package, linked.Token, staleLooseSets);
+                    selection = SelectPackagePar2(package, linked.Token, skippedLooseSets);
                     var directory = Path.GetDirectoryName(selection?.Path);
                     if (!string.IsNullOrWhiteSpace(directory))
                         trackDirectory(directory);
                 }
                 if (selection == null)
                 {
-                    string status = staleLooseSets.Count > 0 ? "Status_Par2StaleSetSkipped" : "Status_NoPar2FilesFound";
-                    statusCallback?.Invoke(Loc.Get(status));
+                    statusCallback?.Invoke(Loc.Get(statusIfNoSelection));
                     return true;
                 }
 
@@ -69,15 +73,27 @@ public partial class Par2RepairService
                     statusCallback?.Invoke(Loc.Get("Status_Par2Verifying"));
                     var verification = await VerifyAsync(selection.Path, statusCallback, progressCallback, linked.Token);
                     linked.Token.ThrowIfCancellationRequested();
-                    if (selection.LooseTargets is { } looseTargets &&
-                        (verification.Status is Par2VerificationStatus.RepairPossible or Par2VerificationStatus.RepairNotPossible) &&
-                        await IsStaleLooseSetAsync(package, Path.GetDirectoryName(selection.Path)!, looseTargets, linked.Token))
+                    if (selection.LooseTargets is { } looseTargets && verification.Status != Par2VerificationStatus.AllFilesIntact)
                     {
-                        staleLooseSets.Add(looseTargets);
-                        continue;
+                        var evidence = await InspectLooseSetAsync(package, Path.GetDirectoryName(selection.Path)!, looseTargets, linked.Token);
+                        if (evidence == LooseSetEvidence.Stale ||
+                            (evidence == LooseSetEvidence.NoExpectedChecksum && confirmLooseRepair == null))
+                        {
+                            skippedLooseSets.Add(looseTargets);
+                            if (evidence == LooseSetEvidence.NoExpectedChecksum)
+                                statusIfNoSelection = "Status_Par2UnconfirmedSetSkipped";
+                            else if (statusIfNoSelection == "Status_NoPar2FilesFound")
+                                statusIfNoSelection = "Status_Par2StaleSetSkipped";
+                            continue;
+                        }
                     }
 
-                    return await ProcessPackagePar2CoreAsync(package, selection.Path, verification, statusCallback, progressCallback, linked.Token);
+                    var result = await ProcessPackagePar2CoreAsync(package, selection, verification, statusCallback,
+                        progressCallback, linked.Token, confirmLooseRepair);
+                    if (result != PackagePar2Outcome.UnconfirmedLooseSet) return result == PackagePar2Outcome.Succeeded;
+
+                    skippedLooseSets.Add(selection.LooseTargets!);
+                    statusIfNoSelection = "Status_Par2UnconfirmedSetSkipped";
                 }
             }
         }

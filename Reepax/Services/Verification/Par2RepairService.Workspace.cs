@@ -19,6 +19,9 @@ public partial class Par2RepairService
 
         internal string? WorkspacePath => _journal is { Stage: not null } journal ? GetWorkspacePath(journal) : null;
 
+        internal HashSet<string> GetWorkspaceOutputPaths() =>
+            _pendingOutputs!.Select(output => output.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         internal async Task StageInputsAsync(CancellationToken token)
         {
             var journal = _journal!;
