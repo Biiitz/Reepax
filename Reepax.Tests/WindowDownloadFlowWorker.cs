@@ -136,7 +136,7 @@ internal static partial class WindowDownloadFlowWorker
             }
             if (clipboardOnly)
             {
-                CheckClipboardHandoffs(main, app);
+                await CheckClipboardHandoffsAsync(main, app);
                 Console.WriteLine("Clipboard handoff passed");
                 return;
             }
@@ -361,7 +361,7 @@ internal static partial class WindowDownloadFlowWorker
         finally { menu.IsOpen = gearMenu.IsOpen = false; }
     }
 
-    private static void CheckClipboardHandoffs(MainWindow main, Application app)
+    private static async Task CheckClipboardHandoffsAsync(MainWindow main, Application app)
     {
         var model = (MainViewModel)main.DataContext;
         bool previousTestEnvironment = Reepax.Services.SystemIntegration.ClipboardMonitorService.IsTestEnvironment;
@@ -371,6 +371,14 @@ internal static partial class WindowDownloadFlowWorker
         var handler = typeof(MainWindow).GetMethod("OnClipboardLinksDetected",
             System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
         int deliveries = 0;
+        int formatReads = 0;
+        uint currentSequence = 0;
+        string? text = null;
+        Task Notify() => monitor.ProcessClipboardChangeAsync(() => currentSequence, () =>
+        {
+            formatReads++;
+            return (null, text);
+        });
         bool Deliver(List<string> urls)
         {
             deliveries++;
@@ -398,10 +406,13 @@ internal static partial class WindowDownloadFlowWorker
                 model.SelectedMainTab = AppMainTab.Downloads;
                 model.IsBusy = model.IsRemovalInProgress = false;
                 model.EnableClipboardMonitor = true;
+                int readsBefore = formatReads;
+                currentSequence = sequence;
+                text = first;
                 AddLinksDialog? observed = null;
                 Exception? failure = null;
                 var watcher = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(20) };
-                watcher.Tick += (_, _) =>
+                watcher.Tick += async (_, _) =>
                 {
                     var dialog = app.Windows.OfType<AddLinksDialog>().SingleOrDefault();
                     if (dialog?.IsVisible != true) return;
@@ -411,13 +422,18 @@ internal static partial class WindowDownloadFlowWorker
                     {
                         Assert.Same(main, dialog.Owner);
                         Assert.Equal(first, dialog.LinksTextBox.Text);
-                        monitor.DispatchDetectedLinks(new() { first }, sequence);
+                        await Notify();
+                        Assert.Equal(readsBefore + 1, formatReads);
                         Assert.Equal(before + 2, deliveries);
-                        monitor.DispatchDetectedLinks(new() { sameResource }, sequence + 1);
+                        currentSequence = sequence + 1;
+                        text = sameResource;
+                        await Notify();
                         Assert.Equal(before + 3, deliveries);
                         Assert.Equal(first, dialog.LinksTextBox.Text);
-                        monitor.DispatchDetectedLinks(new() { first, second }, sequence + 2);
-                        monitor.DispatchDetectedLinks(new() { first, second }, sequence + 2);
+                        currentSequence = sequence + 2;
+                        text = first + Environment.NewLine + second;
+                        await Task.WhenAll(Notify(), Notify(), Notify());
+                        Assert.Equal(readsBefore + 3, formatReads);
                         Assert.Equal(before + 4, deliveries);
                         Assert.Equal(first + Environment.NewLine + second, dialog.LinksTextBox.Text);
                         Assert.Single(app.Windows.OfType<AddLinksDialog>());
@@ -426,14 +442,17 @@ internal static partial class WindowDownloadFlowWorker
                     finally { dialog.DialogResult = false; }
                 };
                 watcher.Start();
-                try { monitor.DispatchDetectedLinks(new(urls), sequence); }
+                try { await Notify().WaitAsync(TimeSpan.FromSeconds(10)); }
                 finally { watcher.Stop(); }
                 if (failure != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
                 Assert.NotNull(observed);
                 Assert.Empty(app.Windows.OfType<AddLinksDialog>());
-                monitor.DispatchDetectedLinks(new() { first, second }, sequence + 2);
+                await Notify();
                 Assert.Equal(before + 4, deliveries);
-                monitor.DispatchDetectedLinks(new(), sequence + 3);
+                Assert.Equal(readsBefore + 3, formatReads);
+                currentSequence = sequence + 3;
+                text = null;
+                await Notify();
 
                 observed = null;
                 var reopenWatcher = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(20) };
@@ -448,7 +467,9 @@ internal static partial class WindowDownloadFlowWorker
                     finally { dialog.DialogResult = false; }
                 };
                 reopenWatcher.Start();
-                try { monitor.DispatchDetectedLinks(new() { second }, sequence + 4); }
+                currentSequence = sequence + 4;
+                text = second;
+                try { await Notify().WaitAsync(TimeSpan.FromSeconds(10)); }
                 finally { reopenWatcher.Stop(); }
                 if (failure != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
                 Assert.NotNull(observed);

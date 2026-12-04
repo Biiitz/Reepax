@@ -37,8 +37,14 @@ public sealed class ClipboardMonitorService : IDisposable
     private bool _isListening;
     private Func<List<string>, bool>? _onLinksDetected;
     private sealed record InternalCopy(uint Sequence, string Hash);
+    private sealed class PendingRead
+    {
+        public bool UpdateReceived { get; set; }
+    }
+
     private static InternalCopy? _lastInternalCopy;
     private uint _lastProcessedSequence;
+    private PendingRead? _pendingRead;
     private readonly object _lock = new();
 
     public static bool IsTestEnvironment { get; set; } = DownloadPersistenceService.IsTestEnvironment;
@@ -99,7 +105,14 @@ public sealed class ClipboardMonitorService : IDisposable
 
             _hwnd = IntPtr.Zero;
             _isListening = false;
+            _pendingRead = null;
         }
+    }
+
+    internal void CancelPendingRead()
+    {
+        lock (_lock)
+            _pendingRead = null;
     }
 
     /// <summary>
@@ -126,37 +139,93 @@ public sealed class ClipboardMonitorService : IDisposable
     /// <summary>
     /// Processes a clipboard update message (WM_CLIPBOARDUPDATE) safely on the UI dispatcher.
     /// </summary>
-    public void ProcessClipboardChange()
+    public void ProcessClipboardChange() =>
+        _ = ProcessClipboardChangeAsync(GetClipboardSequenceNumber, ReadClipboardData);
+
+    private static async Task ScheduleClipboardReadAsync(Func<Task> read)
     {
-        if (!_isListening || !SettingsService.Instance.Settings.EnableClipboardMonitor)
-            return;
-
-        // Run with a short debounce to allow the copying application to finish writing all clipboard formats
-        _ = Task.Run(async () =>
-        {
-            await Task.Delay(40).ConfigureAwait(false);
-
-            if (Application.Current?.Dispatcher == null || Application.Current.Dispatcher.HasShutdownStarted)
-                return;
-
-            await Application.Current.Dispatcher.InvokeAsync(async () =>
-            {
-                try
-                {
-                    if (!_isListening || !SettingsService.Instance.Settings.EnableClipboardMonitor)
-                        return;
-
-                    var (sequence, links) = await ReadClipboardLinksAsync(GetClipboardSequenceNumber, ReadClipboardData);
-                    if (SettingsService.Instance.Settings.EnableClipboardMonitor && sequence == GetClipboardSequenceNumber())
-                        DispatchDetectedLinks(links, sequence);
-                }
-                catch (Exception ex)
-                {
-                    AppLogger.Warn($"[ClipboardMonitor] Error processing clipboard", ex);
-                }
-            });
-        });
+        // Let the copying application finish writing the clipboard formats.
+        await Task.Delay(40).ConfigureAwait(false);
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher == null || dispatcher.HasShutdownStarted) return;
+        await dispatcher.InvokeAsync(read).Task.Unwrap().ConfigureAwait(false);
     }
+
+    internal async Task ProcessClipboardChangeAsync(Func<uint> getSequence, Func<(string? Html, string? Text)> readData,
+        Func<Func<Task>, Task>? scheduleRead = null)
+    {
+        PendingRead pending;
+        lock (_lock)
+        {
+            if (!IsMonitoringEnabled) return;
+            if (_pendingRead is { } current)
+            {
+                current.UpdateReceived = true;
+                return;
+            }
+            _pendingRead = pending = new PendingRead();
+        }
+
+        scheduleRead ??= ScheduleClipboardReadAsync;
+        try
+        {
+            bool readAgain;
+            do
+            {
+                readAgain = false;
+                await scheduleRead(async () =>
+                {
+                    lock (_lock)
+                    {
+                        if (!IsCurrentRead(pending)) return;
+                        pending.UpdateReceived = false;
+                    }
+
+                    var (sequence, links) = await ReadClipboardLinksAsync(GetUnreadSequence, readData);
+                    uint latestSequence = GetUnreadSequence();
+                    lock (_lock)
+                    {
+                        if (!IsCurrentRead(pending)) return;
+                        // Retry a failed read only if another notification arrived during the attempt.
+                        readAgain = latestSequence != 0 && latestSequence != sequence &&
+                            (sequence != 0 || pending.UpdateReceived);
+                        if (readAgain) return;
+
+                        // A modal handoff can receive new clipboard notifications before it returns.
+                        _pendingRead = null;
+                    }
+
+                    if (sequence == latestSequence)
+                        DispatchDetectedLinks(links, sequence);
+                }).ConfigureAwait(false);
+            } while (readAgain);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ClipboardMonitor] Error processing clipboard", ex);
+        }
+        finally
+        {
+            lock (_lock)
+            {
+                if (_pendingRead == pending) _pendingRead = null;
+            }
+        }
+
+        uint GetUnreadSequence()
+        {
+            lock (_lock)
+            {
+                if (!IsCurrentRead(pending)) return 0;
+                uint sequence = getSequence();
+                return sequence == _lastProcessedSequence ? 0 : sequence;
+            }
+        }
+    }
+
+    private bool IsMonitoringEnabled => _isListening && SettingsService.Instance.Settings.EnableClipboardMonitor;
+
+    private bool IsCurrentRead(PendingRead pending) => _pendingRead == pending && IsMonitoringEnabled;
 
     internal void DispatchDetectedLinks(List<string> links, uint sequence)
     {

@@ -810,6 +810,7 @@ public partial class MainViewModel
                 if (_settingsService?.Settings != null)
                 {
                     _settingsService.Settings.EnableClipboardMonitor = value;
+                    if (!value) ClipboardMonitorService.Instance.CancelPendingRead();
                     _settingsService.SaveSettings();
                 }
                 OnPropertyChanged(nameof(ClipboardMonitorTooltip));
