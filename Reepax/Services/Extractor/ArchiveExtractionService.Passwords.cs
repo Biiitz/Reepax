@@ -219,15 +219,17 @@ public partial class ArchiveExtractionService
         out Exception? probeFailure) => ProbeArchivePassword(archiveFilePath, password, null, out isEncrypted, out probeFailure);
 
     private static bool ProbeArchivePassword(string archiveFilePath, string? password, Action? checkpoint,
-        out bool isEncrypted, out Exception? probeFailure)
+        out bool isEncrypted, out Exception? probeFailure, PackageArchiveSource? source = null)
     {
         isEncrypted = false;
         probeFailure = null;
         try
         {
             checkpoint?.Invoke();
-            using var archive = ArchiveFactory.OpenArchive(archiveFilePath, new ReaderOptions { Password = password });
+            using var archive = OpenArchiveSource(archiveFilePath, new ReaderOptions { Password = password }, source);
             var entries = archive.Entries.ToList();
+            if (source != null && entries.Any(entry => !entry.IsDirectory && !entry.IsComplete))
+                throw new EndOfStreamException("Incomplete archive entry.");
             var encryptedEntry = entries.Where(entry => !entry.IsDirectory && entry.IsEncrypted)
                 .OrderBy(entry => entry.IsSolid ? long.MaxValue : entry.Size).FirstOrDefault();
             isEncrypted = encryptedEntry != null;

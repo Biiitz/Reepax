@@ -343,7 +343,7 @@ public class DownloadEngineTests
 
             var completedTask = await Task.WhenAny(tcs.Task, Task.Delay(10000));
             Assert.Same(tcs.Task, completedTask);
-            Assert.True(tcs.Task.Result);
+            Assert.True(await tcs.Task);
 
             // Assert
             Assert.Equal(DownloadStatus.Completed, item.Status);
@@ -435,7 +435,7 @@ public class DownloadEngineTests
 
             var completedTask = await Task.WhenAny(tcs.Task, Task.Delay(10000));
             Assert.Same(tcs.Task, completedTask);
-            Assert.True(tcs.Task.Result);
+            Assert.True(await tcs.Task);
 
             Assert.True(receivedRangeHeader);
             Assert.Equal(500, requestedRangeFrom);
@@ -523,7 +523,7 @@ public class DownloadEngineTests
 
             var completedTask = await Task.WhenAny(tcs.Task, Task.Delay(10000));
             Assert.Same(tcs.Task, completedTask);
-            Assert.True(tcs.Task.Result);
+            Assert.True(await tcs.Task);
 
             Assert.Equal(DownloadStatus.Completed, item.Status);
             Assert.Equal(1000, item.TotalBytes);
@@ -602,7 +602,7 @@ public class DownloadEngineTests
 
             var completedTask = await Task.WhenAny(tcs.Task, Task.Delay(10000));
             Assert.Same(tcs.Task, completedTask);
-            Assert.True(tcs.Task.Result);
+            Assert.True(await tcs.Task);
 
             Assert.Equal(DownloadStatus.Completed, item.Status);
             Assert.Equal(testData.Length, item.TotalBytes);
@@ -712,7 +712,7 @@ public class DownloadEngineTests
             await engine.ResumeDownloadAsync(item);
             var completed = await Task.WhenAny(tcs.Task, Task.Delay(4000));
             Assert.Same(tcs.Task, completed);
-            Assert.True(tcs.Task.Result);
+            Assert.True(await tcs.Task);
 
             Assert.True(resumeRequested);
             Assert.Equal(500, resumeFrom);
@@ -790,7 +790,7 @@ public class DownloadEngineTests
 
             var completedTask = await Task.WhenAny(tcs.Task, Task.Delay(10000));
             Assert.Same(tcs.Task, completedTask);
-            Assert.True(tcs.Task.Result);
+            Assert.True(await tcs.Task);
 
             Assert.Equal(DownloadStatus.Completed, item.Status);
             Assert.Equal(1000, item.TotalBytes);
@@ -877,7 +877,7 @@ public class DownloadEngineTests
 
             var completedTask = await Task.WhenAny(tcs.Task, Task.Delay(10000));
             Assert.Same(tcs.Task, completedTask);
-            Assert.True(tcs.Task.Result);
+            Assert.True(await tcs.Task);
 
             Assert.Equal(2, requestCount);
             Assert.Equal(DownloadStatus.Completed, item.Status);
@@ -955,7 +955,7 @@ public class DownloadEngineTests
             var completedTask = await Task.WhenAny(tcs.Task, Task.Delay(3000));
             Assert.Same(tcs.Task, completedTask);
 
-            var failedException = tcs.Task.Result;
+            var failedException = await tcs.Task;
             Assert.NotNull(failedException);
             Assert.IsAssignableFrom<IOException>(failedException);
             Assert.Contains("interrupted", failedException.Message, StringComparison.OrdinalIgnoreCase);
@@ -1184,7 +1184,7 @@ public class DownloadEngineTests
             var completedTask = await Task.WhenAny(tcs.Task, Task.Delay(3000));
             Assert.Same(tcs.Task, completedTask);
 
-            var ex = tcs.Task.Result;
+            var ex = await tcs.Task;
             Assert.IsType<IOException>(ex);
             Assert.Equal(DownloadStatus.Failed, item.Status);
             Assert.Contains("interrupted", ex.Message);
@@ -1254,7 +1254,7 @@ public class DownloadEngineTests
 
             var completedTask = await Task.WhenAny(tcs.Task, Task.Delay(5000));
             Assert.Same(tcs.Task, completedTask);
-            Assert.True(tcs.Task.Result);
+            Assert.True(await tcs.Task);
 
             Assert.Equal(DownloadStatus.Completed, item.Status);
             Assert.True(File.Exists(destinationFile));
@@ -1311,7 +1311,7 @@ public class DownloadEngineTests
 
             var completedTask = await Task.WhenAny(tcs.Task, Task.Delay(10000));
             Assert.Same(tcs.Task, completedTask);
-            Assert.True(tcs.Task.Result);
+            Assert.True(await tcs.Task);
 
             Assert.Equal(DownloadStatus.Completed, item.Status);
             Assert.True(File.Exists(destinationFile));
@@ -1437,7 +1437,7 @@ public class DownloadEngineTests
 
             var completedTask = await Task.WhenAny(tcs.Task, Task.Delay(15000));
             Assert.Same(tcs.Task, completedTask);
-            Assert.True(tcs.Task.Result);
+            Assert.True(await tcs.Task);
 
             // Assert: file is byte-identical, no chunk residue
             Assert.Equal(DownloadStatus.Completed, item.Status);
@@ -1524,7 +1524,7 @@ public class DownloadEngineTests
 
             var completedTask = await Task.WhenAny(tcs.Task, Task.Delay(15000));
             Assert.Same(tcs.Task, completedTask);
-            Assert.True(tcs.Task.Result);
+            Assert.True(await tcs.Task);
 
             Assert.True(rangeRequests >= 2); // The probe and at least one oversized range preceded the fallback.
             Assert.Equal(1, fullRequests);
@@ -1614,7 +1614,7 @@ public class DownloadEngineTests
 
             var completedTask = await Task.WhenAny(tcs.Task, Task.Delay(15000));
             Assert.Same(tcs.Task, completedTask);
-            Assert.True(tcs.Task.Result);
+            Assert.True(await tcs.Task);
 
             // Segment 1 was not re-downloaded, file is still byte-identical
             Assert.Equal(testData, File.ReadAllBytes(destinationFile));
@@ -1869,7 +1869,7 @@ public class DownloadEngineTests
 
             var completedTask = await Task.WhenAny(tcs.Task, Task.Delay(15000));
             Assert.Same(tcs.Task, completedTask);
-            Assert.True(tcs.Task.Result);
+            Assert.True(await tcs.Task);
 
             // Assert: completed, final file matches, .part and .segments cleaned up
             Assert.Equal(DownloadStatus.Completed, item.Status);
@@ -1962,7 +1962,7 @@ public class DownloadEngineTests
 
             var completedTask = await Task.WhenAny(tcs.Task, Task.Delay(15000));
             Assert.Same(tcs.Task, completedTask);
-            Assert.True(tcs.Task.Result);
+            Assert.True(await tcs.Task);
 
             Assert.Equal(DownloadStatus.Completed, item.Status);
             Assert.True(File.Exists(destinationFile));
@@ -2220,7 +2220,7 @@ public class DownloadEngineTests
 
             var completedTask = await Task.WhenAny(tcs.Task, Task.Delay(15000));
             Assert.Same(tcs.Task, completedTask);
-            Assert.True(tcs.Task.Result);
+            Assert.True(await tcs.Task);
 
             Assert.Equal(DownloadStatus.Completed, item.Status);
             Assert.True(File.Exists(destinationFile));
@@ -2318,7 +2318,7 @@ public class DownloadEngineTests
 
             var completedTask = await Task.WhenAny(tcs.Task, Task.Delay(15000));
             Assert.Same(tcs.Task, completedTask);
-            Assert.True(tcs.Task.Result);
+            Assert.True(await tcs.Task);
 
             Assert.Equal(DownloadStatus.Completed, item.Status);
             Assert.True(File.Exists(destinationFile));
@@ -2414,7 +2414,7 @@ public class DownloadEngineTests
 
             var completedTask = await Task.WhenAny(tcs.Task, Task.Delay(5000));
             Assert.Same(tcs.Task, completedTask);
-            Assert.True(tcs.Task.Result);
+            Assert.True(await tcs.Task);
 
             Assert.Equal(DownloadStatus.Completed, item.Status);
             Assert.True(File.Exists(destinationFile));
@@ -2495,7 +2495,7 @@ public class DownloadEngineTests
 
             var completedTask = await Task.WhenAny(tcs.Task, Task.Delay(15000));
             Assert.Same(tcs.Task, completedTask);
-            Assert.True(tcs.Task.Result);
+            Assert.True(await tcs.Task);
 
             Assert.Equal(DownloadStatus.Completed, item.Status);
             Assert.True(File.Exists(destinationFile));
@@ -2603,7 +2603,7 @@ public class DownloadEngineTests
             Assert.Same(peerSegmentCancelled.Task, peerCancelledTask);
 
             Assert.Equal(DownloadStatus.Failed, item.Status);
-            Assert.Contains("Simulated network drop on chunk 0", failedTcs.Task.Result.Message);
+            Assert.Contains("Simulated network drop on chunk 0", (await failedTcs.Task).Message);
             Assert.Equal(DownloadFailureKind.Http, item.FailureDetails?.Kind);
             Assert.DoesNotContain("Simulated network drop", item.ErrorMessage);
 
@@ -2838,7 +2838,7 @@ public class DownloadEngineTests
 
             var completedTask = await Task.WhenAny(tcs.Task, Task.Delay(15000));
             Assert.Same(tcs.Task, completedTask);
-            Assert.True(tcs.Task.Result);
+            Assert.True(await tcs.Task);
 
             Assert.Equal(0, range416Count);
             Assert.Equal(0, fullDownloadRequests);

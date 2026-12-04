@@ -67,6 +67,7 @@ public sealed class DownloadOverviewTests
         active.ElapsedDurationMs = 2500;
         var waiting = File(0, 0, DownloadStatus.WaitingForBrowser);
         var completed = File(100, 100, DownloadStatus.Completed);
+        completed.FileName = "sample.zip";
         completed.ExpectedChecksum = "sha256:" + new string('a', 64);
         completed.CalculatedChecksum = new string('A', 64);
         completed.IsVerifyingIntegrity = true;

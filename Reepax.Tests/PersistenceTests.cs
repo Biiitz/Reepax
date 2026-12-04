@@ -943,7 +943,7 @@ public class PersistenceTests
     }
 
     [Fact]
-    public void CreateDtos_ConcurrentModificationOfPackages_DoesNotThrowAndReturnsSnapshot()
+    public async Task CreateDtos_ConcurrentModificationOfPackages_DoesNotThrowAndReturnsSnapshot()
     {
         var packages = new ObservableCollection<DownloadPackage>();
         for (int i = 0; i < 30; i++)
@@ -974,11 +974,11 @@ public class PersistenceTests
         }
 
         cts.Cancel();
-        try { mutationTask.Wait(); } catch { }
+        try { await mutationTask; } catch { }
     }
 
     [Fact]
-    public void CreateDtos_ConcurrentModificationOfPackageItems_DoesNotThrowAndReturnsSnapshot()
+    public async Task CreateDtos_ConcurrentModificationOfPackageItems_DoesNotThrowAndReturnsSnapshot()
     {
         var pkg = new DownloadPackage { Name = "Busy_Package" };
         for (int i = 0; i < 30; i++)
@@ -1010,7 +1010,7 @@ public class PersistenceTests
         }
 
         cts.Cancel();
-        try { mutationTask.Wait(); } catch { }
+        try { await mutationTask; } catch { }
     }
 
     [Fact]

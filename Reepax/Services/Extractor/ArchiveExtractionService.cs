@@ -36,7 +36,7 @@ public partial class ArchiveExtractionService
     };
 
     private static readonly Regex _multiPartPattern = new(
-        @"\.part0*(\d+)\.rar$|\.part0*(\d+)$|\.r(\d+)$|\.(0\d+|\d{2,})$",
+        @"\.part0*(\d+)\.rar$|\.part0*(\d+)$|\.r(\d+)$|\.(0\d+|\d{2,})$|\.z(\d{2,})$",
         RegexOptions.IgnoreCase | RegexOptions.Compiled
     );
 
@@ -61,25 +61,9 @@ public partial class ArchiveExtractionService
         return package?.ItemsSnapshot.Any(i => i.IsEnabled && (IsArchiveFile(i.SaveFilePath) || IsArchiveFile(i.FileName))) == true;
     }
 
-    internal bool HasArchiveInSaveDirectory(string directory)
-    {
-        if (string.IsNullOrWhiteSpace(directory)) return false;
-        try
-        {
-            return Directory.EnumerateFiles(directory).Any(IsArchiveFile);
-        }
-        catch (DirectoryNotFoundException)
-        {
-            return false;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // A failed scan cannot establish that extraction is unnecessary.
-            return true;
-        }
-    }
+    public bool IsPrimaryArchivePart(string filePath) => IsPrimaryArchivePart(filePath, null);
 
-    public bool IsPrimaryArchivePart(string filePath)
+    private bool IsPrimaryArchivePart(string filePath, IReadOnlySet<string>? sourcePaths)
     {
         if (!IsArchiveFile(filePath))
             return false;
@@ -113,7 +97,7 @@ public partial class ArchiveExtractionService
                     var baseName = fileName.Substring(0, match.Index);
                     var rarName = $"{baseName}.rar";
                     var rarPath = string.IsNullOrEmpty(dir) ? rarName : Path.Combine(dir, rarName);
-                    if (File.Exists(rarPath))
+                    if (sourcePaths?.Contains(rarPath) ?? File.Exists(rarPath))
                     {
                         return false;
                     }
@@ -140,6 +124,8 @@ public partial class ArchiveExtractionService
     {
         if (string.Equals(primaryPath, candidatePath, StringComparison.OrdinalIgnoreCase))
             return true;
+        if (!string.Equals(Path.GetDirectoryName(primaryPath), Path.GetDirectoryName(candidatePath), StringComparison.OrdinalIgnoreCase))
+            return false;
 
         var primaryName = Path.GetFileName(primaryPath);
         var candidateName = Path.GetFileName(candidatePath);
@@ -151,11 +137,13 @@ public partial class ArchiveExtractionService
         {
             var primaryBase = primaryName.Substring(0, primaryMatch.Index);
             var candidateBase = candidateName.Substring(0, candidateMatch.Index);
-            return string.Equals(primaryBase, candidateBase, StringComparison.OrdinalIgnoreCase);
+            return GetArchivePartKind(primaryMatch) == GetArchivePartKind(candidateMatch) &&
+                string.Equals(primaryBase, candidateBase, StringComparison.OrdinalIgnoreCase);
         }
 
         // Handle legacy RAR: primary is 'name.rar', candidates are 'name.r00', 'name.r01', etc.
-        if (primaryName.EndsWith(".rar", StringComparison.OrdinalIgnoreCase) && candidateMatch.Success)
+        if ((primaryName.EndsWith(".rar", StringComparison.OrdinalIgnoreCase) && candidateMatch.Groups[3].Success) ||
+            (primaryName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && candidateMatch.Groups[5].Success))
         {
             var primaryBase = Path.GetFileNameWithoutExtension(primaryName);
             var candidateBase = candidateName.Substring(0, candidateMatch.Index);
@@ -165,87 +153,8 @@ public partial class ArchiveExtractionService
         return false;
     }
 
-    /// <summary>
-    /// Returns all existing primary archive files for the package.
-    /// Checks enabled items that physically exist on disk, and falls back to scanning the package save directory
-    /// if items are not present on disk. Deduplicates multi-volume companion archives (.rar vs .r00).
-    /// </summary>
-    public List<string> GetPrimaryArchives(DownloadPackage package)
-    {
-        if (package == null)
-            return new List<string>();
-
-        var primaryArchives = new List<string>();
-        var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        // 1. Check enabled items that physically exist on disk and are primary archive parts
-        if (package.Items != null)
-        {
-            var enabledItems = package.Items.Where(i => i.IsEnabled).ToList();
-            foreach (var item in enabledItems)
-            {
-                var filePath = item.SaveFilePath;
-                if (!string.IsNullOrWhiteSpace(filePath) &&
-                    File.Exists(filePath) &&
-                    new FileInfo(filePath).Length > 0 &&
-                    IsPrimaryArchivePart(filePath) &&
-                    seenPaths.Add(filePath))
-                {
-                    primaryArchives.Add(filePath);
-                }
-            }
-        }
-
-        // 2. If no archives were found via items, scan package save directory if it exists on disk
-        if (primaryArchives.Count == 0 && !string.IsNullOrWhiteSpace(package.SaveDirectory) && Directory.Exists(package.SaveDirectory))
-        {
-            try
-            {
-                var files = Directory.GetFiles(package.SaveDirectory);
-                foreach (var file in files)
-                {
-                    if (new FileInfo(file).Length > 0 &&
-                        IsPrimaryArchivePart(file) &&
-                        seenPaths.Add(file))
-                    {
-                        primaryArchives.Add(file);
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                AppLogger.Warn($"[ArchiveExtractor] Failed to scan directory '{package.SaveDirectory}'", ex);
-            }
-        }
-
-        // 3. Deduplicate multi-volume companion archives (.rar vs .r00)
-        if (primaryArchives.Count > 1)
-        {
-            var deduplicated = new List<string>();
-            foreach (var primary in primaryArchives)
-            {
-                bool isCoveredByOther = false;
-                foreach (var other in primaryArchives)
-                {
-                    if (!string.Equals(primary, other, StringComparison.OrdinalIgnoreCase) &&
-                        other.EndsWith(".rar", StringComparison.OrdinalIgnoreCase) &&
-                        ArePartOfSameArchive(other, primary))
-                    {
-                        isCoveredByOther = true;
-                        break;
-                    }
-                }
-
-                if (!isCoveredByOther)
-                {
-                    deduplicated.Add(primary);
-                }
-            }
-            primaryArchives = deduplicated;
-        }
-
-        return primaryArchives;
-    }
+    public List<string> GetPrimaryArchives(DownloadPackage package) =>
+        GetPackageArchiveSources(package).Select(source => source.Path).ToList();
 
     /// <summary>
     /// Determines whether the package can currently be extracted via right-click or command.
@@ -256,7 +165,8 @@ public partial class ArchiveExtractionService
     /// 4. All enabled downloads must be 100% completed.
     /// 5. At least one valid, non-empty primary archive file must physically exist on disk.
     /// </summary>
-    public bool CanExtractPackage(DownloadPackage? package, bool allowReextract = true, bool ignorePasswordWait = false)
+    public bool CanExtractPackage(DownloadPackage? package, bool allowReextract = true, bool ignorePasswordWait = false,
+        DownloadItem? archiveItem = null)
     {
         if (package == null || package.ItemsSnapshot.Any(item => item.IsUnavailableForProcessing))
             return false;
@@ -273,7 +183,10 @@ public partial class ArchiveExtractionService
         if (!package.AreDownloadsCompleted)
             return false;
 
-        return GetPrimaryArchives(package).Count > 0;
+        var sources = GetPackageArchiveSources(package);
+        return archiveItem == null ? sources.Length > 0 :
+            archiveItem.IsEnabled && package.ItemsSnapshot.Contains(archiveItem) &&
+            sources.Any(source => source.Files.Contains(archiveItem.SaveFilePath, StringComparer.OrdinalIgnoreCase));
     }
 
     private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, bool> _extractingPackages = new();
@@ -474,9 +387,9 @@ public partial class ArchiveExtractionService
             }
 
             // 5. Find primary archives to extract (.zip, .part1.rar, .7z.001, etc.)
-            var primaryArchives = GetPrimaryArchives(package);
+            var sources = GetPackageArchiveSources(package);
 
-            if (primaryArchives.Count == 0)
+            if (sources.Length == 0)
             {
                 AppLogger.Info($"[ArchiveExtractor] No primary archive files found on disk for package '{package.Name}'.");
                 return false;
@@ -486,7 +399,7 @@ public partial class ArchiveExtractionService
             await Task.Delay(150, token);
 
             bool reuseRepair = resumePasswordWait && !forceReextract &&
-                PackageArchiveSourcesUnchanged(package, primaryArchives.ToArray()) &&
+                PackageArchiveSourcesUnchanged(package, sources) &&
                 package.NextTaskSteps.Any(step => step.Key == "Par2" && step.State == NextTaskStepState.Done);
             SafeInvoke(() =>
             {
@@ -571,7 +484,8 @@ public partial class ArchiveExtractionService
                 SafeInvoke(() => package.IsExtractionPaused = false);
             }
             SafeInvoke(() => package.StatusMessage = Loc.Get("ArchivePasswords_Checking"));
-            var preparation = await Task.Run(() => PreparePackagePasswords(package, primaryArchives, PasswordCheckpoint), token);
+            if (!ArchiveSelectionUnchanged()) return false;
+            var preparation = await Task.Run(() => PreparePackagePasswords(package, sources, PasswordCheckpoint), token);
             if (!preparation.Ready)
             {
                 if (preparation.FailureStatus != null)
@@ -590,7 +504,7 @@ public partial class ArchiveExtractionService
             var cleanupPlan = CaptureArchiveCleanupPlan(package);
             var successfullyExtractedFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var verified = new List<PreparedPackageArchive>();
-            var targets = primaryArchives.Select(path => GetPackageExtractionTarget(package, path)).ToArray();
+            var targets = sources.Select(source => GetPackageExtractionTarget(package, source.Path)).ToArray();
             using var batch = new PackageExtractionWorkspace(targets);
             long lastOverallReportTicks = 0;
             double lastOverallReportedPct = -1.0;
@@ -619,10 +533,7 @@ public partial class ArchiveExtractionService
                     }, token, pauseEvent, keepAwake);
                 if (result == null) break;
                 verified.Add(result);
-                foreach (var item in enabledItems)
-                    if (!string.IsNullOrWhiteSpace(item.SaveFilePath) && IsArchiveFile(item.SaveFilePath) &&
-                        ArePartOfSameArchive(archive.Path, item.SaveFilePath))
-                        successfullyExtractedFiles.Add(item.SaveFilePath);
+                successfullyExtractedFiles.UnionWith(archive.Source.Files);
             }
             PasswordCheckpoint();
             bool shouldDelete = package.DeleteArchiveAfterExtraction;
@@ -641,10 +552,11 @@ public partial class ArchiveExtractionService
                 using (await PackagePathOperationGate.Instance.EnterAsync(token))
                 {
                     token.ThrowIfCancellationRequested();
+                    if (!ArchiveSelectionUnchanged()) return false;
                     var protectedPaths = CaptureOtherPackagePaths(package);
                     protectedPaths.UnionWith(enabledItems.Select(item => item.SaveFilePath).OfType<string>()
                         .Where(path => !string.IsNullOrWhiteSpace(path)));
-                    protectedPaths.UnionWith(primaryArchives.SelectMany(GetArchiveSourceFiles));
+                    protectedPaths.UnionWith(sources.SelectMany(source => source.Files));
                     var published = batch.Publish(protectedPaths, token);
                     cleanupPlan.ProtectedPaths.UnionWith(published.Select(file => file.Path));
                     SafeInvoke(() => package.RecordExtractedFiles(published));
@@ -653,6 +565,17 @@ public partial class ArchiveExtractionService
                 allSuccess = true;
             }
             else if (package.RequiresArchivePassword) return false;
+
+            bool ArchiveSelectionUnchanged()
+            {
+                if (SamePackageArchiveSources(sources, GetPackageArchiveSources(package))) return true;
+                SafeInvoke(() =>
+                {
+                    package.SetNextTaskFailed("Extract");
+                    package.StatusMessage = Loc.Get("Status_ExtractionArchiveSelectionChanged");
+                });
+                return false;
+            }
 
             if (allSuccess)
             {
@@ -841,7 +764,8 @@ public partial class ArchiveExtractionService
         Action<bool>? pauseStateChanged = null,
         bool isArchiveEncrypted = false,
         Action<Exception>? failureCallback = null,
-        SystemIntegration.PowerManagementService.KeepAwakeScope? keepAwakeScope = null)
+        SystemIntegration.PowerManagementService.KeepAwakeScope? keepAwakeScope = null,
+        PackageArchiveSource? source = null)
     {
         var result = await Task.Run(() =>
         {
@@ -870,7 +794,7 @@ public partial class ArchiveExtractionService
                     return false;
 
                 // 0. Multi-part completeness: report the exact missing follow-up part (e.g. ".part02.rar") up front
-                var missingVolume = ExtractionErrorClassifier.FindMissingVolume(archiveFilePath);
+                var missingVolume = ExtractionErrorClassifier.FindMissingVolume(archiveFilePath, sourceFiles: source?.Files);
                 if (!string.IsNullOrEmpty(missingVolume))
                 {
                     AppLogger.Warn($"[ArchiveExtractor] Missing archive part '{missingVolume}' for '{archiveFilePath}'. Extraction not started.");
@@ -925,7 +849,7 @@ public partial class ArchiveExtractionService
 
                 // Use the checked archive reader for every format, including unencrypted ZIP.
                 var readerOptions = new SharpCompress.Readers.ReaderOptions { Password = passwordToUse };
-                using var archive = SharpCompress.Archives.ArchiveFactory.OpenArchive(archiveFilePath, readerOptions);
+                using var archive = OpenArchiveSource(archiveFilePath, readerOptions, source);
 
                 if (archive == null)
                     return false;
@@ -1063,7 +987,7 @@ public partial class ArchiveExtractionService
                 failureCallback?.Invoke(ex);
                 AppLogger.Warn("[ArchiveExtractor] Archive extraction failed.");
                 var errorKind = ExtractionErrorClassifier.Classify(ex);
-                statusCallback?.Invoke(ExtractionErrorClassifier.BuildStatusMessage(errorKind, ex, archiveFilePath));
+                statusCallback?.Invoke(ExtractionErrorClassifier.BuildStatusMessage(errorKind, ex, archiveFilePath, source?.Files));
                 return false;
             }
             finally

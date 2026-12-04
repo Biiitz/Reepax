@@ -37,6 +37,50 @@ public partial class ArchivePasswordTests
     }
 
     [Fact]
+    public async Task PackagePasswordWait_RechecksOnlyArchivesThatRemainEnabled()
+    {
+        var package = CreatePasswordWorkflowPackage(("first", "FirstKey"), ("second", "SecondKey"));
+        SettingsService.Instance.ReplaceArchivePasswords(new[] { "FirstKey" });
+        var service = ArchiveExtractionService.Instance;
+        Assert.False(await service.CheckAndExtractPackageAsync(package));
+        Assert.True(package.RequiresArchivePassword);
+        Assert.False(service.CanRetryPackagePasswords(package));
+        var excluded = package.Items.Single(item => item.FileName == "second.zip");
+        byte[] original = File.ReadAllBytes(excluded.SaveFilePath!);
+
+        excluded.IsEnabled = false;
+
+        Assert.Equal("first.zip", Assert.Single(service.GetPackageArchivePasswordTargets(package)).DisplayName);
+        Assert.True(service.CanRetryPackagePasswords(package));
+        Assert.True(await service.CheckAndExtractPackageAsync(package));
+        Assert.False(package.RequiresArchivePassword);
+        Assert.Equal("first payload", File.ReadAllText(Path.Combine(_tempDirectory, "first.txt")));
+        Assert.False(File.Exists(Path.Combine(_tempDirectory, "second.txt")));
+        Assert.Equal(original, File.ReadAllBytes(excluded.SaveFilePath!));
+    }
+
+    [Fact]
+    public async Task PackagePasswordWait_ClearsWhenOnlyNonArchiveItemsRemainEnabled()
+    {
+        var package = CreatePasswordWorkflowPackage(("first", "FirstKey"));
+        string plain = Path.Combine(_tempDirectory, "example.bin");
+        File.WriteAllBytes(plain, [3, 5, 8]);
+        package.Items.Add(CompletedArchiveItem(plain));
+        var service = ArchiveExtractionService.Instance;
+        SettingsService.Instance.ReplaceArchivePasswords([]);
+        Assert.False(await service.CheckAndExtractPackageAsync(package));
+        Assert.True(package.RequiresArchivePassword);
+
+        package.Items[0].IsEnabled = false;
+
+        Assert.False(package.RequiresArchivePassword);
+        Assert.True(package.IsFullyCompleted);
+        Assert.Empty(service.GetPackageArchivePasswordTargets(package));
+        Assert.False(service.CanExtractPackage(package));
+        Assert.False(File.Exists(Path.Combine(_tempDirectory, "first.txt")));
+    }
+
+    [Fact]
     public async Task NewSavedPassword_ResumesWaitingPackageAndVerifiesEachArchive()
     {
         var package = CreatePasswordWorkflowPackage(("first", "FirstKey"), ("second", "SecondKey"));

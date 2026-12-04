@@ -85,7 +85,7 @@ public class DownloadCookieRedirectTests
         {
             timeout.Cancel();
             listener.Stop();
-            await server.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            try { await server; } catch { }
             directory.Delete(recursive: true);
         }
     }

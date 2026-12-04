@@ -31,8 +31,6 @@ public partial class ArchivePasswordsDialog : Window
         ThemeService.ApplyDarkTitleBar(this, ThemeService.Instance.IsDarkMode);
         _passwordRefresh = new CoalescedDispatcherRefresh(() => { if (!_busy && !_closed) RefreshRows(); }, () => Dispatcher);
         ArchiveSelector.DisplayMemberPath = nameof(PackageArchivePasswordTarget.DisplayName);
-        ArchiveSelector.ItemsSource = _extractor.GetPackageArchivePasswordTargets(package);
-        ArchiveSelector.SelectedValue = ArchiveSelector.ItemsSource.Cast<PackageArchivePasswordTarget>().FirstOrDefault();
         package.PropertyChanged += Package_PropertyChanged;
         SettingsService.Instance.ArchivePasswordsChanged += Passwords_Changed;
         Loaded += (_, _) => PasswordInput.Focus();
@@ -44,7 +42,29 @@ public partial class ArchivePasswordsDialog : Window
 
     private void RefreshRows()
     {
-        if (_closed || ArchiveName is not { } name) { UpdateButtons(); return; }
+        if (_closed || CandidateList == null) return;
+        var targets = _extractor.GetPackageArchivePasswordTargets(_package);
+        if (ArchiveSelector.ItemsSource is not PackageArchivePasswordTarget[] previous || !previous.SequenceEqual(targets))
+        {
+            string? selectedKey = ArchiveName;
+            var selection = targets.FirstOrDefault(target => target.Key == selectedKey);
+            ArchiveSelector.ItemsSource = targets;
+            ArchiveSelector.SelectedValue = selection ?? targets.FirstOrDefault();
+            if (selectedKey != null && selection == null)
+            {
+                PasswordInput.Clear();
+                PasswordReveal.Clear();
+            }
+            _ready = false;
+            CheckStatus.Text = string.Empty;
+        }
+        if (ArchiveName is not { } name)
+        {
+            ArchiveStatus.Text = string.Empty;
+            CandidateList.ItemsSource = null;
+            UpdateButtons();
+            return;
+        }
         ArchiveStatus.Text = _extractor.GetPackageArchivePasswordStatus(_package, name);
         bool reveal = ShowPasswords.IsChecked == true;
         CandidateList.ItemsSource = _extractor.GetPackagePasswordCandidates(_package, name)

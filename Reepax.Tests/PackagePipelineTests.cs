@@ -95,14 +95,17 @@ public sealed class PackagePipelineTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task LocalDownload_UsesFinalArchiveNameOrDirectoryCompanion(bool responseNamesArchive)
+    [InlineData("download")]
+    [InlineData("loose")]
+    [InlineData("foreign")]
+    [InlineData("disabled")]
+    public async Task LocalDownload_ExtractsOnlyAnActivePackageArchive(string archiveOwner)
     {
+        bool responseNamesArchive = archiveOwner == "download";
         byte[] payload = [1, 3, 5, 7];
         using var memory = new MemoryStream();
         using (var archive = new ZipArchive(memory, ZipArchiveMode.Create, leaveOpen: true))
-        using (var entry = archive.CreateEntry("result.bin").Open())
+        using (var entry = archive.CreateEntry("payload.bin").Open())
             entry.Write(payload);
         byte[] zip = memory.ToArray();
         await using var fixture = await PackagePipelineFixture.CreateForFilesAsync(
@@ -113,18 +116,48 @@ public sealed class PackagePipelineTests
             File.WriteAllBytes(archivePath, zip);
 
         var item = Assert.Single(fixture.Package.Items);
+        var archiveItem = new DownloadItem { FileName = "example.zip", SaveFilePath = archivePath,
+            Status = DownloadStatus.Completed, IsEnabled = archiveOwner != "disabled" };
+        DownloadPackage? other = null;
+        string otherOutput = Path.Combine(fixture.Package.SaveDirectory, "other-result.bin");
+        if (archiveOwner == "foreign")
+        {
+            other = new DownloadPackage { Name = "Other package", IsCustomName = true, SaveDirectory = fixture.Package.SaveDirectory };
+            other.AddItems([archiveItem]);
+            File.WriteAllBytes(otherOutput, fixture.Unaffected);
+            other.RecordExtractedFiles([new ExtractedPackageFile(otherOutput, fixture.Unaffected.Length, File.GetLastWriteTimeUtc(otherOutput).Ticks)]);
+            QueueManager.Instance.Packages.Add(other);
+        }
+        else if (archiveOwner == "disabled") fixture.Package.AddItems([archiveItem]);
         await fixture.DownloadFileAsync(item);
         Assert.Equal(responseNamesArchive ? "example.zip" : "download.bin", item.FileName);
-        Assert.True(await (await fixture.NextExtractionAsync()).WaitAsync(TimeSpan.FromSeconds(15)));
+        if (fixture.HasPendingExtraction)
+            Assert.True(await (await fixture.NextExtractionAsync()).WaitAsync(TimeSpan.FromSeconds(15)));
+
+        var service = ArchiveExtractionService.Instance;
         Assert.True(fixture.Package.IsFullyCompleted);
-        Assert.True(fixture.Package.IsExtracted);
-        Assert.Equal(payload, File.ReadAllBytes(Path.Combine(fixture.Package.SaveDirectory, "result.bin")));
+        Assert.Equal(responseNamesArchive, fixture.Package.IsExtracted);
+        Assert.Equal(responseNamesArchive ? payload : fixture.PreviousOutput, File.ReadAllBytes(fixture.OutputPath));
         Assert.Equal(zip, File.ReadAllBytes(archivePath));
+        if (!responseNamesArchive)
+        {
+            Assert.False(service.CanExtractPackage(fixture.Package));
+            Assert.Empty(service.GetPackageArchivePasswordTargets(fixture.Package));
+            Assert.False((await service.CheckPackagePasswordsAsync(fixture.Package, default)).Ready);
+            Assert.False(await fixture.RetryExtractionAsync());
+            Assert.Empty(fixture.Package.ExtractedFiles);
+            Assert.Empty(fixture.Package.NextTaskSteps);
+        }
+        if (other != null)
+        {
+            Assert.Equal(otherOutput, Assert.Single(other.ExtractedFiles).Path);
+            Assert.Equal(fixture.Unaffected, File.ReadAllBytes(otherOutput));
+        }
         Assert.Equal(1, fixture.NotificationCount);
     }
 
     [Fact]
-    public async Task QueueRestart_ExtractsCompanionAddedAfterPlainFileCompleted()
+    public async Task QueueRestart_IgnoresLooseArchiveAddedAfterPlainFileCompleted()
     {
         byte[] payload = [2, 4, 6, 8];
         await using var fixture = await PackagePipelineFixture.CreateForFilesAsync(
@@ -141,9 +174,9 @@ public sealed class PackagePipelineTests
             output.Write(payload);
 
         queue.StartQueue();
-        Assert.True(await (await fixture.NextExtractionAsync()).WaitAsync(TimeSpan.FromSeconds(15)));
-        Assert.True(package.IsExtracted);
-        Assert.Equal(payload, File.ReadAllBytes(Path.Combine(package.SaveDirectory, "companion.txt")));
+        Assert.False(fixture.HasPendingExtraction);
+        Assert.False(package.IsExtracted);
+        Assert.False(File.Exists(Path.Combine(package.SaveDirectory, "companion.txt")));
         Assert.Equal(1, fixture.NotificationCount);
     }
 
@@ -166,6 +199,9 @@ public sealed class PackagePipelineTests
                 Items = [new() { FileName = fileName, SaveFilePath = Path.Combine(directory, fileName),
                     IsEnabled = true, Status = DownloadStatus.Completed, TotalBytes = 4, DownloadedBytes = 4 }]
             }], sync: true);
+            using (var zip = ZipFile.Open(Path.Combine(directory, "unrelated.zip"), ZipArchiveMode.Create))
+            using (var output = zip.CreateEntry("unrelated.txt").Open())
+                output.WriteByte(42);
             if (fileName.EndsWith(".002", StringComparison.Ordinal))
                 File.WriteAllBytes(Path.Combine(directory, fileName), [1, 3, 5, 7]);
             if (fileName == "empty.zip")

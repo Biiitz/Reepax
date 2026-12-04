@@ -106,7 +106,7 @@ public sealed class DownloadUrlIdentityTests
         Assert.Equal(originals.Count, links.Count);
         foreach (var pair in originals)
         {
-            var link = Assert.Single(links.Where(link => link.Url == source.Url(pair.Key)));
+            var link = Assert.Single(links, link => link.Url == source.Url(pair.Key));
             Assert.Equal(pair.Value, await client.GetByteArrayAsync(link.Url));
             Assert.Equal(1, source.Requests[pair.Key]);
         }
@@ -664,7 +664,7 @@ public sealed class DownloadUrlIdentityTests
             }
             else
             {
-                var added = Assert.Single(package.Items.Where(candidate => candidate != other));
+                var added = Assert.Single(package.Items, candidate => candidate != other);
                 Assert.DoesNotContain(item, package.Items);
                 Assert.Equal(edited, added.OriginalUrl);
                 Assert.NotEqual(item.SaveFilePath, added.SaveFilePath, StringComparer.OrdinalIgnoreCase);

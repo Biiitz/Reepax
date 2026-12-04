@@ -10,7 +10,10 @@ using Reepax.Services.Storage;
 
 namespace Reepax.Services.Extractor;
 
-internal sealed record PreparedPackageArchive(string Path, string Key, string? Password, ArchivePasswordCheck Check);
+internal sealed record PreparedPackageArchive(PackageArchiveSource Source, string Key, string? Password, ArchivePasswordCheck Check)
+{
+    internal string Path => Source.Path;
+}
 internal sealed record PackageArchivePasswordTarget(string Key, string DisplayName);
 internal sealed record PackagePasswordPreparation(PreparedPackageArchive[] Archives, bool PasswordsMissing, string? FailureStatus)
 {
@@ -90,8 +93,8 @@ public partial class ArchiveExtractionService
         {
             if (package.IsExtracting || IsPackageExtracting(package.Id))
                 throw new InvalidOperationException("The package is being extracted.");
-            var archives = GetPrimaryArchives(package);
-            if (archives.Count == 0 || !package.AreDownloadsCompleted)
+            var archives = GetPackageArchiveSources(package);
+            if (archives.Length == 0 || !package.AreDownloadsCompleted)
                 return new(Array.Empty<PreparedPackageArchive>(), false, Loc.Get("Status_ExtractionWaitingForDownloads"));
             result = await Task.Run(() => PreparePackagePasswords(package, archives, () =>
             {
@@ -104,7 +107,7 @@ public partial class ArchiveExtractionService
         return result;
     }
 
-    private PackagePasswordPreparation PreparePackagePasswords(DownloadPackage package, IEnumerable<string> archives, Action checkpoint)
+    private PackagePasswordPreparation PreparePackagePasswords(DownloadPackage package, IEnumerable<PackageArchiveSource> archives, Action checkpoint)
     {
         var snapshot = SettingsService.Instance.GetArchivePasswordSnapshot();
         var saved = snapshot.Entries.OrderByDescending(entry => entry.LastSuccessAt)
@@ -116,11 +119,12 @@ public partial class ArchiveExtractionService
         string? failureStatus = null;
         long revision;
         lock (state.Sync) revision = state.Revision;
-        foreach (var path in archives)
+        foreach (var source in archives)
         {
             checkpoint();
+            string path = source.Path;
             string name = GetPackageArchiveKey(package, path);
-            string stamp = BuildArchiveSourceStamp(path);
+            string stamp = BuildArchiveSourceStamp(source);
             ArchivePasswordCheck check;
             lock (state.Sync)
             {
@@ -128,13 +132,13 @@ public partial class ArchiveExtractionService
                     state.Archives[name] = check = new ArchivePasswordCheck { SourceStamp = stamp };
                 check.DisplayName = GetPackageArchiveDisplayName(package, path);
             }
-            string? missingVolume = ExtractionErrorClassifier.FindMissingVolume(path);
+            string? missingVolume = ExtractionErrorClassifier.FindMissingVolume(path, sourceFiles: source.Files);
             if (!string.IsNullOrEmpty(missingVolume))
             {
                 failureStatus ??= ExtractionErrorClassifier.BuildMissingVolumeStatus(missingVolume);
                 continue;
             }
-            bool initialProbe = ProbeArchivePassword(path, null, checkpoint, out bool encrypted, out var initialFailure);
+            bool initialProbe = ProbeArchivePassword(path, null, checkpoint, out bool encrypted, out var initialFailure, source);
             lock (state.Sync)
             {
                 check.IsEncrypted = encrypted;
@@ -144,12 +148,12 @@ public partial class ArchiveExtractionService
             }
             if (initialFailure is UnsupportedEncryptedVolumesException || (!initialProbe && !encrypted))
             {
-                failureStatus ??= BuildPasswordCheckFailure(path, initialFailure);
+                failureStatus ??= BuildPasswordCheckFailure(source, initialFailure);
                 continue;
             }
             if (!encrypted)
             {
-                prepared.Add(new(path, name, null, check));
+                prepared.Add(new(source, name, null, check));
                 continue;
             }
             string[] candidates;
@@ -170,7 +174,7 @@ public partial class ArchiveExtractionService
                     continue;
                 }
                 trial = new ArchivePasswordTrial { Counter = SettingsService.Instance.RecordArchivePasswordAttempt(password) };
-                bool matches = ProbeArchivePassword(path, password, checkpoint, out _, out var failure);
+                bool matches = ProbeArchivePassword(path, password, checkpoint, out _, out var failure, source);
                 lock (state.Sync)
                 {
                     trial.Outcome = matches ? ArchivePasswordOutcome.Accepted : ArchivePasswordOutcome.NotConfirmed;
@@ -179,7 +183,7 @@ public partial class ArchiveExtractionService
                 }
                 if (failure is UnsupportedEncryptedVolumesException)
                 {
-                    failureStatus ??= BuildPasswordCheckFailure(path, failure);
+                    failureStatus ??= BuildPasswordCheckFailure(source, failure);
                     break;
                 }
                 if (matches) { accepted = password; break; }
@@ -188,7 +192,7 @@ public partial class ArchiveExtractionService
             if (accepted == null) missing = true;
             else
             {
-                prepared.Add(new(path, name, accepted, check));
+                prepared.Add(new(source, name, accepted, check));
                 if (saved.Contains(accepted, StringComparer.Ordinal) && !acceptedSavedPasswords.Contains(accepted, StringComparer.Ordinal))
                     acceptedSavedPasswords.Insert(0, accepted);
             }
@@ -215,8 +219,9 @@ public partial class ArchiveExtractionService
 
     internal void InvalidatePackageArchivePasswords(DownloadPackage package)
     {
-        var checks = GetPrimaryArchives(package).ToDictionary(path => GetPackageArchiveKey(package, path),
-            path => new ArchivePasswordCheck { SourceStamp = BuildArchiveSourceStamp(path), DisplayName = GetPackageArchiveDisplayName(package, path) }, StringComparer.OrdinalIgnoreCase);
+        var checks = GetPackageArchiveSources(package).ToDictionary(source => GetPackageArchiveKey(package, source.Path),
+            source => new ArchivePasswordCheck { SourceStamp = BuildArchiveSourceStamp(source),
+                DisplayName = GetPackageArchiveDisplayName(package, source.Path) }, StringComparer.OrdinalIgnoreCase);
         lock (package.ArchivePasswordState.Sync)
         {
             package.ArchivePasswordState.Archives.Clear();
@@ -228,8 +233,8 @@ public partial class ArchiveExtractionService
     }
 
     internal PackageArchivePasswordTarget[] GetPackageArchivePasswordTargets(DownloadPackage package) =>
-        GetPrimaryArchives(package).Select(path => new PackageArchivePasswordTarget(
-            GetPackageArchiveKey(package, path), GetPackageArchiveDisplayName(package, path))).ToArray();
+        GetPackageArchiveSources(package).Select(source => new PackageArchivePasswordTarget(
+            GetPackageArchiveKey(package, source.Path), GetPackageArchiveDisplayName(package, source.Path))).ToArray();
 
     private string ResolvePackageArchiveKey(DownloadPackage package, string name)
     {
@@ -269,13 +274,26 @@ public partial class ArchiveExtractionService
             .OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
-    private string BuildArchiveSourceStamp(string path) => string.Join(";", GetArchiveSourceFiles(path)
+    private static string BuildArchiveSourceStamp(PackageArchiveSource source) => string.Join(";", source.Files
         .Select(candidate => { var file = new FileInfo(candidate); return file.Name + ":" + file.Length + ":" + file.LastWriteTimeUtc.Ticks; }));
 
-    private static string BuildPasswordCheckFailure(string path, Exception? failure) =>
+    private static string BuildPasswordCheckFailure(PackageArchiveSource source, Exception? failure) =>
         failure is UnsupportedEncryptedVolumesException ? Loc.Get("Status_ExtractionUnsupportedEncryptedVolumes") :
         failure == null ? Loc.Format("Status_ExtractionFailed", Loc.Get("ArchivePasswords_CheckFailed")) :
-        ExtractionErrorClassifier.BuildStatusMessage(ExtractionErrorClassifier.Classify(failure), failure, path);
+        ExtractionErrorClassifier.BuildStatusMessage(ExtractionErrorClassifier.Classify(failure), failure, source.Path, source.Files);
+
+    internal void ClearPackagePasswordWait(DownloadPackage package)
+    {
+        lock (package.ArchivePasswordState.Sync)
+        {
+            package.ArchivePasswordState.Cancelled = false;
+            package.ArchivePasswordState.Ready = false;
+            package.ArchivePasswordState.ManualRequest = false;
+            package.ArchivePasswordState.Revision++;
+        }
+        package.RequiresArchivePassword = false;
+        package.NotifyArchivePasswordStateChanged();
+    }
 
     private void SetPackagePasswordWaiting(DownloadPackage package, bool unconfirmed = false)
     {

@@ -8,7 +8,7 @@
     <a href="https://github.com/Biiitz/Reepax/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/Biiitz/Reepax/release.yml?style=flat-square&amp;label=Build%20%26%20release&amp;labelColor=1a1a1a&amp;color=303030" alt="Build and release status" /></a>
     <a href="Reepax.Tests"><img src="https://img.shields.io/badge/Tests-xUnit-303030?style=flat-square&amp;labelColor=1a1a1a" alt="Tests: xUnit" /></a>
     <a href="https://github.com/Biiitz/Reepax/releases"><img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-303030?style=flat-square&amp;labelColor=1a1a1a" alt="Platform: Windows 10 and 11, x64" /></a>
-    <a href="Reepax/Reepax.csproj"><img src="https://img.shields.io/badge/.NET-8.0-303030?style=flat-square&amp;labelColor=1a1a1a" alt=".NET 8.0" /></a>
+    <a href="Reepax/Reepax.csproj"><img src="https://img.shields.io/badge/.NET-10.0-303030?style=flat-square&amp;labelColor=1a1a1a" alt=".NET 10.0" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-303030?style=flat-square&amp;labelColor=1a1a1a" alt="License: MIT" /></a>
   </p>
 
@@ -58,7 +58,7 @@ Bug reports, interface improvements, and pull requests are welcome. Read the [co
 <details>
 <summary>Build and run from source</summary>
 
-Use Windows with the .NET 8 SDK and the WebView2 Runtime installed. From the repository root:
+Use Windows with the .NET 10 SDK and the WebView2 Runtime installed. From the repository root:
 
 ```powershell
 dotnet build Reepax/Reepax.csproj -c Release

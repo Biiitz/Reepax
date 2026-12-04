@@ -54,6 +54,7 @@ public static class ExtractionErrorClassifier
         "Status_ExtractionDiskFull",
         "Status_ExtractionCorruptArchive",
         "Status_ExtractionMissingVolume",
+        "Status_ExtractionArchiveSelectionChanged",
         "Status_ExtractionMissingVolumeUnknown"
     };
 
@@ -159,7 +160,8 @@ public static class ExtractionErrorClassifier
     /// <summary>
     /// Builds the localized status text for a failed extraction of <paramref name="archiveFilePath"/>.
     /// </summary>
-    public static string BuildStatusMessage(ExtractionErrorKind kind, Exception ex, string archiveFilePath)
+    public static string BuildStatusMessage(ExtractionErrorKind kind, Exception ex, string archiveFilePath,
+        IReadOnlyList<string>? sourceFiles = null)
     {
         var fileName = Path.GetFileName(archiveFilePath);
         switch (kind)
@@ -174,7 +176,7 @@ public static class ExtractionErrorClassifier
                 return Loc.Format("Status_ExtractionCorruptArchive", fileName);
 
             case ExtractionErrorKind.MissingVolume:
-                return BuildMissingVolumeStatus(FindMissingVolume(archiveFilePath, guessNextVolume: true));
+                return BuildMissingVolumeStatus(FindMissingVolume(archiveFilePath, guessNextVolume: true, sourceFiles: sourceFiles));
 
             default:
                 return Loc.Format("Status_ExtractionFailed", ex.Message);
@@ -201,20 +203,22 @@ public static class ExtractionErrorClassifier
     /// If true and no gap exists, the name of the volume directly after the last existing one is returned
     /// (used when the archive reader reports that a following volume is missing).
     /// </param>
-    public static string? FindMissingVolume(string primaryArchivePath, bool guessNextVolume = false)
+    public static string? FindMissingVolume(string primaryArchivePath, bool guessNextVolume = false,
+        IReadOnlyList<string>? sourceFiles = null)
     {
         try
         {
             var dir = Path.GetDirectoryName(primaryArchivePath);
             var name = Path.GetFileName(primaryArchivePath);
-            if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(name) || !Directory.Exists(dir))
+            if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(name))
                 return null;
+            IEnumerable<string> files = sourceFiles ?? Directory.EnumerateFiles(dir);
 
             // name.part01.rar, name.part02.rar, ...
             var partMatch = Regex.Match(name, @"^(?<base>.+)\.part(?<n>\d+)\.rar$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             if (partMatch.Success)
             {
-                return FindGap(dir, partMatch.Groups["base"].Value + ".part", ".rar",
+                return FindGap(files, partMatch.Groups["base"].Value + ".part", ".rar",
                     partMatch.Groups["n"].Value.Length, firstNumber: 1, guessNextVolume);
             }
 
@@ -222,7 +226,7 @@ public static class ExtractionErrorClassifier
             var typedSplitMatch = Regex.Match(name, @"^(?<base>.+\.(?:7z|zip|rar|tar|gz))\.(?<n>\d+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             if (typedSplitMatch.Success)
             {
-                return FindGap(dir, typedSplitMatch.Groups["base"].Value + ".", string.Empty,
+                return FindGap(files, typedSplitMatch.Groups["base"].Value + ".", string.Empty,
                     typedSplitMatch.Groups["n"].Value.Length, firstNumber: 1, guessNextVolume);
             }
 
@@ -230,18 +234,25 @@ public static class ExtractionErrorClassifier
             if (name.EndsWith(".rar", StringComparison.OrdinalIgnoreCase))
             {
                 var baseName = name.Substring(0, name.Length - 4);
-                var legacyWidth = DetectLegacyRarWidth(dir, baseName);
+                var legacyWidth = DetectVolumeNumberWidth(files, baseName + ".r");
                 if (legacyWidth > 0)
-                    return FindGap(dir, baseName + ".r", string.Empty, legacyWidth, firstNumber: 0, guessNextVolume);
+                    return FindGap(files, baseName + ".r", string.Empty, legacyWidth, firstNumber: 0, guessNextVolume);
 
                 return null;
+            }
+
+            if (name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+            {
+                var prefix = Path.GetFileNameWithoutExtension(name) + ".z";
+                int width = DetectVolumeNumberWidth(files, prefix);
+                return width > 0 ? FindGap(files, prefix, string.Empty, width, firstNumber: 1, guessNextVolume) : null;
             }
 
             // name.001, name.002, ...
             var splitMatch = Regex.Match(name, @"^(?<base>.+)\.(?<n>\d+)$", RegexOptions.CultureInvariant);
             if (splitMatch.Success)
             {
-                return FindGap(dir, splitMatch.Groups["base"].Value + ".", string.Empty,
+                return FindGap(files, splitMatch.Groups["base"].Value + ".", string.Empty,
                     splitMatch.Groups["n"].Value.Length, firstNumber: 1, guessNextVolume);
             }
         }
@@ -253,10 +264,10 @@ public static class ExtractionErrorClassifier
         return null;
     }
 
-    private static int DetectLegacyRarWidth(string dir, string baseName)
+    private static int DetectVolumeNumberWidth(IEnumerable<string> files, string prefix)
     {
-        var regex = new Regex("^" + Regex.Escape(baseName) + @"\.r(?<n>\d+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-        foreach (var file in Directory.EnumerateFiles(dir))
+        var regex = new Regex("^" + Regex.Escape(prefix) + @"(?<n>\d+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        foreach (var file in files)
         {
             var m = regex.Match(Path.GetFileName(file));
             if (m.Success)
@@ -266,13 +277,13 @@ public static class ExtractionErrorClassifier
         return 0;
     }
 
-    private static string? FindGap(string dir, string prefix, string suffix, int width, int firstNumber, bool guessNextVolume)
+    private static string? FindGap(IEnumerable<string> files, string prefix, string suffix, int width, int firstNumber, bool guessNextVolume)
     {
         var regex = new Regex("^" + Regex.Escape(prefix) + @"(?<n>\d+)" + Regex.Escape(suffix) + "$",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         var existing = new HashSet<int>();
-        foreach (var file in Directory.EnumerateFiles(dir))
+        foreach (var file in files)
         {
             var m = regex.Match(Path.GetFileName(file));
             if (m.Success && int.TryParse(m.Groups["n"].Value, out var number))

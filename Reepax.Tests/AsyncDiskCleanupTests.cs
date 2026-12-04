@@ -413,6 +413,10 @@ public class AsyncDiskCleanupTests
             Assert.Contains(item, package.Items);
             Assert.Equal("data", File.ReadAllText(file));
             Assert.False(vm.IsRemovalInProgress);
+            // Releasing the suspension can queue the restart on the application's dispatcher.
+            var dispatcher = System.Windows.Application.Current?.Dispatcher;
+            if (dispatcher is { HasShutdownStarted: false, HasShutdownFinished: false } && !dispatcher.CheckAccess())
+                await dispatcher.InvokeAsync(() => { }, DispatcherPriority.Background).Task.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.True(service.IsCountdownActive);
             Assert.Equal(PostDownloadAction.Sleep, service.CurrentAction);
         }

@@ -253,7 +253,7 @@ public class KeyboardShortcutTests
             Assert.Equal(ModifierKeys.None, loadedDisabled.Modifiers);
             Assert.Equal(pauseResume.DisplayGesture, loadedDisabled.DisplayGesture);
             Assert.Equal("AddLinks", loaded.FindMatch(Key.Space, ModifierKeys.Control)?.Id);
-            Assert.Single(loaded.Shortcuts.Where(shortcut => shortcut.Key == Key.Space && shortcut.Modifiers == ModifierKeys.Control));
+            Assert.Single(loaded.Shortcuts, shortcut => shortcut.Key == Key.Space && shortcut.Modifiers == ModifierKeys.Control);
             Assert.Equal("RenameSelected", loaded.FindMatch(Key.F6, ModifierKeys.Alt)?.Id);
             Assert.Null(loaded.FindMatch(Key.N, ModifierKeys.Control));
             Assert.Equal(storage.Settings.CustomShortcuts.OrderBy(pair => pair.Key), loaded.ExportCustomShortcuts().OrderBy(pair => pair.Key));
@@ -306,7 +306,7 @@ public class KeyboardShortcutTests
             vm.ResetShortcutCommand.Execute(start);
 
             Assert.Same(start, vm.ShortcutManager.FindMatch(Key.R, ModifierKeys.Control));
-            Assert.Single(vm.Shortcuts.Where(shortcut => shortcut.Key == Key.R && shortcut.Modifiers == ModifierKeys.Control));
+            Assert.Single(vm.Shortcuts, shortcut => shortcut.Key == Key.R && shortcut.Modifiers == ModifierKeys.Control);
             Assert.Equal(Key.None, import.Key);
             Assert.Equal(ModifierKeys.None, import.Modifiers);
             Assert.False(start.IsRecording);

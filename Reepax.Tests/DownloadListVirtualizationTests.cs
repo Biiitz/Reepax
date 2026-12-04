@@ -350,7 +350,7 @@ public partial class DownloadListVirtualizationTests
                 package.Items[0].IsSelected = true;
                 PumpFor(TimeSpan.FromMilliseconds(250));
                 VerifyVisibleSelection();
-                Assert.Single(package.Items.Where(item => item.IsSelected));
+                Assert.Single(package.Items, item => item.IsSelected);
                 Assert.Equal(original, package.Items);
                 Assert.Null(list.ItemContainerGenerator.ContainerFromIndex(1000));
             }
@@ -852,7 +852,7 @@ public partial class DownloadListVirtualizationTests
                 Assert.False(Rows()[1].IsClippedFile);
                 Assert.True(Rows()[3].IsClippedFile);
                 root.IsDropAfter = true;
-                Assert.Single(Rows().Where(row => row.HasPackageDropAfter));
+                Assert.Single(Rows(), row => row.HasPackageDropAfter);
                 Assert.True(Rows()[3].HasPackageDropAfter);
                 child.IsDropAfter = true;
                 root.IsDropAfter = false;

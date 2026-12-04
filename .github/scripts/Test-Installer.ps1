@@ -31,6 +31,10 @@ function Stop-VerificationApplications([string]$Root) {
 }
 
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Installer verification requires a disposable CI runner.' }
+$worker = dotnet msbuild Reepax.Tests/Reepax.Tests.csproj -property:Configuration=Release -getProperty:TargetPath
+if ($LASTEXITCODE -ne 0 -or -not $worker -or -not (Test-Path -LiteralPath $worker -PathType Leaf)) {
+    throw 'The installer verification worker has not been built.'
+}
 $root = Join-Path $TemporaryRoot ('InstallerVerification_' + [Guid]::NewGuid().ToString('N'))
 $installed = Join-Path $root "application's [directory]"
 $dataParent = [IO.Path]::GetFullPath([Environment]::GetFolderPath('LocalApplicationData'))
@@ -93,7 +97,7 @@ try {
         $legacyExe = Join-Path $destination 'Reepax.exe'
         $workerArguments = @('--run-update-helper', $data, $sessionSetup, $legacyExe, $Version, $helperPath)
         if ($releasedHelper) { $workerArguments += '--released-helper' }
-        dotnet Reepax.Tests/bin/Release/net8.0-windows/Reepax.Tests.dll @workerArguments
+        dotnet $worker @workerArguments
         if ($LASTEXITCODE -ne 0) {
             $resultPath = Join-Path $data 'update-result.json'
             if (Test-Path -LiteralPath $resultPath) {

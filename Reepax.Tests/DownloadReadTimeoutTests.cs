@@ -293,7 +293,7 @@ public sealed class DownloadReadTimeoutTests : IDisposable
                         request.Append((char)one[0]);
                     }
                     await stream.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Length: {Data.Length}\r\nConnection: close\r\n\r\n"), lifetime.Token);
-                    try { await stream.ReadAsync(one, lifetime.Token); }
+                    try { Assert.Equal(0, await stream.ReadAsync(one, lifetime.Token)); }
                     catch (IOException) { }
                     Interlocked.Increment(ref closed);
                 }

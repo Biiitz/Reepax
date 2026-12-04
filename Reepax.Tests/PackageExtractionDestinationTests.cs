@@ -77,6 +77,32 @@ public sealed class PackageExtractionDestinationTests : IDisposable
     }
 
     [Fact]
+    public async Task Extraction_SelectionChangePreventsPublicationAndCleanup()
+    {
+        var package = CreateArchivePackage("sample.zip", "payload.bin", [9, 8, 7]);
+        package.DeleteArchiveAfterExtraction = true;
+        string archive = package.Items[0].SaveFilePath!;
+        byte[] archiveBytes = File.ReadAllBytes(archive);
+        string output = Path.Combine(_root.FullName, "payload.bin");
+        byte[] previous = [2, 4, 6];
+        File.WriteAllBytes(output, previous);
+        package.PropertyChanged += (_, change) =>
+        {
+            if (change.PropertyName == nameof(DownloadPackage.ExtractionDirectory))
+                package.Items[0].IsEnabled = false;
+        };
+
+        Assert.False(await ArchiveExtractionService.Instance.CheckAndExtractPackageAsync(package));
+        Assert.False(package.IsExtracted);
+        Assert.False(package.Items[0].IsEnabled);
+        Assert.Equal(previous, File.ReadAllBytes(output));
+        Assert.Equal(archiveBytes, File.ReadAllBytes(archive));
+        Assert.Empty(package.ExtractedFiles);
+        Assert.Null(package.PendingArchiveCleanup);
+        Assert.Empty(Directory.GetDirectories(_root.FullName, ".archive-work-*", SearchOption.AllDirectories));
+    }
+
+    [Fact]
     public async Task ExtractionConflict_PreservesAnotherPackagesOutputAndAllowsItsOwnReextraction()
     {
         byte[] original = [5, 4, 3, 2, 1];

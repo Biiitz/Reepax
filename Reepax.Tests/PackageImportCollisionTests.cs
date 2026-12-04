@@ -125,7 +125,7 @@ public sealed class PackageImportCollisionTests : IDisposable
         model.Packages.Clear();
         string path = WritePackage(Json("archive.part1.rar", "archive.part2.rar"));
         var results = await Task.WhenAll(Enumerable.Range(0, 6).Select(_ => PackageExportImportService.ImportAndAddAsync(path, model)));
-        Assert.Single(results.Where(package => package != null));
+        Assert.Single(results, package => package != null);
         var added = Assert.Single(model.Packages);
         Assert.Equal(new[] { "archive.part1.rar", "archive.part2.rar" }, added.Items.Select(item => item.FileName));
         Assert.False(Directory.Exists(added.SaveDirectory));

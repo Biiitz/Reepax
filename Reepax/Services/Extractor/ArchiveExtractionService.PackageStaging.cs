@@ -44,13 +44,13 @@ public partial class ArchiveExtractionService
         return target;
     }
 
-    private bool PackageArchiveSourcesUnchanged(DownloadPackage package, string[] paths)
+    private bool PackageArchiveSourcesUnchanged(DownloadPackage package, PackageArchiveSource[] sources)
     {
-        foreach (string path in paths)
+        foreach (var source in sources)
         {
-            string stamp = BuildArchiveSourceStamp(path);
+            string stamp = BuildArchiveSourceStamp(source);
             lock (package.ArchivePasswordState.Sync)
-                if (!package.ArchivePasswordState.Archives.TryGetValue(GetPackageArchiveKey(package, path), out var check) || check.SourceStamp != stamp)
+                if (!package.ArchivePasswordState.Archives.TryGetValue(GetPackageArchiveKey(package, source.Path), out var check) || check.SourceStamp != stamp)
                     return false;
         }
         return true;
@@ -85,7 +85,7 @@ public partial class ArchiveExtractionService
                 }, package.LowResourceExtraction, value => progress(Math.Min(value, 99.0)), prepared.Password,
                 token, pauseEvent, value => SafeInvoke(() => package.IsExtractionPaused = value),
                 isArchiveEncrypted: prepared.Check.IsEncrypted, failureCallback: error => failure = error,
-                keepAwakeScope: keepAwake).ConfigureAwait(false);
+                keepAwakeScope: keepAwake, source: prepared.Source).ConfigureAwait(false);
             Checkpoint();
             if (success)
             {
@@ -100,7 +100,7 @@ public partial class ArchiveExtractionService
                 failure == null || ExtractionErrorClassifier.Classify(failure) is not
                     (ExtractionErrorKind.WrongPassword or ExtractionErrorKind.CorruptArchive))
             {
-                status(failureStatus ?? BuildPasswordCheckFailure(prepared.Path, failure));
+                status(failureStatus ?? BuildPasswordCheckFailure(prepared.Source, failure));
                 return null;
             }
             lock (package.ArchivePasswordState.Sync)
@@ -109,7 +109,7 @@ public partial class ArchiveExtractionService
                 prepared.Check.Password = null;
                 prepared.Check.Failure = failure;
             }
-            var retry = await Task.Run(() => PreparePackagePasswords(package, new[] { prepared.Path }, Checkpoint), token).ConfigureAwait(false);
+            var retry = await Task.Run(() => PreparePackagePasswords(package, new[] { prepared.Source }, Checkpoint), token).ConfigureAwait(false);
             if (!retry.Ready)
             {
                 if (retry.FailureStatus != null) status(retry.FailureStatus);

@@ -2630,17 +2630,11 @@ public partial class MainWindow : Window
         var extractItem = menu.Items.OfType<MenuItem>().FirstOrDefault(m => m.Name == "ExtractArchiveItemMenuItem" || (string?)m.Tag == "ExtractArchiveItemMenuItem");
         if (extractItem != null)
         {
-            bool isArchiveOnDisk = item != null &&
-                                  !string.IsNullOrWhiteSpace(item.SaveFilePath) &&
-                                  File.Exists(item.SaveFilePath) &&
-                                  new FileInfo(item.SaveFilePath).Length > 0 &&
-                                  Services.Extractor.ArchiveExtractionService.Instance.IsArchiveFile(item.SaveFilePath);
             var package = item != null ? ViewModel.Packages.FirstOrDefault(p => p.Items.Contains(item)) : null;
-            bool isPkgExtracting = package != null && (package.IsExtracting || Services.Extractor.ArchiveExtractionService.Instance.IsPackageExtracting(package.Id));
             bool isPkgExtracted = package != null && package.IsExtracted;
-            bool isItemCompleted = item != null && item.Status == DownloadStatus.Completed;
 
-            bool canExtractItem = isArchiveOnDisk && isItemCompleted && !isPkgExtracting;
+            bool canExtractItem = item != null && Services.Extractor.ArchiveExtractionService.Instance
+                .CanExtractPackage(package, ignorePasswordWait: true, archiveItem: item);
             extractItem.Visibility = canExtractItem 
                 ? Visibility.Visible 
                 : Visibility.Collapsed;
@@ -2666,7 +2660,8 @@ public partial class MainWindow : Window
         if (item == null) return;
 
         var package = ViewModel.Packages.FirstOrDefault(p => p.Items.Contains(item));
-        if (package != null && ViewModel != null)
+        if (package != null && Services.Extractor.ArchiveExtractionService.Instance
+            .CanExtractPackage(package, ignorePasswordWait: true, archiveItem: item))
         {
             _ = ViewModel.ExtractPackageCommand.ExecuteAsync(package);
         }

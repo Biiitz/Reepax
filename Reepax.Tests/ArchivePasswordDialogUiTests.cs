@@ -8,8 +8,10 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Threading;
 using Reepax.Models;
 using Reepax.Services;
+using Reepax.Services.Extractor;
 using Reepax.Services.Localization;
 using Reepax.Services.Storage;
 using Reepax.Views;
@@ -141,6 +143,7 @@ public partial class DialogUiTests
     {
         RunInSta(() =>
         {
+            EnsureSettingsTheme();
             string root = Path.Combine(Path.GetTempPath(), "ArchivePasswordUiTests_" + Guid.NewGuid().ToString("N"));
             var settings = SettingsService.Instance;
             var previous = settings.GetArchivePasswordEntries();
@@ -157,9 +160,13 @@ public partial class DialogUiTests
                 using (var writer = new StreamWriter(archive.CreateEntry("payload.txt").Open())) writer.Write("sample payload");
                 var package = new DownloadPackage { Name = "Sample package", SaveDirectory = root };
                 package.Items.Add(new DownloadItem { FileName = "sample.zip", SaveFilePath = path, IsEnabled = true, Status = DownloadStatus.Completed });
+                string excluded = Path.Combine(root, "excluded.zip");
+                File.Copy(path, excluded);
+                package.Items.Add(new DownloadItem { FileName = "excluded.zip", SaveFilePath = excluded, IsEnabled = false, Status = DownloadStatus.Completed });
                 var dialog = new ArchivePasswordsDialog(package);
                 try
                 {
+                    Assert.Equal("sample.zip", Assert.Single(Assert.IsType<PackageArchivePasswordTarget[]>(dialog.ArchiveSelector.ItemsSource)).DisplayName);
                     Assert.Equal(language == "de" ? "Archivpasswörter" : "Archive passwords", dialog.Title);
                     Assert.Equal(language == "de" ? "Passwörter prüfen" : "Check passwords", dialog.CheckButton.Content);
                     Assert.Equal(language == "de" ? "Schließen" : "Close", Loc.Get("ArchivePasswords_Close"));
@@ -181,6 +188,11 @@ public partial class DialogUiTests
                     Assert.False(dialog.ContinueButton.IsEnabled);
                     Assert.NotEqual(true, dialog.RememberPassword.IsChecked);
                     Assert.NotEqual(true, dialog.ApplyToAll.IsChecked);
+                    package.Items[0].IsEnabled = false;
+                    Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                    Assert.Empty(Assert.IsType<PackageArchivePasswordTarget[]>(dialog.ArchiveSelector.ItemsSource));
+                    Assert.False(dialog.CheckButton.IsEnabled);
+                    Assert.False(dialog.ContinueButton.IsEnabled);
                 }
                 finally { dialog.Close(); }
             }

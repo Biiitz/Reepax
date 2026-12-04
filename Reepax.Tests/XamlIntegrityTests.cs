@@ -43,7 +43,7 @@ public class XamlIntegrityTests
         Assert.Equal("{Binding IsAnalyzingMetadata}", (string?)loader.Attribute(helpers + "FadeAnimation.IsShown"));
         Assert.Equal("{Binding IsAnalyzingMetadata}", (string?)loader.Attribute("IsActive"));
         Assert.Same(loader, status.Elements().First());
-        var text = Assert.Single(status.Elements().Where(element => element.Name.LocalName == "TextBlock"));
+        var text = Assert.Single(status.Elements(), element => element.Name.LocalName == "TextBlock");
         Assert.Equal("{Binding BusyDisplayMessage}", (string?)text.Attribute("Text"));
         Assert.DoesNotContain(loader.Descendants(), element => element.Name.LocalName == "RotateTransform");
     }

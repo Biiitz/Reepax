@@ -70,7 +70,7 @@ public sealed partial class ProcessRecoveryTests
         Assert.Equal(requests[0].UserAgent, requests[1].UserAgent);
         Assert.Contains("example_session=ready", requests[1].Cookie);
         Assert.Equal(requests[0].Referer, requests[1].Referer);
-        Assert.Single(source.Requests.Where(request => request.Path == "/start"));
+        Assert.Single(source.Requests, request => request.Path == "/start");
         Assert.Equal(current, File.ReadAllBytes(final));
         Assert.False(File.Exists(final + ".part"));
         Assert.False(File.Exists(final + ".part.segments"));

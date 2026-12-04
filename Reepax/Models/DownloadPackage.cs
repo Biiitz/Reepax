@@ -316,11 +316,12 @@ public partial class DownloadPackage : ObservableObject
     {
         bool par2Active = AutoExtractArchives && AutoPar2Repair && HasPar2Files();
         var extraction = Services.Extractor.ArchiveExtractionService.Instance;
+        bool hasArchiveItems = extraction.HasExtractableArchives(this);
+        if (!hasArchiveItems && !IsExtracting && RequiresArchivePassword)
+            extraction.ClearPackagePasswordWait(this);
         // Resolve applicability only after all enabled downloads have finished verification.
         bool extractActive = AutoExtractArchives && (par2Active || IsExtracted || IsExtracting || RequiresArchivePassword ||
-            HasPendingArchiveCleanup || !AreDownloadsCompleted ||
-            NextTaskSteps.Any(step => step.Key == "Extract" && step.State != NextTaskStepState.Pending) ||
-            extraction.HasExtractableArchives(this) || extraction.HasArchiveInSaveDirectory(SaveDirectory));
+            HasPendingArchiveCleanup || !AreDownloadsCompleted || hasArchiveItems);
         var signature = $"{HasPendingArchiveCleanup}|{PendingArchiveCleanup?.RecycleArchives}|{AutoExtractArchives}|{extractActive}|{LowResourceExtraction}|{DeleteArchiveAfterExtraction}|{MoveArchiveToRecycleBin}|{AutoPar2Repair}|{par2Active}|{Loc.Get("NextTask_Extract")}|{Loc.Get("NextTask_Par2Repair")}";
         if (signature == _lastStepSignature)
             return;
@@ -616,6 +617,8 @@ public partial class DownloadPackage : ObservableObject
     {
         Interlocked.Exchange(ref _itemsSnapshotDirty, 1);
         Interlocked.Exchange(ref _hosterNotificationsDirty, 1);
+        if (e.Action != NotifyCollectionChangedAction.Move)
+            RefreshArchivePasswordSelection();
         if (e.Action == NotifyCollectionChangedAction.Reset)
         {
             foreach (var item in _hookedItems)
@@ -731,6 +734,10 @@ public partial class DownloadPackage : ObservableObject
             nameof(DownloadItem.IsVerifyingIntegrity) or
             nameof(DownloadItem.IsEnabled))
         {
+            if (e.PropertyName == nameof(DownloadItem.IsEnabled) &&
+                sender is DownloadItem archiveItem &&
+                Services.Extractor.ArchiveExtractionService.Instance.IsArchiveFile(archiveItem.SaveFilePath))
+                RefreshArchivePasswordSelection();
             // Structural changes: recalculate aggregates immediately (asynchronously if on a background thread)
             RecalculateAggregatesFromEvent();
             return;

@@ -374,6 +374,7 @@ public static class Strings_en
         ["Status_ExtractionCancelledForPackage"] = "Extraction of '{0}' cancelled.",
         ["Status_NoExtractableArchivesFound"] = "No extractable archives found in package.",
         ["Status_ExtractionWaitingForDownloads"] = "Waiting for all downloads to complete before extraction...",
+        ["Status_ExtractionArchiveSelectionChanged"] = "The archive selection changed. Start extraction again.",
         ["Status_ExtractionInsufficientDiskSpace"] = "Insufficient disk space for extraction ({0} required, {1} available)",
         ["Status_ExtractionInsufficientDiskSpaceDetail"] = "Not enough free disk space on drive {0} for extraction ({1} required, {2} available).",
         ["Status_ErrorPrefix"] = "Error: {0}",

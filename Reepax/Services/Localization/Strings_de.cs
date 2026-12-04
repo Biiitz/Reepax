@@ -374,6 +374,7 @@ public static class Strings_de
         ["Status_ExtractionCancelledForPackage"] = "Entpacken von '{0}' abgebrochen.",
         ["Status_NoExtractableArchivesFound"] = "Keine entpackbaren Archive im Paket gefunden.",
         ["Status_ExtractionWaitingForDownloads"] = "Warte auf Abschluss aller Downloads vor dem Entpacken...",
+        ["Status_ExtractionArchiveSelectionChanged"] = "Die Archivauswahl hat sich geändert. Starte das Entpacken erneut.",
         ["Status_ExtractionInsufficientDiskSpace"] = "Zu wenig Speicherplatz zum Entpacken ({0} benötigt, {1} frei)",
         ["Status_ExtractionInsufficientDiskSpaceDetail"] = "Nicht genügend freier Speicherplatz auf Laufwerk {0} zum Entpacken ({1} benötigt, {2} verfügbar).",
         ["Status_ErrorPrefix"] = "Fehler: {0}",

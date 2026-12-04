@@ -173,7 +173,7 @@ public sealed partial class BrowserDownloadHandoffTests
         Assert.Equal(1, fixture.CompletedPackages);
         Assert.Equal(1, fixture.PublishedDownloads);
         Assert.True(fixture.Package.HasCompletedNotified);
-        var request = Assert.Single(fixture.Source.Requests.Where(request => request.Path == endpoint));
+        var request = Assert.Single(fixture.Source.Requests, request => request.Path == endpoint);
         Assert.Equal(endpoint == "/post" ? "POST" : "GET", request.Method);
         Assert.Equal(endpoint == "/post" ? "example=payload" : "", request.Body);
         Assert.True(request.Browser);

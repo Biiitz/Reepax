@@ -180,7 +180,7 @@ public sealed class ItemRenameSafetyTests : IDisposable
         package.Items.Add(item);
         package.Items.Add(new DownloadItem { FileName = "other.bin", Status = DownloadStatus.Downloading });
         vm.Packages.Add(package);
-        vm.RenameFailureNotification = _ => Assert.True(false, "Unexpected rename failure.");
+        vm.RenameFailureNotification = _ => Assert.Fail("Unexpected rename failure.");
         try
         {
             vm.RenameItemWhenAvailable(item, "second.bin");

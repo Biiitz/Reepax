@@ -1,6 +1,8 @@
 using System.Buffers.Binary;
 using System.IO;
+using System.IO.Compression;
 using System.Security.Cryptography;
+using Reepax.Models;
 using Reepax.Services.Extractor;
 using Reepax.Services.Storage;
 using SharpCompress.Archives;
@@ -114,6 +116,86 @@ public partial class ArchivePasswordTests
     }
 
     [Fact]
+    public async Task PackageExtraction_UsesOnlyEnabledRegisteredRarVolumes()
+    {
+        string primary = CopyDecoderFixture("plain");
+        var archiveFiles = Directory.GetFiles(_tempDirectory, "plain.part*.rar").Order().ToArray();
+        var originalBytes = archiveFiles.ToDictionary(path => path, File.ReadAllBytes);
+        var package = new DownloadPackage { Name = "Example package", SaveDirectory = _tempDirectory,
+            AutoExtractArchives = true, AutoPar2Repair = false };
+        var parts = archiveFiles.Select(path => new DownloadItem { FileName = Path.GetFileName(path), SaveFilePath = path,
+            IsEnabled = path == primary, Status = DownloadStatus.Completed }).ToArray();
+        package.AddItems(parts);
+        string output = Path.Combine(_tempDirectory, "payload.bin");
+        byte[] previous = [2, 4, 6];
+        File.WriteAllBytes(output, previous);
+
+        var service = ArchiveExtractionService.Instance;
+        Assert.False(await service.CheckAndExtractPackageAsync(package));
+        Assert.Equal(previous, File.ReadAllBytes(output));
+        Assert.Empty(package.ExtractedFiles);
+        Assert.False((await service.CheckPackagePasswordsAsync(package, default)).Ready);
+
+        foreach (var part in parts) part.IsEnabled = true;
+        Assert.True((await service.CheckPackagePasswordsAsync(package, default)).Ready);
+        Assert.True(await service.CheckAndExtractPackageAsync(package, force: true));
+        Assert.Equal(CreateDecoderPayload(24593), File.ReadAllBytes(output));
+        Assert.Equal(CreateDecoderPayload(18017), File.ReadAllBytes(Path.Combine(_tempDirectory, "companion.bin")));
+        Assert.All(originalBytes, entry => Assert.Equal(entry.Value, File.ReadAllBytes(entry.Key)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PackageExtraction_OpensRegisteredSplitZipInVolumeOrder(bool spannedZip)
+    {
+        byte[] payload = Enumerable.Range(0, 128).Select(index => (byte)index).ToArray();
+        using var buffer = new MemoryStream();
+        using (var zip = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
+        using (var entry = zip.CreateEntry("payload.bin", CompressionLevel.NoCompression).Open())
+            entry.Write(payload);
+        byte[] bytes = buffer.ToArray();
+        const int boundary = 100;
+        if (spannedZip)
+        {
+            // Write the disk numbers and relative offsets for the .z01 + .zip layout.
+            int endRecord = bytes.Length - 22;
+            int centralDirectory = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(endRecord + 16));
+            BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(centralDirectory + 42), 4);
+            BinaryPrimitives.WriteInt16LittleEndian(bytes.AsSpan(endRecord + 4), 1);
+            BinaryPrimitives.WriteInt16LittleEndian(bytes.AsSpan(endRecord + 6), 1);
+            BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(endRecord + 16), centralDirectory - boundary);
+        }
+        string first = Path.Combine(_tempDirectory, spannedZip ? "example.z01" : "example.zip.001");
+        string second = Path.Combine(_tempDirectory, spannedZip ? "example.zip" : "example.zip.002");
+        byte[] firstBytes = spannedZip ? [0x50, 0x4b, 0x07, 0x08, ..bytes[..boundary]] : bytes[..boundary];
+        byte[] secondBytes = bytes[boundary..];
+        File.WriteAllBytes(first, firstBytes);
+        File.WriteAllBytes(second, secondBytes);
+        var package = new DownloadPackage { Name = "Example package", SaveDirectory = _tempDirectory,
+            AutoExtractArchives = true, AutoPar2Repair = false };
+        foreach (string path in new[] { second, first })
+            package.Items.Add(new DownloadItem { FileName = Path.GetFileName(path), SaveFilePath = path,
+                Status = DownloadStatus.Completed });
+
+        var service = ArchiveExtractionService.Instance;
+        var firstItem = package.Items.Single(item => item.SaveFilePath == first);
+        var continuation = spannedZip ? firstItem : package.Items[0];
+        continuation.IsEnabled = false;
+        Assert.False((await service.CheckPackagePasswordsAsync(package, default)).Ready);
+        Assert.False(await service.CheckAndExtractPackageAsync(package));
+        Assert.False(File.Exists(Path.Combine(_tempDirectory, "payload.bin")));
+        continuation.IsEnabled = true;
+
+        Assert.Equal(Path.GetFileName(spannedZip ? second : first), Assert.Single(service.GetPackageArchivePasswordTargets(package)).DisplayName);
+        Assert.True((await service.CheckPackagePasswordsAsync(package, default)).Ready);
+        Assert.True(await service.CheckAndExtractPackageAsync(package));
+        Assert.Equal(payload, File.ReadAllBytes(Path.Combine(_tempDirectory, "payload.bin")));
+        Assert.Equal(firstBytes, File.ReadAllBytes(first));
+        Assert.Equal(secondBytes, File.ReadAllBytes(second));
+    }
+
+    [Fact]
     public async Task MultipartReader_CancellationIsObservedBeforeReading()
     {
         var path = CopyDecoderFixture("volumes");
@@ -121,8 +203,8 @@ public partial class ArchivePasswordTests
         await using var stream = await Assert.Single(archive.Entries).OpenEntryStreamAsync();
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
-            await stream.ReadAsync(new byte[17].AsMemory(), cancellation.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            stream.ReadAsync(new byte[17].AsMemory(), cancellation.Token).AsTask());
     }
 
     private string CopyDecoderFixture(string family)

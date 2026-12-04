@@ -64,6 +64,13 @@ public partial class DownloadPackage
         OnPropertyChanged(nameof(ArchivePasswordStateRevision));
     }
 
+    private void RefreshArchivePasswordSelection()
+    {
+        lock (ArchivePasswordState.Sync)
+            ArchivePasswordState.Revision++;
+        NotifyArchivePasswordStateChanged();
+    }
+
     partial void OnAutoExtractArchivesChanged(bool value)
     {
         MarkDirty();

@@ -76,7 +76,7 @@ public sealed partial class BrowserDownloadHandoffTests
             await fixture.Finished.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(DownloadStatus.Completed, fixture.Item.Status);
             Assert.Equal(fixture.Source.Bytes, File.ReadAllBytes(fixture.Item.SaveFilePath!));
-            Assert.Single(fixture.Source.Requests.Where(request => request.Path == endpoint));
+            Assert.Single(fixture.Source.Requests, request => request.Path == endpoint);
             Assert.Equal(1, fixture.OpenedWindows);
             Assert.Equal(1, fixture.PublishedDownloads);
             Assert.Equal(1, fixture.CompletedPackages);
@@ -162,7 +162,7 @@ public sealed partial class BrowserDownloadHandoffTests
         fixture.Queue.PauseItem(second);
         await BrowserHandoffFixture.UntilAsync(() => fixture.Item.Status == DownloadStatus.Completed && !fixture.Item.IsVerifyingIntegrity && fixture.PublishedDownloads == 1);
         Assert.Equal(fixture.Source.Bytes, File.ReadAllBytes(fixture.Item.SaveFilePath!));
-        Assert.Single(fixture.Source.Requests.Where(request => request.Path == "/post"));
+        Assert.Single(fixture.Source.Requests, request => request.Path == "/post");
         Assert.Equal(2, fixture.OpenedWindows);
     }, payloadLength: 512 * 1024);
 
@@ -177,7 +177,7 @@ public sealed partial class BrowserDownloadHandoffTests
         Assert.True(timer.Elapsed >= TimeSpan.FromSeconds(2), "The response bypassed the configured bandwidth budget.");
         Assert.Equal(DownloadStatus.Completed, fixture.Item.Status);
         Assert.Equal(fixture.Source.Bytes, File.ReadAllBytes(fixture.Item.SaveFilePath!));
-        Assert.Single(fixture.Source.Requests.Where(request => request.Path == "/post"));
+        Assert.Single(fixture.Source.Requests, request => request.Path == "/post");
         Assert.Equal(1, fixture.CompletedPackages);
     }, payloadLength: 512 * 1024);
 
@@ -244,7 +244,7 @@ public sealed partial class BrowserDownloadHandoffTests
         Assert.Equal(fixture.Source.Bytes, File.ReadAllBytes(fixture.Item.SaveFilePath!));
         Assert.Equal(1, fixture.PublishedDownloads);
         Assert.Equal(1, fixture.CompletedPackages);
-        Assert.Single(fixture.Source.Requests.Where(request => request.Path == endpoint));
+        Assert.Single(fixture.Source.Requests, request => request.Path == endpoint);
     });
 
     [Fact]
@@ -256,7 +256,7 @@ public sealed partial class BrowserDownloadHandoffTests
         await fixture.Finished.Task.WaitAsync(TimeSpan.FromSeconds(20));
         Assert.Equal(DownloadStatus.Completed, fixture.Item.Status);
         Assert.Equal(fixture.Source.Bytes, File.ReadAllBytes(fixture.Item.SaveFilePath!));
-        Assert.Single(fixture.Source.Requests.Where(request => request.Path == "/once"));
+        Assert.Single(fixture.Source.Requests, request => request.Path == "/once");
         Assert.Equal(1, fixture.CompletedPackages);
     });
 

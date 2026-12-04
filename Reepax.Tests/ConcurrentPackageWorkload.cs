@@ -193,6 +193,7 @@ internal sealed class ConcurrentPackageWorkload : IAsyncDisposable
         _heartbeat.Start();
         _queue.StartQueue();
         var initial = _packages.Take(2).ToArray();
+        var initialDirectories = initial.Select(package => package.SaveDirectory).ToArray();
         foreach (var package in initial)
         {
             var archive = package.Items.Single(item => item.FileName == "bundle.zip");
@@ -226,7 +227,15 @@ internal sealed class ConcurrentPackageWorkload : IAsyncDisposable
             var originalDirectories = initial.Select(package => package.SaveDirectory).ToArray();
             Assert.True(await _vm.ChangeDownloadPathsAsync(initial, Path.Combine(_root, $"moved-{round}")));
             _moved += initial.Length;
-            Assert.All(originalDirectories, directory => Assert.False(Directory.Exists(directory)));
+            if (round == 0)
+            {
+                Assert.All(originalDirectories, directory => Assert.Equal(new[] { "payload.bin", "unaffected.bin" },
+                    Directory.EnumerateFileSystemEntries(directory).Select(Path.GetFileName).OrderBy(name => name, StringComparer.Ordinal)));
+            }
+            else
+            {
+                Assert.All(originalDirectories, directory => Assert.False(Directory.Exists(directory)));
+            }
             foreach (var package in initial)
                 foreach (var item in package.Items) Assert.Equal(Path.Combine(package.SaveDirectory, item.FileName), item.SaveFilePath);
             await ReorderAndSaveAsync(round);
@@ -277,7 +286,7 @@ internal sealed class ConcurrentPackageWorkload : IAsyncDisposable
         Assert.False(ArchiveExtractionService.Instance.IsAnyExtracting);
         Assert.False(PostDownloadActionService.Instance.IsCountdownActive);
         Assert.InRange(_maxActive, 4, 6);
-        long verified = VerifyResults();
+        long verified = VerifyResults(initialDirectories);
         _vm.RecalculateGlobalStats();
         Assert.Equal(_packages.Length * 3, _vm.TotalDownloadsCount);
         Assert.Equal(_packages.Length * 3 + 128 * 32, _queue.Packages.Sum(package => package.Items.Count));
@@ -347,11 +356,12 @@ internal sealed class ConcurrentPackageWorkload : IAsyncDisposable
     private void RecordOperation(string name, Stopwatch clock) =>
         _maximumOperationMs[name] = Math.Max(_maximumOperationMs.GetValueOrDefault(name), clock.Elapsed.TotalMilliseconds);
 
-    private long VerifyResults()
+    private long VerifyResults(string[] initialDirectories)
     {
         long verified = 0;
-        foreach (var package in _packages)
+        for (int index = 0; index < _packages.Length; index++)
         {
+            var package = _packages[index];
             Assert.True(package.CheckIsFullyCompleted());
             Assert.Equal(1, _notifications[package.Id]);
             Assert.All(package.NextTaskSteps, step => Assert.Equal(NextTaskStepState.Done, step.State));
@@ -369,7 +379,13 @@ internal sealed class ConcurrentPackageWorkload : IAsyncDisposable
             var expected = _outputs[package.Id];
             Assert.Equal(expected.Main, File.ReadAllBytes(Path.Combine(package.SaveDirectory, "payload.bin")));
             Assert.Equal(expected.Nested, File.ReadAllBytes(Path.Combine(package.SaveDirectory, "Nested", "content.bin")));
-            Assert.Equal(_unaffected, File.ReadAllBytes(Path.Combine(package.SaveDirectory, "unaffected.bin")));
+            string unaffectedDirectory = index < initialDirectories.Length ? initialDirectories[index] : package.SaveDirectory;
+            Assert.Equal(_unaffected, File.ReadAllBytes(Path.Combine(unaffectedDirectory, "unaffected.bin")));
+            if (index < initialDirectories.Length)
+            {
+                Assert.Equal(_unaffected, File.ReadAllBytes(Path.Combine(unaffectedDirectory, "payload.bin")));
+                Assert.False(File.Exists(Path.Combine(package.SaveDirectory, "unaffected.bin")));
+            }
             Assert.Empty(Directory.GetDirectories(package.SaveDirectory, ".archive-work-*", SearchOption.AllDirectories));
             verified += expected.Main.Length + expected.Nested.Length;
         }

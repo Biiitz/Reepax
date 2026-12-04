@@ -207,8 +207,8 @@ public class AudioNotificationTests
         Assert.Equal(catalog.OrderBy(name => name, StringComparer.Ordinal), files.OrderBy(name => name, StringComparer.Ordinal));
         var view = XDocument.Load(Path.Combine(project, "Views", "SettingsView.xaml"));
         XNamespace xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
-        var selector = Assert.Single(view.Descendants().Where(element => element.Name.LocalName == "SingleChoiceDropdown" &&
-            (string?)element.Attribute(xaml + "Name") == selectorName));
+        var selector = Assert.Single(view.Descendants(), element => element.Name.LocalName == "SingleChoiceDropdown" &&
+            (string?)element.Attribute(xaml + "Name") == selectorName);
         string prefix = completion ? "Completion" : "Error";
         Assert.Equal("{Binding Selected" + prefix + "Sound, Mode=TwoWay}", (string?)selector.Attribute("SelectedValue"));
         Assert.Equal(prefix + "Sound_SelectionCommitted", (string?)selector.Attribute("SelectionCommitted"));

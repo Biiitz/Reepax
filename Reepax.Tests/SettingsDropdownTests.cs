@@ -102,7 +102,7 @@ public partial class DialogUiTests
                 Assert.Equal(Application.Current.FindResource("BorderDarkBrush"), chrome.BorderBrush);
                 var arrow = Descendants<Path>(selector).Single();
                 Assert.True(ControlMotion.GetIsExpanded(arrow));
-                var selection = Assert.Single(Descendants<Path>(chrome).Where(path => path.Visibility == Visibility.Visible));
+                var selection = Assert.Single(Descendants<Path>(chrome), path => path.Visibility == Visibility.Visible);
                 Assert.True(Contrast(((SolidColorBrush)selection.Fill).Color, ((SolidColorBrush)chrome.Background).Color) >= 3,
                     "The selected option must remain visible for extreme accent colors.");
                 void Key(Key key)
