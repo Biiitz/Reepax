@@ -21,12 +21,12 @@ public partial class Par2RepairService
     }
 
     private static List<(string Path, DownloadItem Item)>? ConfirmRepairTargets(DownloadPackage package, string directory,
-        IReadOnlyCollection<string> targets)
+        IReadOnlyCollection<string> targets, DownloadPackage[]? packages = null, IReadOnlySet<Guid>? clippedIds = null)
     {
         var items = package.ItemsSnapshot;
         if (items.Any(item => item.IsUnavailableForProcessing)) return null;
 
-        var packages = QueueManager.IsInitialized ? QueueManager.Instance.Packages.ToArray() : [];
+        packages ??= QueueManager.IsInitialized ? QueueManager.Instance.Packages.ToArray() : [];
         var ownItems = new List<(string Path, DownloadItem Item)>();
         var protectedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in items)
@@ -54,7 +54,7 @@ public partial class Par2RepairService
                 return null;
 
             if (!ownPaths.Contains(target) &&
-                !(dedicated ??= MainViewModel.IsCleanupDirectory(package, directory, packages, protectOtherPaths: true)))
+                !(dedicated ??= MainViewModel.IsCleanupDirectory(package, directory, packages, protectOtherPaths: true, clippedIds)))
                 return null;
 
             if (!File.Exists(target)) continue;

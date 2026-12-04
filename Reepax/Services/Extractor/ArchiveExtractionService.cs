@@ -156,6 +156,9 @@ public partial class ArchiveExtractionService
     public List<string> GetPrimaryArchives(DownloadPackage package) =>
         GetPackageArchiveSources(package).Select(source => source.Path).ToList();
 
+    internal string[] GetPrimaryArchives(DownloadPackage package, DownloadPackage[] packages) =>
+        GetPackageArchiveSources(package, packages).Select(source => source.Path).ToArray();
+
     /// <summary>
     /// Determines whether the package can currently be extracted via right-click or command.
     /// Strict conditions:
@@ -420,54 +423,52 @@ public partial class ArchiveExtractionService
             if (!reuseRepair && package.AutoPar2Repair)
             {
                 token.ThrowIfCancellationRequested();
-                if (Verification.Par2RepairService.Instance.HasPar2Files(package, out _))
-                {
-                    SafeInvoke(() =>
+                bool hasParity = false;
+                long lastPar2ReportTicks = 0;
+                double lastPar2ReportedPct = -1.0;
+                long par2ReportIntervalTicks = Stopwatch.Frequency / 10;
+
+                var par2Success = await Verification.Par2RepairService.Instance.ProcessPackagePar2Async(
+                    package,
+                    msg => { if (hasParity) SafeInvoke(() => package.StatusMessage = msg); },
+                    pct =>
                     {
+                        long nowTicks = Stopwatch.GetTimestamp();
+                        bool isEdge = (pct <= 0.0 && lastPar2ReportedPct < 0.0) || (pct >= 100.0 && lastPar2ReportedPct < 100.0);
+                        if (isEdge || (nowTicks - lastPar2ReportTicks >= par2ReportIntervalTicks && Math.Abs(pct - lastPar2ReportedPct) >= 0.1))
+                        {
+                            lastPar2ReportTicks = nowTicks;
+                            lastPar2ReportedPct = pct;
+                            string formatted = Loc.Format("Status_Par2Repairing", pct.ToString("0.0"));
+                            SafeInvoke(() => package.StatusMessage = formatted);
+                        }
+                    }, ct: token, confirmLooseRepair: null, selectionResolved: available => SafeInvoke(() =>
+                    {
+                        hasParity = available;
+                        package.SetPar2StepAvailability(available);
+                        if (!available) return;
                         package.SetNextTaskRunning("Par2");
                         package.StatusMessage = Loc.Get("Status_Par2Verifying");
-                    });
+                    }));
 
-                    long lastPar2ReportTicks = 0;
-                    double lastPar2ReportedPct = -1.0;
-                    long par2ReportIntervalTicks = Stopwatch.Frequency / 10;
-
-                    var par2Success = await Verification.Par2RepairService.Instance.ProcessPackagePar2Async(
-                        package,
-                        msg => SafeInvoke(() => package.StatusMessage = msg),
-                        pct =>
-                        {
-                            long nowTicks = Stopwatch.GetTimestamp();
-                            bool isEdge = (pct <= 0.0 && lastPar2ReportedPct < 0.0) || (pct >= 100.0 && lastPar2ReportedPct < 100.0);
-                            if (isEdge || (nowTicks - lastPar2ReportTicks >= par2ReportIntervalTicks && Math.Abs(pct - lastPar2ReportedPct) >= 0.1))
-                            {
-                                lastPar2ReportTicks = nowTicks;
-                                lastPar2ReportedPct = pct;
-                                string formatted = Loc.Format("Status_Par2Repairing", pct.ToString("0.0"));
-                                SafeInvoke(() => package.StatusMessage = formatted);
-                            }
-                        }, ct: token);
-
-                    token.ThrowIfCancellationRequested();
-
-                    if (!par2Success)
+                token.ThrowIfCancellationRequested();
+                if (!par2Success)
+                {
+                    AppLogger.Warn("[ArchiveExtractor] Extraction stopped because PAR2 verification or repair did not succeed.");
+                    SafeInvoke(() =>
                     {
-                        AppLogger.Warn("[ArchiveExtractor] Extraction stopped because PAR2 verification or repair did not succeed.");
-                        SafeInvoke(() =>
+                        package.SetNextTaskFailed("Par2");
+                        if (string.IsNullOrWhiteSpace(package.StatusMessage) ||
+                            package.StatusMessage == Loc.Get("Status_Par2Verifying") ||
+                            package.StatusMessage == Loc.Get("Status_Extracting"))
                         {
-                            package.SetNextTaskFailed("Par2");
-                            if (string.IsNullOrWhiteSpace(package.StatusMessage) ||
-                                package.StatusMessage == Loc.Get("Status_Par2Verifying") ||
-                                package.StatusMessage == Loc.Get("Status_Extracting"))
-                            {
-                                package.StatusMessage = Loc.Get("Status_Par2RepairFailedGeneric");
-                            }
-                        });
-                        return false;
-                    }
-
-                    SafeInvoke(() => package.SetNextTaskDone("Par2"));
+                            package.StatusMessage = Loc.Get("Status_Par2RepairFailedGeneric");
+                        }
+                    });
+                    return false;
                 }
+
+                if (hasParity) SafeInvoke(() => package.SetNextTaskDone("Par2"));
             }
 
             void PasswordCheckpoint()

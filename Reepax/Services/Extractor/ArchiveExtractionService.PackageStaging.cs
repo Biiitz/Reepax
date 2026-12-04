@@ -12,12 +12,16 @@ namespace Reepax.Services.Extractor;
 
 public partial class ArchiveExtractionService
 {
-    private static HashSet<string> CaptureOtherPackagePaths(DownloadPackage package)
+    private static HashSet<string> CaptureOtherPackagePaths(DownloadPackage package, DownloadPackage[]? packages = null)
     {
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        SafeInvoke(() =>
+        if (packages != null) AddPaths(packages);
+        else SafeInvoke(() => AddPaths(Download.QueueManager.Instance.Packages));
+        return paths;
+
+        void AddPaths(IEnumerable<DownloadPackage> otherPackages)
         {
-            foreach (var other in Download.QueueManager.Instance.Packages)
+            foreach (var other in otherPackages)
             {
                 if (other.Id == package.Id) continue;
                 foreach (var item in other.ItemsSnapshot)
@@ -25,8 +29,7 @@ public partial class ArchiveExtractionService
                 foreach (var file in other.ExtractedFiles)
                     paths.Add(file.Path);
             }
-        });
-        return paths;
+        }
     }
 
     private static string GetPackageExtractionTarget(DownloadPackage package, string archivePath)

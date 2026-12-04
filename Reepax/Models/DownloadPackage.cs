@@ -22,8 +22,8 @@ public partial class DownloadPackage : ObservableObject
         get => _name;
         set
         {
-            if (!string.Equals(_name, value, StringComparison.Ordinal) && TryUpdateDirectoryForName(value))
-                SetProperty(ref _name, value);
+            if (!string.Equals(_name, value, StringComparison.Ordinal) && TryUpdateDirectoryForName(value) && SetProperty(ref _name, value))
+                InvalidatePar2Availability();
         }
     }
 
@@ -240,11 +240,6 @@ public partial class DownloadPackage : ObservableObject
     }
 
     public bool HasNextTasks => AutoExtractArchives && (NextTaskSteps.Count > 0 || !AreDownloadsCompleted);
-
-    public bool HasPar2Files()
-    {
-        return Services.Verification.Par2RepairService.Instance.HasPar2Files(this, out _);
-    }
 
     public string NextTaskSummary
     {
@@ -618,7 +613,10 @@ public partial class DownloadPackage : ObservableObject
         Interlocked.Exchange(ref _itemsSnapshotDirty, 1);
         Interlocked.Exchange(ref _hosterNotificationsDirty, 1);
         if (e.Action != NotifyCollectionChangedAction.Move)
+        {
             RefreshArchivePasswordSelection();
+            InvalidatePar2Availability();
+        }
         if (e.Action == NotifyCollectionChangedAction.Reset)
         {
             foreach (var item in _hookedItems)
@@ -700,6 +698,12 @@ public partial class DownloadPackage : ObservableObject
         _isAggregatesDirty = true;
 
         bool allPropertiesChanged = string.IsNullOrEmpty(e.PropertyName);
+        if (allPropertiesChanged || e.PropertyName is nameof(DownloadItem.FileName) or nameof(DownloadItem.SaveFilePath) or
+            nameof(DownloadItem.IsEnabled) or nameof(DownloadItem.IsUnavailableForProcessing) ||
+            (e.PropertyName is nameof(DownloadItem.Status) or nameof(DownloadItem.IsVerifyingIntegrity) &&
+                sender is DownloadItem changed && Services.Extractor.ArchiveExtractionService.Instance.IsArchiveFile(changed.SaveFilePath)))
+            InvalidatePar2Availability();
+
         if (allPropertiesChanged || e.PropertyName is nameof(DownloadItem.HosterName))
         {
             Interlocked.Exchange(ref _hosterNotificationsDirty, 1);

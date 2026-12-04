@@ -32,6 +32,9 @@ public partial class MainViewModel
             if (!package.IsEnabled)
                 continue;
 
+            if (package.AutoExtractArchives && package.AutoPar2Repair)
+                package.RefreshPar2AvailabilityWhenDue();
+
             var items = package.ItemsSnapshot;
             int enabledItems = 0;
             int activeItems = 0;

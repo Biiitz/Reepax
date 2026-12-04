@@ -1161,24 +1161,30 @@ public partial class MainViewModel : ObservableObject
         package ??= SelectedPackage;
         if (package == null) return;
 
-        if (!Services.Verification.Par2RepairService.Instance.HasPar2Files(package, out _))
-        {
-            StatusSummary = Loc.Get("Status_NoPar2FilesFound");
-            return;
-        }
-
+        bool? hasParity = null;
         bool repairCompleted = false;
         try
         {
-            StatusSummary = Loc.Get("Status_Par2Verifying");
-            package.SetNextTaskRunning("Par2");
             if (!await Services.Verification.Par2RepairService.Instance.ProcessPackagePar2Async(
                 package,
-                msg => package.StatusMessage = msg,
+                msg => { if (hasParity == true) package.StatusMessage = msg; },
                 pct => package.StatusMessage = Loc.Format("Status_Par2Repairing", pct.ToString("0.0")),
-                ct: default, confirmLooseRepair: ConfirmLoosePar2Repair))
+                ct: default, confirmLooseRepair: ConfirmLoosePar2Repair, selectionResolved: available =>
+                {
+                    hasParity = available;
+                    package.SetPar2StepAvailability(available);
+                    if (!available)
+                    {
+                        StatusSummary = Loc.Get("Status_NoPar2FilesFound");
+                        return;
+                    }
+
+                    StatusSummary = Loc.Get("Status_Par2Verifying");
+                    package.SetNextTaskRunning("Par2");
+                }))
                 return;
 
+            if (hasParity != true) return;
             if (package.RequiresArchivePassword)
                 Services.Extractor.ArchiveExtractionService.Instance.InvalidatePackageArchivePasswords(package);
             package.SetNextTaskDone("Par2");
@@ -1187,7 +1193,7 @@ public partial class MainViewModel : ObservableObject
         }
         finally
         {
-            if (!repairCompleted)
+            if (hasParity != false && !repairCompleted)
             {
                 package.SetNextTaskFailed("Par2");
                 StatusSummary = Loc.Get("Status_Par2RepairFailedGeneric");

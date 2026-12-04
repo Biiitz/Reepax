@@ -32,7 +32,8 @@ public partial class Par2RepairService
         => ProcessPackagePar2Async(package, statusCallback, progressCallback, ct, confirmLooseRepair: null);
 
     internal async Task<bool> ProcessPackagePar2Async(DownloadPackage package, Action<string>? statusCallback,
-        Action<double>? progressCallback, CancellationToken ct, Func<string, IReadOnlyList<string>, bool>? confirmLooseRepair)
+        Action<double>? progressCallback, CancellationToken ct, Func<string, IReadOnlyList<string>, bool>? confirmLooseRepair,
+        Action<bool>? selectionResolved = null)
     {
         if (package == null)
             return true;
@@ -57,19 +58,22 @@ public partial class Par2RepairService
                 {
                     if (package.ItemsSnapshot.Any(item => item.IsUnavailableForProcessing))
                         return false;
-                    selection = SelectPackagePar2(package, linked.Token, skippedLooseSets);
+                    selection = await Task.Run(() => SelectPackagePar2(package, linked.Token, skippedLooseSets), linked.Token);
                     var directory = Path.GetDirectoryName(selection?.Path);
                     if (!string.IsNullOrWhiteSpace(directory))
                         trackDirectory(directory);
                 }
-                if (selection == null)
-                {
-                    statusCallback?.Invoke(Loc.Get(statusIfNoSelection));
-                    return true;
-                }
-
                 using (selection)
                 {
+                    linked.Token.ThrowIfCancellationRequested();
+                    selectionResolved?.Invoke(selection != null);
+                    selectionResolved = null;
+                    if (selection == null)
+                    {
+                        statusCallback?.Invoke(Loc.Get(statusIfNoSelection));
+                        return true;
+                    }
+
                     statusCallback?.Invoke(Loc.Get("Status_Par2Verifying"));
                     var verification = await VerifyAsync(selection.Path, statusCallback, progressCallback, linked.Token);
                     linked.Token.ThrowIfCancellationRequested();

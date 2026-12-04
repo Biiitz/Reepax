@@ -10,19 +10,27 @@ namespace Reepax.Services.Verification;
 
 public partial class Par2RepairService
 {
+    internal Action<string>? LooseIndexReading { get; set; }
+
     private sealed record PackagePar2Selection(string Path, FileStream? VerifiedIndex = null,
         IReadOnlyDictionary<string, (ulong Length, byte[] Md5)>? LooseTargets = null) : IDisposable
     {
         public void Dispose() => VerifiedIndex?.Dispose();
     }
 
+    private (string Path, bool IsEnabled)[] GetListedPar2(DownloadPackage package) => package.ItemsSnapshot
+        .Where(item => IsPar2File(item.FileName) || IsPar2File(item.SaveFilePath))
+        .Select(item => (GetConfirmedPath(item, package.SaveDirectory) ?? item.FileName, item.IsEnabled))
+        .ToArray();
+
+    internal bool HasListedPar2(DownloadPackage package) => package.ItemsSnapshot.Any(item =>
+        item.IsEnabled && (IsPar2File(item.FileName) || IsPar2File(item.SaveFilePath)));
+
     private PackagePar2Selection? SelectPackagePar2(DownloadPackage package, CancellationToken token,
-        IReadOnlyList<IReadOnlyDictionary<string, (ulong Length, byte[] Md5)>>? skippedLooseSets = null)
+        IReadOnlyList<IReadOnlyDictionary<string, (ulong Length, byte[] Md5)>> skippedLooseSets)
     {
-        var listed = package.ItemsSnapshot
-            .Where(item => IsPar2File(item.FileName) || IsPar2File(item.SaveFilePath))
-            .Select(item => (Path: GetConfirmedPath(item, package.SaveDirectory) ?? item.FileName, item.IsEnabled))
-            .ToArray();
+        token.ThrowIfCancellationRequested();
+        var listed = GetListedPar2(package);
         var enabled = listed.Where(item => item.IsEnabled)
             .OrderBy(item => _volPar2Pattern.IsMatch(item.Path))
             .Select(item => item.Path)
@@ -39,22 +47,24 @@ public partial class Par2RepairService
     }
 
     private PackagePar2Selection? FindArchivePar2(DownloadPackage package, HashSet<string> listedPaths,
-        IReadOnlyList<IReadOnlyDictionary<string, (ulong Length, byte[] Md5)>>? skippedLooseSets, CancellationToken token)
+        IReadOnlyList<IReadOnlyDictionary<string, (ulong Length, byte[] Md5)>>? skippedLooseSets, CancellationToken token,
+        LooseIndexCache? preview = null)
     {
-        if (package.RequiresRecoveredPathConfirmation || string.IsNullOrWhiteSpace(package.SaveDirectory))
+        string saveDirectory = package.SaveDirectory;
+        if (package.RequiresRecoveredPathConfirmation || string.IsNullOrWhiteSpace(saveDirectory))
             return null;
         var extractor = ArchiveExtractionService.Instance;
         try
         {
-            string directory = Path.GetFullPath(package.SaveDirectory);
-            if (!Directory.Exists(directory)) return null;
-            if (HasReparsePoint(directory)) return null;
-            var candidates = Directory.GetFiles(directory, "*.par2", SearchOption.TopDirectoryOnly);
+            string directory = Path.GetFullPath(saveDirectory);
+            var candidates = Directory.Exists(directory) && !HasReparsePoint(directory)
+                ? Directory.GetFiles(directory, "*.par2", SearchOption.TopDirectoryOnly) : [];
+            preview?.KeepCandidates(candidates);
             if (candidates.Length == 0) return null;
-            var packages = QueueManager.IsInitialized ? QueueManager.Instance.Packages.ToArray() : [];
-            if (!MainViewModel.IsCleanupDirectory(package, directory, packages, protectOtherPaths: true))
+            var (packages, clippedIds) = CapturePar2Scope(package, token);
+            if (!MainViewModel.IsCleanupDirectory(package, directory, packages, protectOtherPaths: true, clippedIds))
                 return null;
-            var archives = extractor.GetPrimaryArchives(package).Select(Path.GetFullPath).ToArray();
+            var archives = extractor.GetPrimaryArchives(package, packages);
             if (archives.Length == 0) return null;
 
             foreach (string candidate in candidates.OrderBy(path => _volPar2Pattern.IsMatch(path))
@@ -66,17 +76,25 @@ public partial class Par2RepairService
                 try
                 {
                     if (HasReparsePoint(candidate)) continue;
-                    stream = File.OpenRead(candidate);
-                    var metadata = new RepairMetadata();
-                    metadata.Read(stream, token, requireValidPackets: true);
-                    if (!metadata.IsComplete) continue;
-                    var targetFiles = metadata.GetTargetFiles(directory);
+                    var targetFiles = preview != null ? preview.ReadTargets(this, candidate, directory, token)
+                        : ReadLooseTargets(candidate, directory, stream = File.OpenRead(candidate), token);
+                    if (targetFiles == null) continue;
                     if (skippedLooseSets?.Any(skipped => DescribesSameFiles(skipped, targetFiles)) == true) continue;
                     var targets = targetFiles.Keys;
                     if (!targets.All(target => extractor.IsArchiveFile(target) && archives.Any(archive =>
                         string.Equals(Path.GetDirectoryName(archive), Path.GetDirectoryName(target), StringComparison.OrdinalIgnoreCase) &&
-                        extractor.ArePartOfSameArchive(archive, target))) ||
-                        ConfirmRepairTargets(package, directory, targets) == null)
+                        extractor.ArePartOfSameArchive(archive, target))))
+                        continue;
+
+                    // A long read can overlap queue changes while the window remains responsive.
+                    if (preview == null)
+                    {
+                        (packages, clippedIds) = CapturePar2Scope(package, token);
+                        if (package.RequiresRecoveredPathConfirmation || !string.Equals(saveDirectory, package.SaveDirectory, StringComparison.OrdinalIgnoreCase) ||
+                            !MainViewModel.IsCleanupDirectory(package, directory, packages, protectOtherPaths: true, clippedIds))
+                            return null;
+                    }
+                    if (ConfirmRepairTargets(package, directory, targets, packages, clippedIds) == null)
                         continue;
 
                     // Pin the associated index until native verification and any repair have finished.
@@ -99,6 +117,28 @@ public partial class Par2RepairService
             // Directory discovery is optional when no PAR2 file is registered.
         }
         return null;
+    }
+
+    private Dictionary<string, (ulong Length, byte[] Md5)>? ReadLooseTargets(string path, string directory,
+        FileStream stream, CancellationToken token)
+    {
+        var metadata = new RepairMetadata();
+        LooseIndexReading?.Invoke(path);
+        metadata.Read(stream, token, requireValidPackets: true);
+        return metadata.IsComplete ? metadata.GetTargetFiles(directory) : null;
+    }
+
+    private static (DownloadPackage[] Packages, HashSet<Guid> ClippedIds) CapturePar2Scope(DownloadPackage package,
+        CancellationToken token)
+    {
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        return dispatcher != null && !dispatcher.CheckAccess()
+            ? dispatcher.Invoke(Capture, System.Windows.Threading.DispatcherPriority.Normal, token)
+            : Capture();
+
+        (DownloadPackage[], HashSet<Guid>) Capture() =>
+            (QueueManager.IsInitialized ? QueueManager.Instance.Packages.ToArray() : [],
+                package.ClippedPackages.Select(child => child.Id).ToHashSet());
     }
 
     private static bool DescribesSameFiles(IReadOnlyDictionary<string, (ulong Length, byte[] Md5)> first,

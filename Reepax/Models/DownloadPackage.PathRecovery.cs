@@ -7,7 +7,10 @@ public partial class DownloadPackage
     public bool RequiresRecoveredPathConfirmation
     {
         get => _requiresRecoveredPathConfirmation;
-        set => SetProperty(ref _requiresRecoveredPathConfirmation, value);
+        set
+        {
+            if (SetProperty(ref _requiresRecoveredPathConfirmation, value)) InvalidatePar2Availability(clearAvailability: true);
+        }
     }
 
     private void ApplyRecoveredSaveDirectory(string directory, bool persistChanges)

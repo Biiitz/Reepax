@@ -22,6 +22,178 @@ namespace Reepax.Tests;
 public class Par2RepairServiceTests
 {
     [Fact]
+    public async Task LoosePar2_PresentationDoesNotReadPacketsOnTheCallingThread()
+    {
+        string directory = Directory.CreateTempSubdirectory("Par2Presentation_").FullName;
+        var service = Par2RepairService.Instance;
+        var previousReader = service.LooseIndexReading;
+        try
+        {
+            string archive = Path.Combine(directory, "sample.zip");
+            File.WriteAllBytes(archive, Enumerable.Range(0, 100).Select(value => (byte)value).ToArray());
+            await CreateParityAsync(directory, archive);
+            var package = new DownloadPackage { Name = Path.GetFileName(directory), SaveDirectory = directory, IsCustomName = true };
+            package.Items.Add(new DownloadItem { FileName = "sample.zip", SaveFilePath = archive, Status = DownloadStatus.Completed });
+            int presentationThread = Environment.CurrentManagedThreadId;
+            int readsOnPresentationThread = 0;
+            service.LooseIndexReading = _ =>
+            {
+                if (Environment.CurrentManagedThreadId == presentationThread) readsOnPresentationThread++;
+            };
+
+            package.AutoExtractArchives = true;
+            for (int i = 0; i < 3; i++)
+            {
+                package.HasPar2Files();
+                package.RecalculateAggregates(force: true);
+                _ = package.NextTaskSummary;
+                _ = package.NextTaskTooltip;
+            }
+
+            Assert.Equal(0, readsOnPresentationThread);
+
+            int packetReads = 0;
+            service.LooseIndexReading = _ => Interlocked.Increment(ref packetReads);
+            Assert.All(await Task.WhenAll(Enumerable.Range(0, 3).Select(_ => package.RefreshPar2AvailabilityAsync(force: true))),
+                available => Assert.True(available));
+            Assert.Equal(1, packetReads);
+            for (int repeat = 0; repeat < 3; repeat++)
+            {
+                package.Items[0].DownloadedBytes++;
+                package.RecalculateAggregates(force: true);
+                Assert.True(await package.RefreshPar2AvailabilityAsync(force: true));
+                Assert.Contains(package.NextTaskSteps, step => step.Key == "Par2");
+                Assert.Contains(Loc.Get("NextTask_Par2Repair"), package.NextTaskSummary);
+            }
+            package.SetNextTaskDone("Par2");
+            package.Items.Add(new DownloadItem { FileName = "note.bin", Status = DownloadStatus.Paused });
+            Assert.True(await package.RefreshPar2AvailabilityAsync(force: true));
+            Assert.Equal(NextTaskStepState.Done, Assert.Single(package.NextTaskSteps, step => step.Key == "Par2").State);
+            Assert.Equal(1, packetReads);
+        }
+        finally
+        {
+            service.LooseIndexReading = previousReader;
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task LoosePar2_RestoresSavedStepBeforeRefreshingItsAvailability(bool history, bool done)
+    {
+        string directory = Directory.CreateTempSubdirectory("Par2SavedStep_").FullName;
+        try
+        {
+            string archive = Path.Combine(directory, "sample.zip");
+            File.WriteAllBytes(archive, Enumerable.Range(0, 100).Select(value => (byte)value).ToArray());
+            await CreateParityAsync(directory, archive);
+            var package = new DownloadPackage { Name = Path.GetFileName(directory), SaveDirectory = directory, IsCustomName = true,
+                AutoExtractArchives = true, AutoPar2Repair = true };
+            package.Items.Add(new DownloadItem { FileName = "sample.zip", SaveFilePath = archive, Status = DownloadStatus.Completed });
+            Assert.True(await package.RefreshPar2AvailabilityAsync(force: true));
+            package.SetNextTaskDone("Extract");
+            if (done) package.SetNextTaskDone("Par2");
+            using var storage = new DownloadPersistenceService(Path.Combine(directory, "downloads.json"));
+            if (history) storage.SaveHistory([package], sync: true);
+            else storage.SaveDownloads([package], sync: true);
+
+            var restored = Assert.Single(history ? storage.LoadHistory() : storage.LoadDownloads());
+            Assert.Equal(done, restored.IsFullyCompleted);
+            var state = done ? NextTaskStepState.Done : NextTaskStepState.Pending;
+            Assert.Equal(state, Assert.Single(restored.NextTaskSteps, step => step.Key == "Par2").State);
+            Assert.True(await restored.RefreshPar2AvailabilityAsync(force: true));
+            Assert.Equal(state, Assert.Single(restored.NextTaskSteps, step => step.Key == "Par2").State);
+            foreach (string parity in Directory.GetFiles(directory, "*.par2")) File.Delete(parity);
+            Assert.False(await restored.RefreshPar2AvailabilityAsync(force: true));
+            Assert.True(restored.IsFullyCompleted);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task LoosePar2_AvailabilityTracksReplacementRemovalAdditionAndPackagePath()
+    {
+        string directory = Directory.CreateTempSubdirectory("Par2Availability_").FullName;
+        string otherDirectory = Directory.CreateTempSubdirectory("Par2AvailabilityOther_").FullName;
+        var service = Par2RepairService.Instance;
+        var previousReader = service.LooseIndexReading;
+        var previousProcess = service.ProcessStarted;
+        try
+        {
+            byte[] contents = Enumerable.Range(0, 100).Select(value => (byte)value).ToArray();
+            string archive = Path.Combine(directory, "sample.zip");
+            File.WriteAllBytes(archive, contents);
+            string index = await CreateParityAsync(directory, archive);
+            byte[] validIndex = File.ReadAllBytes(index);
+            foreach (string volume in Directory.GetFiles(directory, "*.vol*.par2")) File.Delete(volume);
+            string foreignArchive = Path.Combine(otherDirectory, "second.zip");
+            File.WriteAllBytes(foreignArchive, contents);
+            string replacement = await CreateParityAsync(otherDirectory, foreignArchive);
+            Assert.Equal(validIndex.Length, new FileInfo(replacement).Length);
+            File.SetLastWriteTimeUtc(replacement, File.GetLastWriteTimeUtc(index));
+
+            var package = new DownloadPackage { Name = Path.GetFileName(directory), SaveDirectory = directory, IsCustomName = true,
+                AutoExtractArchives = true, AutoPar2Repair = true };
+            var item = new DownloadItem { FileName = "sample.zip", SaveFilePath = archive, Status = DownloadStatus.Completed };
+            package.Items.Add(item);
+            int packetReads = 0, nativeStarts = 0;
+            service.LooseIndexReading = _ => Interlocked.Increment(ref packetReads);
+            service.ProcessStarted = (_, _) => Interlocked.Increment(ref nativeStarts);
+
+            Assert.True(await package.RefreshPar2AvailabilityAsync(force: true));
+            File.Move(replacement, index, overwrite: true);
+            Assert.True(package.HasPar2Files());
+            var statuses = new List<string>();
+            Assert.True(await service.ProcessPackagePar2Async(package, statuses.Add));
+            Assert.Equal(new[] { Loc.Get("Status_NoPar2FilesFound") }, statuses);
+            Assert.Equal(0, nativeStarts);
+            Assert.False(await package.RefreshPar2AvailabilityAsync(force: true));
+            Assert.Equal(3, packetReads);
+            Assert.DoesNotContain(package.NextTaskSteps, step => step.Key == "Par2");
+            Assert.False(await package.RefreshPar2AvailabilityAsync(force: true));
+            Assert.Equal(3, packetReads);
+
+            File.Delete(index);
+            Assert.False(await package.RefreshPar2AvailabilityAsync(force: true));
+            string newIndex = Path.Combine(directory, "new.par2");
+            File.WriteAllBytes(newIndex, validIndex);
+            Assert.True(await package.RefreshPar2AvailabilityAsync(force: true));
+            using var cancellation = new CancellationTokenSource();
+            service.LooseIndexReading = _ => cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.ProcessPackagePar2Async(package, ct: cancellation.Token));
+            Assert.Equal(0, nativeStarts);
+            Assert.Empty(service.GetActiveRepairs());
+            service.LooseIndexReading = previousReader;
+            Assert.True(await service.ProcessPackagePar2Async(package));
+            Assert.Equal(1, nativeStarts);
+
+            package.SaveDirectory = otherDirectory;
+            package.Name = Path.GetFileName(otherDirectory);
+            Assert.False(package.HasPar2Files());
+            string movedArchive = Path.Combine(otherDirectory, "sample.zip");
+            File.Move(archive, movedArchive);
+            File.Move(newIndex, Path.Combine(otherDirectory, "new.par2"));
+            item.SaveFilePath = movedArchive;
+            Assert.True(await package.RefreshPar2AvailabilityAsync(force: true));
+            Assert.Equal(contents, File.ReadAllBytes(movedArchive));
+            Assert.Equal(validIndex, File.ReadAllBytes(Path.Combine(otherDirectory, "new.par2")));
+            Assert.Equal(contents, File.ReadAllBytes(foreignArchive));
+        }
+        finally
+        {
+            service.LooseIndexReading = previousReader;
+            service.ProcessStarted = previousProcess;
+            Directory.Delete(directory, recursive: true);
+            Directory.Delete(otherDirectory, recursive: true);
+        }
+    }
+
+    [Fact]
     public void ResolvePar2ExecutablePath_FindsExecutable()
     {
         var exePath = Par2RepairService.Instance.ResolvePar2ExecutablePath();

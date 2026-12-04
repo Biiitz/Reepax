@@ -2287,7 +2287,7 @@ public partial class MainWindow : Window
         ClearAllDropTargets();
     }
 
-    private void PackageContextMenu_Opened(object sender, RoutedEventArgs e)
+    private async void PackageContextMenu_Opened(object sender, RoutedEventArgs e)
     {
         if (sender is not ContextMenu menu) return;
         _activeContextMenu = menu;
@@ -2388,26 +2388,17 @@ public partial class MainWindow : Window
         }
 
         var par2MenuItem = menu.Items.OfType<MenuItem>().FirstOrDefault(m => m.Name == "Par2RepairMenuItem" || (string?)m.Tag == "Par2RepairMenuItem");
-        if (par2MenuItem != null)
-        {
-            if (pkg != null)
-            {
-                bool hasPar2 = pkg.HasPar2Files();
-                par2MenuItem.Visibility = hasPar2 ? Visibility.Visible : Visibility.Collapsed;
-            }
-            else
-            {
-                par2MenuItem.Visibility = Visibility.Collapsed;
-            }
-        }
-
         var verificationSep = menu.Items.OfType<Separator>().FirstOrDefault(s => (string?)s.Tag == "VerificationSeparator");
-        if (verificationSep != null)
+        UpdatePar2Visibility(pkg?.HasPar2Files() == true);
+
+        void UpdatePar2Visibility(bool hasPar2)
         {
+            if (par2MenuItem != null)
+                par2MenuItem.Visibility = hasPar2 ? Visibility.Visible : Visibility.Collapsed;
+            if (verificationSep == null) return;
             bool hasExtractAction = (extractMenuItem?.Visibility == Visibility.Visible) ||
                 (pauseResumeMenuItem?.Visibility == Visibility.Visible) || (retryCleanupItem?.Visibility == Visibility.Visible);
-            bool hasPar2 = par2MenuItem?.Visibility == Visibility.Visible;
-            verificationSep.Visibility = (hasExtractAction || hasPar2) ? Visibility.Visible : Visibility.Collapsed;
+            verificationSep.Visibility = hasExtractAction || (par2MenuItem != null && hasPar2) ? Visibility.Visible : Visibility.Collapsed;
         }
 
         if (pkg == null) return;
@@ -2422,6 +2413,12 @@ public partial class MainWindow : Window
         if (unclipSep != null)
         {
             unclipSep.Visibility = pkg.IsClipped ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        if (par2MenuItem != null)
+        {
+            bool hasPar2 = await pkg.RefreshPar2AvailabilityAsync(force: true);
+            if (menu.IsOpen && ReferenceEquals(menu.DataContext, pkg)) UpdatePar2Visibility(hasPar2);
         }
     }
 

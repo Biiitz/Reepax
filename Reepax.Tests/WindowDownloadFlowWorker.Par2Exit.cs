@@ -16,6 +16,79 @@ namespace Reepax.Tests;
 
 internal static partial class WindowDownloadFlowWorker
 {
+    private static async Task CheckPar2MenuAsync(string directory)
+    {
+        string path = Directory.CreateDirectory(Path.Combine(directory, "Example archive")).FullName;
+        string archive = Path.Combine(path, "sample.zip");
+        byte[] content = Enumerable.Range(0, 100).Select(value => (byte)value).ToArray();
+        File.WriteAllBytes(archive, content);
+        string index = await Par2RepairServiceTests.CreateParityAsync(path, archive);
+        foreach (string volume in Directory.GetFiles(path, "*.vol*.par2")) File.Delete(volume);
+        var package = new DownloadPackage { Name = Path.GetFileName(path), SaveDirectory = path, IsCustomName = true };
+        package.Items.Add(new DownloadItem { FileName = "sample.zip", SaveFilePath = archive, Status = DownloadStatus.Completed });
+        var main = new MainWindow { ShowActivated = false, ShowInTaskbar = false };
+        var model = (MainViewModel)main.DataContext;
+        ContextMenu? menu = null;
+        var reading = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        var service = Par2RepairService.Instance;
+        var previousReader = service.LooseIndexReading;
+        int reads = 0;
+        service.LooseIndexReading = _ =>
+        {
+            Interlocked.Increment(ref reads);
+            bool offDispatcher = !main.Dispatcher.CheckAccess();
+            reading.TrySetResult(offDispatcher);
+            if (offDispatcher && !release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("The menu did not release the PAR2 read.");
+        };
+        try
+        {
+            model.Packages.Add(package);
+            main.Show();
+            await IdleAsync();
+            var row = Assert.Single(Descendants<Border>(main), border => border.Name == "PackageBorder" &&
+                ReferenceEquals(border.DataContext, package));
+            menu = Assert.IsType<ContextMenu>(row.ContextMenu);
+            var parity = Assert.Single(menu.Items.OfType<MenuItem>(), item => Equals(item.Tag, "Par2RepairMenuItem"));
+            menu.PlacementTarget = row;
+            menu.IsOpen = true;
+            Assert.True(await reading.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.True(menu.IsOpen);
+            Assert.Equal(Visibility.Collapsed, parity.Visibility);
+            release.Set();
+            await UntilAsync(() => parity.Visibility == Visibility.Visible);
+            Assert.Equal(1, reads);
+
+            menu.IsOpen = false;
+            await IdleAsync();
+            menu.IsOpen = true;
+            Assert.True(await package.RefreshPar2AvailabilityAsync(force: true));
+            Assert.Equal(1, reads);
+
+            menu.IsOpen = false;
+            await IdleAsync();
+            File.Delete(index);
+            menu.IsOpen = true;
+            await UntilAsync(() => parity.Visibility == Visibility.Collapsed);
+            Assert.Equal(1, reads);
+
+            menu.IsOpen = false;
+            await IdleAsync();
+            package.Items.Add(new DownloadItem { FileName = "pending.par2", Status = DownloadStatus.Queued });
+            menu.IsOpen = true;
+            await UntilAsync(() => parity.Visibility == Visibility.Visible);
+            Assert.Equal(1, reads);
+            Assert.Equal(content, File.ReadAllBytes(archive));
+        }
+        finally
+        {
+            release.Set();
+            service.LooseIndexReading = previousReader;
+            if (menu != null) menu.IsOpen = false;
+            main.ForceExit();
+        }
+    }
+
     private static async Task CheckPar2ExitAsync(string directory, bool fromTray)
     {
         byte[] independent = [1, 3, 5, 7];

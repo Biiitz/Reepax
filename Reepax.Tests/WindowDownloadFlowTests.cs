@@ -80,6 +80,12 @@ public sealed class WindowDownloadFlowTests
         => await RunWindowWorkerAsync("en", "--par2-exit-window-worker", "PAR2 restart passed", extraArguments: ["restart"]);
 
     [Theory]
+    [InlineData("en")]
+    [InlineData("de")]
+    public async Task PackageMenu_LoadsLoosePar2WithoutBlockingTheDispatcher(string language)
+        => await RunWindowWorkerAsync(language, "--par2-exit-window-worker", "PAR2 menu passed", extraArguments: ["menu"]);
+
+    [Theory]
     [InlineData("par2-main")]
     [InlineData("par2-parking")]
     [InlineData("par2-fallback")]

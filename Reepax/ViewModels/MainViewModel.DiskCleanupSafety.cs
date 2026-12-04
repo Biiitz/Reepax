@@ -9,9 +9,10 @@ namespace Reepax.ViewModels;
 
 public partial class MainViewModel
 {
-    internal static bool IsCleanupDirectory(DownloadPackage package, string? path, IEnumerable<DownloadPackage>? packages, bool protectOtherPaths)
+    internal static bool IsCleanupDirectory(DownloadPackage package, string? path, IEnumerable<DownloadPackage>? packages,
+        bool protectOtherPaths, IReadOnlySet<Guid>? clippedIds = null)
     {
-        if (!IsDedicatedPackageDirectory(package, path, packages))
+        if (!IsDedicatedPackageDirectory(package, path, packages, clippedIds))
             return false;
         if (!protectOtherPaths || packages == null || path == null)
             return true;
@@ -27,7 +28,7 @@ public partial class MainViewModel
                 if (other.IsExtracting && IsWithinCleanupDirectory(directory, other.ExtractionDirectory))
                     return false;
                 if (other.ExtractedFiles.Any(file => IsWithinCleanupDirectory(file.Path, directory)) ||
-                    other.Items.SelectMany(item => GetItemCandidatePaths(item, other.SaveDirectory))
+                    (clippedIds == null ? other.Items : other.ItemsSnapshot).SelectMany(item => GetItemCandidatePaths(item, other.SaveDirectory))
                         .Any(candidate => IsWithinCleanupDirectory(candidate, directory)))
                     return false;
             }

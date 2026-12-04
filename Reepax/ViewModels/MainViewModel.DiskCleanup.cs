@@ -13,7 +13,11 @@ public partial class MainViewModel
 {
     #region Disk Cleanup Helpers
 
-    public static bool IsDedicatedPackageDirectory(DownloadPackage package, string? dirPath, IEnumerable<DownloadPackage>? allPackages = null)
+    public static bool IsDedicatedPackageDirectory(DownloadPackage package, string? dirPath, IEnumerable<DownloadPackage>? allPackages = null) =>
+        IsDedicatedPackageDirectory(package, dirPath, allPackages, clippedIds: null);
+
+    internal static bool IsDedicatedPackageDirectory(DownloadPackage package, string? dirPath,
+        IEnumerable<DownloadPackage>? allPackages, IReadOnlySet<Guid>? clippedIds)
     {
         if (string.IsNullOrWhiteSpace(dirPath))
             return false;
@@ -35,7 +39,7 @@ public partial class MainViewModel
                 {
                     if (other == package || other.Id == package.Id) continue;
                     if (other.ParentPackageId == package.Id) continue;
-                    if (package.ClippedPackages.Any(c => c.Id == other.Id || c == other)) continue;
+                    if (clippedIds?.Contains(other.Id) ?? package.ClippedPackages.Any(c => c.Id == other.Id || c == other)) continue;
 
                     if (!string.IsNullOrWhiteSpace(other.SaveDirectory))
                     {

@@ -1628,6 +1628,8 @@ public class DownloadPersistenceService : IDisposable
         package.AddItems(items);
 
         if (savedPackage.NextTaskSteps == null) return;
+        if (savedPackage.NextTaskSteps.Any(step => step.Key == "Par2"))
+            package.RestorePar2StepAvailability();
         foreach (var savedStep in savedPackage.NextTaskSteps)
         {
             var step = package.NextTaskSteps.FirstOrDefault(step => step.Key == savedStep.Key);

@@ -12,7 +12,7 @@ internal sealed record PackageArchiveSource(string Path, string[] Files);
 
 public partial class ArchiveExtractionService
 {
-    private PackageArchiveSource[] GetPackageArchiveSources(DownloadPackage? package)
+    private PackageArchiveSource[] GetPackageArchiveSources(DownloadPackage? package, DownloadPackage[]? packages = null)
     {
         if (package == null || package.RequiresRecoveredPathConfirmation) return [];
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -33,7 +33,7 @@ public partial class ArchiveExtractionService
         }
         if (paths.Count == 0) return [];
 
-        if (QueueManager.IsInitialized) paths.ExceptWith(CaptureOtherPackagePaths(package));
+        if (packages != null || QueueManager.IsInitialized) paths.ExceptWith(CaptureOtherPackagePaths(package, packages));
         return paths.Where(path => IsPrimaryArchivePart(path, paths)).Select(path =>
             new PackageArchiveSource(path, paths.Where(candidate => ArePartOfSameArchive(path, candidate))
                 .OrderBy(candidate => candidate.Equals(path, StringComparison.OrdinalIgnoreCase) ? -1 : GetArchivePartNumber(candidate))

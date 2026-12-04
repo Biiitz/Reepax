@@ -179,16 +179,6 @@ public partial class Par2RepairService
     }
 
     /// <summary>
-    /// Checks for a listed PAR2 file or a loose index that describes this package's archives.
-    /// </summary>
-    public bool HasPar2Files(DownloadPackage package, out string? primaryPar2Path)
-    {
-        using var selection = package == null ? null : SelectPackagePar2(package, CancellationToken.None);
-        primaryPar2Path = selection?.Path;
-        return selection != null;
-    }
-
-    /// <summary>
     /// Verifies files against a PAR2 set using 'par2 v'.
     /// </summary>
     public async Task<Par2VerifyResult> VerifyAsync(

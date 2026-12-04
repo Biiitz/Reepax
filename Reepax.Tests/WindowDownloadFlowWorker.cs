@@ -95,6 +95,12 @@ internal static partial class WindowDownloadFlowWorker
             await CheckPackageRestartAsync(root, packageRestartStage);
             return;
         }
+        if (par2ExitTarget == "menu")
+        {
+            await CheckPar2MenuAsync(settings.DefaultDownloadDirectory);
+            Console.WriteLine("PAR2 menu passed");
+            return;
+        }
         if (par2ExitTarget == "restart")
         {
             await CheckPar2RestartAsync(settings.DefaultDownloadDirectory);
