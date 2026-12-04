@@ -1,0 +1,79 @@
+name: Pull Request Tests
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-tests-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  windows-tests:
+    name: Windows tests
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+
+      - name: Check native dependencies and WebView2
+        shell: pwsh
+        run: |
+          $nativeFiles = @(
+            'Reepax/reepax_adblock.dll'
+            'Reepax/runtimes/win-x64/native/reepax_adblock.dll'
+            'Reepax/runtimes/win-x64/native/par2.exe'
+          )
+          foreach ($file in $nativeFiles) {
+            if (!(Test-Path -LiteralPath $file -PathType Leaf)) {
+              throw "Missing native test dependency: $file"
+            }
+          }
+          $programFiles = [Environment]::GetFolderPath('ProgramFilesX86')
+          $runtime = Join-Path $programFiles 'Microsoft/EdgeWebView/Application/*/msedgewebview2.exe'
+          if (!(Get-ChildItem -Path $runtime -ErrorAction SilentlyContinue)) {
+            $bootstrapper = Join-Path $env:RUNNER_TEMP 'webview2-bootstrapper.exe'
+            Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $bootstrapper
+            $signature = Get-AuthenticodeSignature -FilePath $bootstrapper
+            if ($signature.Status -ne 'Valid' -or
+                $signature.SignerCertificate.GetNameInfo('SimpleName', $false) -ne 'Microsoft Corporation') {
+              throw 'Invalid WebView2 bootstrapper signature.'
+            }
+            $install = Start-Process $bootstrapper -ArgumentList '/silent', '/install' -PassThru -Wait
+            if ($install.ExitCode -ne 0 -or !(Get-ChildItem -Path $runtime -ErrorAction SilentlyContinue)) {
+              throw 'WebView2 Runtime installation failed.'
+            }
+          }
+
+      - name: Run all Windows tests
+        shell: pwsh
+        run: |
+          dotnet test Reepax.slnx -c Release `
+            --logger 'trx;LogFileName=tests.trx' --results-directory TestResults --verbosity minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          [xml]$report = Get-Content -Raw -LiteralPath TestResults/tests.trx
+          $counts = $report.TestRun.ResultSummary.Counters
+          if ([int]$counts.total -eq 0 -or
+              [int]$counts.executed -ne [int]$counts.total -or
+              [int]$counts.passed -ne [int]$counts.total) {
+            throw 'Every test must run and pass.'
+          }
+
+      - name: Save test report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-test-results
+          path: TestResults/tests.trx
+          if-no-files-found: ignore
+          retention-days: 7
