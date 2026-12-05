@@ -115,6 +115,12 @@ internal static partial class WindowDownloadFlowWorker
         }
         if (itemMenuInput != null)
         {
+            if (itemMenuInput.StartsWith("extract-", StringComparison.Ordinal))
+            {
+                await CheckItemMenuExtractionAsync(settings.DefaultDownloadDirectory, keyboard: itemMenuInput == "extract-keyboard");
+                Console.WriteLine("Item extraction menu passed");
+                return;
+            }
             await CheckItemMenuDownloadAsync(settings.DefaultDownloadDirectory, keyboard: itemMenuInput == "keyboard");
             Console.WriteLine("Item context menu passed");
             return;

@@ -159,37 +159,47 @@ public partial class ArchiveExtractionService
     internal string[] GetPrimaryArchives(DownloadPackage package, DownloadPackage[] packages) =>
         GetPackageArchiveSources(package, packages).Select(source => source.Path).ToArray();
 
-    /// <summary>
-    /// Determines whether the package can currently be extracted via right-click or command.
-    /// Strict conditions:
-    /// 1. Package must not be null.
-    /// 2. Package must not be already extracted.
-    /// 3. Package must not be currently extracting.
-    /// 4. All enabled downloads must be 100% completed.
-    /// 5. At least one valid, non-empty primary archive file must physically exist on disk.
-    /// </summary>
+
     public bool CanExtractPackage(DownloadPackage? package, bool allowReextract = true, bool ignorePasswordWait = false,
         DownloadItem? archiveItem = null)
     {
+        var sources = GetExtractablePackageSources(package, allowReextract, ignorePasswordWait);
+        return sources.Length > 0 && (archiveItem == null ||
+            (archiveItem.IsEnabled && package!.ItemsSnapshot.Contains(archiveItem) &&
+             sources.Any(source => source.Files.Contains(archiveItem.SaveFilePath, StringComparer.OrdinalIgnoreCase))));
+    }
+
+    internal ManualPackageExtractionPlan? PrepareManualPackageExtraction(DownloadPackage package)
+    {
+        var sources = GetExtractablePackageSources(package, allowReextract: true, ignorePasswordWait: true);
+        return sources.Length > 0 ? new(sources, GetArchiveCleanupOptions(package)) : null;
+    }
+
+    private PackageArchiveSource[] GetExtractablePackageSources(DownloadPackage? package, bool allowReextract, bool ignorePasswordWait)
+    {
         if (package == null || package.ItemsSnapshot.Any(item => item.IsUnavailableForProcessing))
-            return false;
+            return [];
 
         if (!allowReextract && package.IsExtracted)
-            return false;
+            return [];
 
         if (package.IsExtracting || IsPackageExtracting(package.Id))
-            return false;
+            return [];
 
         if (!ignorePasswordWait && !CanRetryPackagePasswords(package))
-            return false;
+            return [];
 
         if (!package.AreDownloadsCompleted)
-            return false;
+            return [];
 
-        var sources = GetPackageArchiveSources(package);
-        return archiveItem == null ? sources.Length > 0 :
-            archiveItem.IsEnabled && package.ItemsSnapshot.Contains(archiveItem) &&
-            sources.Any(source => source.Files.Contains(archiveItem.SaveFilePath, StringComparer.OrdinalIgnoreCase));
+        return GetPackageArchiveSources(package);
+    }
+
+    private static (bool Delete, bool Recycle, bool DeletePar2) GetArchiveCleanupOptions(DownloadPackage package)
+    {
+        bool delete = package.DeleteArchiveAfterExtraction;
+        bool recycle = !delete && package.MoveArchiveToRecycleBin;
+        return (delete, recycle, (delete || recycle) && SettingsService.Instance.Settings.DeletePar2AfterExtraction);
     }
 
     private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, bool> _extractingPackages = new();
@@ -271,7 +281,15 @@ public partial class ArchiveExtractionService
         }
     }
 
-    public async Task<bool> CheckAndExtractPackageAsync(DownloadPackage package, CancellationToken cancellationToken = default, bool force = false, bool forceReextract = false)
+    public Task<bool> CheckAndExtractPackageAsync(DownloadPackage package, CancellationToken cancellationToken = default,
+        bool force = false, bool forceReextract = false) =>
+        ExtractPackageCoreAsync(package, cancellationToken, force, forceReextract, manualPlan: null);
+
+    internal Task<bool> ExtractManualPackageAsync(DownloadPackage package, ManualPackageExtractionPlan plan, bool forceReextract) =>
+        ExtractPackageCoreAsync(package, default, force: true, forceReextract, plan);
+
+    private async Task<bool> ExtractPackageCoreAsync(DownloadPackage package, CancellationToken cancellationToken,
+        bool force, bool forceReextract, ManualPackageExtractionPlan? manualPlan)
     {
         if (package == null)
             return false;
@@ -303,6 +321,12 @@ public partial class ArchiveExtractionService
                 return false;
             }
             if (!force && !CanRetryPackagePasswords(package)) return false;
+            if (manualPlan != null && (manualPlan.Cleanup != GetArchiveCleanupOptions(package) ||
+                !SamePackageArchiveSources(manualPlan.Sources, GetPackageArchiveSources(package))))
+            {
+                SafeInvoke(() => package.StatusMessage = Loc.Get("Status_ExtractionPlanChanged"));
+                return false;
+            }
             if (package.IsExtracting || !_extractingPackages.TryAdd(package.Id, true))
             {
                 AppLogger.Info("[ArchiveExtractor] Package extraction is already running.");
@@ -390,7 +414,7 @@ public partial class ArchiveExtractionService
             }
 
             // 5. Find primary archives to extract (.zip, .part1.rar, .7z.001, etc.)
-            var sources = GetPackageArchiveSources(package);
+            var sources = manualPlan?.Sources ?? GetPackageArchiveSources(package);
 
             if (sources.Length == 0)
             {
@@ -537,9 +561,7 @@ public partial class ArchiveExtractionService
                 successfullyExtractedFiles.UnionWith(archive.Source.Files);
             }
             PasswordCheckpoint();
-            bool shouldDelete = package.DeleteArchiveAfterExtraction;
-            bool shouldRecycle = !shouldDelete && package.MoveArchiveToRecycleBin;
-            bool deletePar2 = SettingsService.Instance.Settings.DeletePar2AfterExtraction;
+            var (shouldDelete, shouldRecycle, deletePar2) = manualPlan?.Cleanup ?? GetArchiveCleanupOptions(package);
             ArchiveCleanupFile[] verifiedPar2 = [];
             if (verified.Count == preparation.Archives.Length)
             {
@@ -554,6 +576,15 @@ public partial class ArchiveExtractionService
                 {
                     token.ThrowIfCancellationRequested();
                     if (!ArchiveSelectionUnchanged()) return false;
+                    if (manualPlan != null && manualPlan.Cleanup != GetArchiveCleanupOptions(package))
+                    {
+                        SafeInvoke(() =>
+                        {
+                            package.SetNextTaskFailed("Extract");
+                            package.StatusMessage = Loc.Get("Status_ExtractionPlanChanged");
+                        });
+                        return false;
+                    }
                     var protectedPaths = CaptureOtherPackagePaths(package);
                     SafeInvoke(() =>
                     {

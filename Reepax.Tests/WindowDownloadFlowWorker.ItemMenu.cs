@@ -1,4 +1,5 @@
 using System.IO;
+using System.IO.Compression;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -13,6 +14,99 @@ namespace Reepax.Tests;
 
 internal static partial class WindowDownloadFlowWorker
 {
+    private static async Task CheckItemMenuExtractionAsync(string directory, bool keyboard)
+    {
+        var queue = QueueManager.Instance;
+        var package = new DownloadPackage { Name = "Example package", SaveDirectory = directory, IsExpanded = true,
+            AutoExtractArchives = false, DeleteArchiveAfterExtraction = true, AutoPar2Repair = false };
+        var first = CreateArchive("first", [1, 2]);
+        var second = CreateArchive("second", [3, 4]);
+        var files = new[] { first, second }.ToDictionary(item => item.SaveFilePath!, item => File.ReadAllBytes(item.SaveFilePath!));
+        package.AddItems([first, second]);
+        queue.Packages.Add(package);
+        var main = new MainWindow { ShowActivated = false, ShowInTaskbar = false };
+        main.Show();
+        var menu = Assert.IsType<ContextMenu>(main.FindResource("ItemContextMenu"));
+        var previousOverride = ConfirmDialog.ShowDialogOverrideForTesting;
+        int confirmations = 0;
+        ConfirmDialog.ShowDialogOverrideForTesting = () => { confirmations++; return false; };
+        try
+        {
+            await ActivateExtractionMenuAsync(first, "Menu_ExtractPackage");
+            Assert.Equal(1, confirmations);
+            Assert.False(package.IsExtracted);
+            Assert.Empty(Directory.GetFiles(directory, "*.bin"));
+            Assert.All(files, file => Assert.Equal(file.Value, File.ReadAllBytes(file.Key)));
+
+            package.DeleteArchiveAfterExtraction = false;
+            await ActivateExtractionMenuAsync(second, "Menu_ExtractPackage");
+            Assert.Equal(1, confirmations);
+            Assert.True(package.IsExtracted);
+            string firstOutput = Path.Combine(directory, "first.bin");
+            Assert.Equal(new byte[] { 1, 2 }, File.ReadAllBytes(firstOutput));
+            Assert.Equal(new byte[] { 3, 4 }, File.ReadAllBytes(Path.Combine(directory, "second.bin")));
+            Assert.All(files, file => Assert.Equal(file.Value, File.ReadAllBytes(file.Key)));
+
+            await ActivateExtractionMenuAsync(first, "Menu_ReextractPackage");
+            Assert.Equal(2, confirmations);
+            Assert.True(package.IsExtracted);
+            Assert.Equal(new byte[] { 1, 2 }, File.ReadAllBytes(firstOutput));
+        }
+        finally
+        {
+            ConfirmDialog.ShowDialogOverrideForTesting = previousOverride;
+            menu.IsOpen = false;
+            main.Close();
+        }
+
+        DownloadItem CreateArchive(string name, byte[] payload)
+        {
+            string path = Path.Combine(directory, name + ".zip");
+            using (var zip = ZipFile.Open(path, ZipArchiveMode.Create))
+            using (var stream = zip.CreateEntry(name + ".bin").Open())
+                stream.Write(payload);
+            return new DownloadItem { PackageId = package.Id, FileName = Path.GetFileName(path), SaveFilePath = path,
+                Status = DownloadStatus.Completed, TotalBytes = new FileInfo(path).Length };
+        }
+
+        async Task ActivateExtractionMenuAsync(DownloadItem target, string header)
+        {
+            package.IsExpanded = true;
+            await IdleAsync();
+            var row = Descendants<Border>(main).Single(border => ReferenceEquals(border.DataContext, target) &&
+                ReferenceEquals(border.ContextMenu, menu));
+            menu.PlacementTarget = row;
+            if (keyboard)
+            {
+                menu.IsOpen = true;
+                await IdleAsync();
+            }
+            else menu.RaiseEvent(new RoutedEventArgs(ContextMenu.OpenedEvent));
+
+            var action = Assert.Single(menu.Items.OfType<MenuItem>(), entry => Equals(entry.Tag, "ExtractArchiveItemMenuItem"));
+            Assert.Equal(Loc.Get(header), action.Header);
+            Assert.Equal(Visibility.Visible, action.Visibility);
+            if (keyboard)
+            {
+                action.Focus();
+                var key = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(action), 0, Key.Enter)
+                    { RoutedEvent = Keyboard.KeyDownEvent };
+                action.RaiseEvent(key);
+                Assert.True(key.Handled);
+            }
+            else
+            {
+                action.Measure(new Size(300, 50));
+                action.Arrange(new Rect(0, 0, 300, 50));
+                action.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                    { RoutedEvent = UIElement.MouseLeftButtonUpEvent });
+            }
+            await IdleAsync();
+            menu.IsOpen = false;
+            await Assert.IsAssignableFrom<Task>(main.ViewModel.ExtractPackageCommand.ExecutionTask).WaitAsync(TimeSpan.FromSeconds(10));
+        }
+    }
+
     private static async Task CheckItemMenuDownloadAsync(string directory, bool keyboard)
     {
         const int chunk = 256 * 1024;

@@ -1108,46 +1108,49 @@ public partial class MainViewModel : ObservableObject
         package ??= SelectedPackage;
         if (package == null) return;
 
-        if (package.IsExtracting || Services.Extractor.ArchiveExtractionService.Instance.IsPackageExtracting(package.Id))
+        var extractor = Services.Extractor.ArchiveExtractionService.Instance;
+        if (package.IsExtracting || extractor.IsPackageExtracting(package.Id))
         {
             return;
         }
 
-        if (!Services.Extractor.ArchiveExtractionService.Instance.CanExtractPackage(package, allowReextract: true, ignorePasswordWait: true))
+        var plan = extractor.PrepareManualPackageExtraction(package);
+        if (plan == null)
         {
             StatusSummary = Loc.Get("Status_NoExtractableArchivesFound");
             return;
         }
 
-        if (!package.AreDownloadsCompleted)
+        bool forceReextract = package.IsExtracted;
+        bool confirmCleanup = plan.Sources.Length > 1 && (plan.Cleanup.Delete || plan.Cleanup.Recycle);
+        if (forceReextract || confirmCleanup)
         {
-            StatusSummary = Loc.Get("Status_ExtractionWaitingForDownloads");
-            return;
-        }
-
-        bool forceReextract = false;
-        if (package.IsExtracted)
-        {
+            string message = forceReextract ? Loc.Format("Dialog_ReextractMessage", package.Name) : string.Empty;
+            if (confirmCleanup)
+            {
+                string cleanupMessage = Loc.Format(plan.Cleanup.Recycle
+                    ? "Dialog_ExtractMultipleRecycleMessage" : "Dialog_ExtractMultipleDeleteMessage", package.Name, plan.Sources.Length);
+                message = forceReextract ? message + "\n\n" + cleanupMessage : cleanupMessage;
+                if (plan.Cleanup.DeletePar2) message += "\n\n" + Loc.Get("Dialog_ExtractMultiplePar2Message");
+            }
             bool confirmed = Views.ConfirmDialog.Show(
-                Loc.Get("Dialog_ReextractTitle"),
-                Loc.Format("Dialog_ReextractMessage", package.Name),
+                Loc.Get(forceReextract ? "Dialog_ReextractTitle" : "Menu_ExtractPackage"),
+                message,
                 confirmText: Loc.Get("Common_Yes"),
                 cancelText: Loc.Get("Common_No"),
-                isDanger: false);
+                isDanger: confirmCleanup);
 
             if (!confirmed)
             {
-                StatusSummary = Loc.Get("Status_CompletedAndExtracted");
+                StatusSummary = forceReextract ? Loc.Get("Status_CompletedAndExtracted") : package.StatusMessage;
                 return;
             }
-            forceReextract = true;
         }
 
         while (true)
         {
             StatusSummary = Loc.Format("Status_ExtractingPackage", package.Name);
-            bool extracted = await Services.Extractor.ArchiveExtractionService.Instance.CheckAndExtractPackageAsync(package,
-                force: true, forceReextract: forceReextract);
+            bool extracted = await extractor.ExtractManualPackageAsync(package, plan, forceReextract);
             StatusSummary = package.StatusMessage;
             if (extracted || !package.RequiresArchivePassword || !ShowArchivePasswords(package)) break;
             forceReextract = false;

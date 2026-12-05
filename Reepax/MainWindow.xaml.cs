@@ -2639,8 +2639,8 @@ public partial class MainWindow : Window
             if (canExtractItem)
             {
                 extractItem.Header = isPkgExtracted
-                    ? Loc.Get("Menu_ReextractArchive")
-                    : Loc.Get("Menu_ExtractArchive");
+                    ? Loc.Get("Menu_ReextractPackage")
+                    : Loc.Get("Menu_ExtractPackage");
             }
         }
     }

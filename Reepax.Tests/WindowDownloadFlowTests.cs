@@ -40,6 +40,12 @@ public sealed class WindowDownloadFlowTests
         => await RunWindowWorkerAsync(language, "--item-menu-window-worker", "Item context menu passed", extraArguments: [input]);
 
     [Theory]
+    [InlineData("extract-mouse", "de")]
+    [InlineData("extract-keyboard", "en")]
+    public async Task ItemContextMenu_LabelsAndConfirmsPackageExtraction(string input, string language)
+        => await RunWindowWorkerAsync(language, "--item-menu-window-worker", "Item extraction menu passed", extraArguments: [input]);
+
+    [Theory]
     [InlineData("keep", ".repx")]
     [InlineData("remove", ".sdlr")]
     [InlineData("move", ".repx")]

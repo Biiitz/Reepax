@@ -5,6 +5,8 @@ using Reepax.Services.Download;
 using Reepax.Services.Extractor;
 using Reepax.Services.Localization;
 using Reepax.Services.Storage;
+using Reepax.ViewModels;
+using Reepax.Views;
 using Xunit;
 
 namespace Reepax.Tests;
@@ -20,6 +22,114 @@ public sealed class PackageExtractionDestinationTests : IDisposable
     {
         SettingsService.Instance.Settings.DeleteArchiveAfterExtraction = false;
         SettingsService.Instance.Settings.MoveArchiveToRecycleBin = false;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ManualPackageExtraction_MultipleArchivesRequireCleanupConfirmation(bool recycle)
+    {
+        using var recycleBin = new ArchiveRecycleTestScope();
+        var package = CreateArchivePackage("first.zip", "first.bin", [1, 2], includeExtraFile: false);
+        AddArchive(package, "second.zip", "second.bin", [3, 4], includeExtraFile: false);
+        package.AutoExtractArchives = false;
+        package.DeleteArchiveAfterExtraction = !recycle;
+        package.MoveArchiveToRecycleBin = recycle;
+        var archives = package.Items.ToDictionary(item => item.SaveFilePath!, item => File.ReadAllBytes(item.SaveFilePath!));
+        string firstOutput = Path.Combine(_root.FullName, "first.bin");
+        string secondOutput = Path.Combine(_root.FullName, "second.bin");
+        byte[] existing = [9, 8, 7];
+        File.WriteAllBytes(firstOutput, existing);
+        File.WriteAllBytes(secondOutput, existing);
+        var previousOverride = ConfirmDialog.ShowDialogOverrideForTesting;
+        int confirmations = 0;
+        bool confirmed = false;
+        ConfirmDialog.ShowDialogOverrideForTesting = () => { confirmations++; return confirmed; };
+        try
+        {
+            var vm = new MainViewModel();
+            await vm.ExtractPackageAsync(package);
+            Assert.All(archives, archive => Assert.True(File.Exists(archive.Key), "An archive was removed without confirmation."));
+            Assert.All(archives, archive => Assert.Equal(archive.Value, File.ReadAllBytes(archive.Key)));
+            Assert.Equal(existing, File.ReadAllBytes(firstOutput));
+            Assert.Equal(existing, File.ReadAllBytes(secondOutput));
+            Assert.Equal(1, confirmations);
+            Assert.False(package.IsExtracted);
+            Assert.Empty(package.ExtractedFiles);
+            Assert.Null(package.PendingArchiveCleanup);
+            Assert.Empty(recycleBin.RecycledPaths);
+
+            confirmed = true;
+            await vm.ExtractPackageAsync(package);
+            Assert.Equal(2, confirmations);
+            Assert.True(package.IsExtracted);
+            Assert.Equal(new byte[] { 1, 2 }, File.ReadAllBytes(firstOutput));
+            Assert.Equal(new byte[] { 3, 4 }, File.ReadAllBytes(secondOutput));
+            Assert.All(archives.Keys, path => Assert.False(File.Exists(path)));
+            Assert.Equal(recycle ? 2 : 0, recycleBin.RecycledPaths.Count);
+            if (recycle)
+            {
+                var recycledContents = recycleBin.RecycledPaths.Select(File.ReadAllBytes).ToArray();
+                Assert.All(archives.Values, expected => Assert.Contains(recycledContents, bytes => bytes.SequenceEqual(expected)));
+            }
+        }
+        finally { ConfirmDialog.ShowDialogOverrideForTesting = previousOverride; }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ManualPackageExtraction_ChangedScopeCannotReuseConfirmation(bool addArchive)
+    {
+        using var recycleBin = new ArchiveRecycleTestScope();
+        var package = CreateArchivePackage("first.zip", "first.bin", [1], includeExtraFile: false);
+        AddArchive(package, "second.zip", "second.bin", [2], includeExtraFile: false);
+        package.AutoExtractArchives = false;
+        package.MoveArchiveToRecycleBin = true;
+        var previousOverride = ConfirmDialog.ShowDialogOverrideForTesting;
+        int confirmations = 0;
+        ConfirmDialog.ShowDialogOverrideForTesting = () =>
+        {
+            confirmations++;
+            if (addArchive)
+                AddArchive(package, "third.zip", "third.bin", [3], includeExtraFile: false);
+            else
+                package.DeleteArchiveAfterExtraction = true;
+            return true;
+        };
+        try
+        {
+            await new MainViewModel().ExtractPackageAsync(package);
+            Assert.Equal(1, confirmations);
+            Assert.Equal(Loc.Get("Status_ExtractionPlanChanged"), package.StatusMessage);
+            Assert.All(package.Items, item => Assert.True(File.Exists(item.SaveFilePath)));
+            Assert.Empty(Directory.GetFiles(_root.FullName, "*.bin"));
+            Assert.Empty(recycleBin.RecycledPaths);
+            Assert.False(package.IsExtracted);
+            Assert.Null(package.PendingArchiveCleanup);
+        }
+        finally { ConfirmDialog.ShowDialogOverrideForTesting = previousOverride; }
+    }
+
+    [Fact]
+    public async Task ManualPackageExtraction_RejectsCleanupEnabledAfterStarting()
+    {
+        var package = CreateArchivePackage("first.zip", "first.bin", [1], includeExtraFile: false);
+        AddArchive(package, "second.zip", "second.bin", [2], includeExtraFile: false);
+        package.AutoExtractArchives = false;
+        package.PropertyChanged += (_, change) =>
+        {
+            if (change.PropertyName == nameof(DownloadPackage.ExtractionDirectory))
+                package.DeleteArchiveAfterExtraction = true;
+        };
+
+        await new MainViewModel().ExtractPackageAsync(package);
+
+        Assert.Equal(Loc.Get("Status_ExtractionPlanChanged"), package.StatusMessage);
+        Assert.All(package.Items, item => Assert.True(File.Exists(item.SaveFilePath)));
+        Assert.Empty(Directory.GetFiles(_root.FullName, "*.bin"));
+        Assert.False(package.IsExtracted);
+        Assert.Null(package.PendingArchiveCleanup);
     }
 
     [Theory]
@@ -245,6 +355,17 @@ public sealed class PackageExtractionDestinationTests : IDisposable
 
     private DownloadPackage CreateArchivePackage(string name, string entryName, byte[] bytes, bool includeExtraFile = true)
     {
+        var package = new DownloadPackage
+        {
+            Name = name, SaveDirectory = _root.FullName, AutoExtractArchives = true, AutoPar2Repair = false
+        };
+        AddArchive(package, name, entryName, bytes, includeExtraFile);
+        Register(package);
+        return package;
+    }
+
+    private void AddArchive(DownloadPackage package, string name, string entryName, byte[] bytes, bool includeExtraFile)
+    {
         string path = Path.Combine(_root.FullName, name);
         using (var zip = ZipFile.Open(path, ZipArchiveMode.Create))
         {
@@ -256,13 +377,7 @@ public sealed class PackageExtractionDestinationTests : IDisposable
             using var entry = zip.CreateEntry(entryName).Open();
             entry.Write(bytes);
         }
-        var package = new DownloadPackage
-        {
-            Name = name, SaveDirectory = _root.FullName, AutoExtractArchives = true, AutoPar2Repair = false
-        };
         package.Items.Add(new DownloadItem { FileName = name, SaveFilePath = path, Status = DownloadStatus.Completed });
-        Register(package);
-        return package;
     }
 
     private void Register(DownloadPackage package)

@@ -145,9 +145,10 @@ public partial class ArchivePasswordTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task PackageExtraction_OpensRegisteredSplitZipInVolumeOrder(bool spannedZip)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task PackageExtraction_OpensRegisteredSplitZipInVolumeOrder(bool spannedZip, bool manualCleanup)
     {
         byte[] payload = Enumerable.Range(0, 128).Select(index => (byte)index).ToArray();
         using var buffer = new MemoryStream();
@@ -189,6 +190,21 @@ public partial class ArchivePasswordTests
 
         Assert.Equal(Path.GetFileName(spannedZip ? second : first), Assert.Single(service.GetPackageArchivePasswordTargets(package)).DisplayName);
         Assert.True((await service.CheckPackagePasswordsAsync(package, default)).Ready);
+        if (manualCleanup)
+        {
+            package.AutoExtractArchives = false;
+            package.DeleteArchiveAfterExtraction = true;
+            var previousOverride = Reepax.Views.ConfirmDialog.ShowDialogOverrideForTesting;
+            Reepax.Views.ConfirmDialog.ShowDialogOverrideForTesting = () =>
+                throw new InvalidOperationException("A single archive should not ask for multi-archive approval.");
+            try { await new Reepax.ViewModels.MainViewModel().ExtractPackageAsync(package); }
+            finally { Reepax.Views.ConfirmDialog.ShowDialogOverrideForTesting = previousOverride; }
+            Assert.True(package.IsExtracted);
+            Assert.Equal(payload, File.ReadAllBytes(Path.Combine(_tempDirectory, "payload.bin")));
+            Assert.False(File.Exists(first));
+            Assert.False(File.Exists(second));
+            return;
+        }
         Assert.True(await service.CheckAndExtractPackageAsync(package));
         Assert.Equal(payload, File.ReadAllBytes(Path.Combine(_tempDirectory, "payload.bin")));
         Assert.Equal(firstBytes, File.ReadAllBytes(first));

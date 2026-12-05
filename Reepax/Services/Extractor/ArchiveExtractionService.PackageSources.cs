@@ -9,6 +9,8 @@ using SharpCompress.Readers;
 namespace Reepax.Services.Extractor;
 
 internal sealed record PackageArchiveSource(string Path, string[] Files);
+internal sealed record ManualPackageExtractionPlan(PackageArchiveSource[] Sources,
+    (bool Delete, bool Recycle, bool DeletePar2) Cleanup);
 
 public partial class ArchiveExtractionService
 {
