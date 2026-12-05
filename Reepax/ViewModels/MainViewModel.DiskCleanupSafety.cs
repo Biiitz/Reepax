@@ -56,7 +56,7 @@ public partial class MainViewModel
         return paths;
     }
 
-    internal static IEnumerable<string> GetItemCandidatePaths(DownloadItem item, string? fallbackDirectory)
+    internal static IEnumerable<string> GetItemCandidatePaths(DownloadItem item, string? fallbackDirectory, bool includeWorkingFiles = true)
     {
         var path = item.SaveFilePath;
         if (string.IsNullOrWhiteSpace(path))
@@ -71,7 +71,8 @@ public partial class MainViewModel
             path = Path.Combine(fallbackDirectory, path);
         }
 
-        string fullPath = NormalizeCleanupPath(path);
+        string storedPath = NormalizeCleanupPath(path);
+        string fullPath = storedPath;
         // Older data may point at a working file while retaining the final name.
         foreach (var suffix in new[] { ".part.segments", ".part" })
         {
@@ -82,6 +83,13 @@ public partial class MainViewModel
                 break;
             }
         }
+        if (!includeWorkingFiles)
+        {
+            yield return fullPath;
+            if (storedPath != fullPath) yield return storedPath;
+            yield break;
+        }
+
         foreach (var candidate in PackageImportTargets.ReservedPaths(fullPath))
             yield return candidate;
     }

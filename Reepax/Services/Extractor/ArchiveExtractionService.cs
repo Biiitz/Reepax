@@ -555,8 +555,18 @@ public partial class ArchiveExtractionService
                     token.ThrowIfCancellationRequested();
                     if (!ArchiveSelectionUnchanged()) return false;
                     var protectedPaths = CaptureOtherPackagePaths(package);
-                    protectedPaths.UnionWith(enabledItems.Select(item => item.SaveFilePath).OfType<string>()
-                        .Where(path => !string.IsNullOrWhiteSpace(path)));
+                    SafeInvoke(() =>
+                    {
+                        protectedPaths.UnionWith(enabledItems.Select(item => item.SaveFilePath).OfType<string>()
+                            .Where(path => !string.IsNullOrWhiteSpace(path)));
+                        foreach (var item in package.ItemsSnapshot)
+                        {
+                            // Completed inputs may legitimately produce files named like their sidecars.
+                            bool reserveWorkingFiles = !item.IsEnabled || !item.IsReadyForPostProcessing;
+                            protectedPaths.UnionWith(ViewModels.MainViewModel.GetItemCandidatePaths(
+                                item, package.SaveDirectory, includeWorkingFiles: reserveWorkingFiles));
+                        }
+                    });
                     protectedPaths.UnionWith(sources.SelectMany(source => source.Files));
                     var published = batch.Publish(protectedPaths, token);
                     cleanupPlan.ProtectedPaths.UnionWith(published.Select(file => file.Path));

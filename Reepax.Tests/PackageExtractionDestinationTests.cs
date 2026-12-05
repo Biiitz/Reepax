@@ -102,6 +102,99 @@ public sealed class PackageExtractionDestinationTests : IDisposable
         Assert.Empty(Directory.GetDirectories(_root.FullName, ".archive-work-*", SearchOption.AllDirectories));
     }
 
+    [Theory]
+    [InlineData("", false, false, "absolute")]
+    [InlineData(".part", true, false, "absolute")]
+    [InlineData(".part.segments", false, true, "absolute")]
+    [InlineData("", true, true, "fallback")]
+    [InlineData(".part.segments", true, false, "legacy")]
+    [InlineData(".part", false, false, "relative")]
+    public async Task ExtractionConflict_PreservesOwnDownloadTargets(string suffix, bool manual, bool addedLate, string pathKind)
+    {
+        const string fileName = "payload.bin";
+        string target = Path.Combine(_root.FullName, fileName);
+        string protectedPath = target + suffix;
+        byte[] original = [1, 2, 3, 4, 5];
+        byte[] archiveEntry = [9, 8, 7];
+        bool hasOriginal = pathKind != "fallback";
+        if (hasOriginal) File.WriteAllBytes(protectedPath, original);
+        var download = new DownloadItem
+        {
+            FileName = fileName,
+            SaveFilePath = pathKind switch
+            {
+                "fallback" => null,
+                "legacy" => target + ".part",
+                "relative" => fileName,
+                _ => target
+            },
+            Status = suffix.Length == 0 && hasOriginal ? DownloadStatus.Completed : DownloadStatus.Paused,
+            IsEnabled = addedLate,
+            DownloadedBytes = hasOriginal ? original.Length : 0,
+            TotalBytes = suffix.Length == 0 ? original.Length : 10
+        };
+        var package = CreateArchivePackage("sample.zip", fileName + suffix, archiveEntry);
+        package.AutoExtractArchives = !manual;
+        package.DeleteArchiveAfterExtraction = manual;
+        var source = Assert.Single(package.Items);
+        string archive = source.SaveFilePath!;
+        byte[] archiveBytes = File.ReadAllBytes(archive);
+        string extra = Path.Combine(_root.FullName, "extra.txt");
+        byte[] previousOutput = [5, 6];
+        File.WriteAllBytes(extra, previousOutput);
+        if (addedLate)
+        {
+            package.PropertyChanged += (_, change) =>
+            {
+                if (change.PropertyName != nameof(DownloadPackage.ExtractionDirectory)) return;
+                Assert.True(PackagePathOperationGate.Instance.TryEnter(out var lease));
+                using (lease) package.Items.Add(download);
+            };
+        }
+        else package.Items.Add(download);
+
+        var status = download.Status;
+        string? savedPath = download.SaveFilePath;
+        var extractor = ArchiveExtractionService.Instance;
+        bool success = await extractor.CheckAndExtractPackageAsync(package, force: manual);
+
+        if (hasOriginal) Assert.Equal(original, File.ReadAllBytes(protectedPath));
+        else Assert.False(Path.Exists(protectedPath));
+        Assert.False(success);
+        Assert.Equal(previousOutput, File.ReadAllBytes(extra));
+        Assert.Equal(archiveBytes, File.ReadAllBytes(archive));
+        Assert.Contains(download, package.Items);
+        Assert.Equal(savedPath, download.SaveFilePath);
+        Assert.Equal(status, download.Status);
+        Assert.Equal(addedLate, download.IsEnabled);
+        Assert.Equal(hasOriginal ? original.Length : 0, download.DownloadedBytes);
+        Assert.False(package.IsExtracted);
+        Assert.Empty(package.ExtractedFiles);
+        Assert.Null(package.PendingArchiveCleanup);
+        Assert.Equal(NextTaskStepState.Failed, Assert.Single(package.NextTaskSteps, step => step.Key == "Extract").State);
+        Assert.Equal(Loc.Format("Status_ExtractionFailed", Loc.Get("Extraction_TargetReserved")), package.StatusMessage);
+        Assert.Empty(Directory.GetDirectories(_root.FullName, ".archive-work-*", SearchOption.AllDirectories));
+    }
+
+    [Fact]
+    public async Task Extraction_ReextractsOwnArchiveSidecarOutput()
+    {
+        const string entry = "sample.zip.part";
+        byte[] expected = [1, 2, 3];
+        var package = CreateArchivePackage("sample.zip", entry, expected);
+        var extractor = ArchiveExtractionService.Instance;
+        string path = Path.Combine(_root.FullName, entry);
+
+        Assert.True(await extractor.CheckAndExtractPackageAsync(package));
+        Assert.Equal(expected, File.ReadAllBytes(path));
+        Assert.Contains(package.ExtractedFiles, file => file.Path == path);
+
+        File.WriteAllBytes(path, [9, 8]);
+        Assert.True(await extractor.CheckAndExtractPackageAsync(package, force: true, forceReextract: true));
+        Assert.Equal(expected, File.ReadAllBytes(path));
+        Assert.Contains(package.ExtractedFiles, file => file.Path == path);
+    }
+
     [Fact]
     public async Task ExtractionConflict_PreservesAnotherPackagesOutputAndAllowsItsOwnReextraction()
     {
