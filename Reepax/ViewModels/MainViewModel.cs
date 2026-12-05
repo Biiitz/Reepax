@@ -1768,7 +1768,7 @@ public partial class MainViewModel : ObservableObject
     }
 
     /// <summary>
-    /// Checks whether a package can be clipped to the target package (no cycles, not to itself).
+    /// Checks whether clipping preserves the single-level package hierarchy.
     /// </summary>
     public static bool CanClip(DownloadPackage source, DownloadPackage target)
     {
@@ -1778,18 +1778,7 @@ public partial class MainViewModel : ObservableObject
         if (source.Id == target.Id)
             return false;
 
-        // An already clipped package cannot be the target of another package (1 level hierarchy only)
-        if (target.IsClipped)
-            return false;
-
-        // Do not clip to its own child package
-        if (source.ClippedPackages.Any(c => c.Id == target.Id))
-            return false;
-
-        if (target.ParentPackageId.HasValue && target.ParentPackageId.Value == source.Id)
-            return false;
-
-        return true;
+        return !target.IsClipped && source.ClippedPackages.Count == 0;
     }
 
     /// <summary>

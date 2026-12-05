@@ -1,7 +1,9 @@
 using System;
+using System.IO;
 using System.Threading.Tasks;
 using System.Collections.Generic;
 using System.Linq;
+using Reepax.Helpers;
 using Reepax.Models;
 using Reepax.Services.Storage;
 using Reepax.ViewModels;
@@ -81,6 +83,120 @@ public class PackageClippingTests
         Assert.Null(updatePkg.ParentPackageName);
         Assert.DoesNotContain(updatePkg, gamePkg.ClippedPackages);
         Assert.Contains(updatePkg, vm.RootPackages);
+    }
+
+    [Theory]
+    [InlineData(14, PackageDropAction.InsertBefore)]
+    [InlineData(16, PackageDropAction.InsertAfter)]
+    public void ParentPackageDrop_ReordersWithItsChildInsteadOfHidingIt(double position, PackageDropAction expected)
+    {
+        var vm = new MainViewModel();
+        var previous = vm.Packages.ToArray();
+        vm.Packages.Clear();
+        try
+        {
+            var parent = new DownloadPackage { Name = "Parent" };
+            var child = new DownloadPackage { Name = "Child" };
+            var target = new DownloadPackage { Name = "Target" };
+            var item = new DownloadItem { FileName = "payload.bin", Status = DownloadStatus.Paused, DownloadedBytes = 3, TotalBytes = 10 };
+            child.Items.Add(item);
+            if (expected == PackageDropAction.InsertBefore) vm.Packages.Add(target);
+            vm.Packages.Add(parent);
+            vm.Packages.Add(child);
+            if (expected == PackageDropAction.InsertAfter) vm.Packages.Add(target);
+            vm.RefreshRootPackages();
+
+            Assert.Equal(PackageDropAction.Clip, MainWindow.CalculatePackageDropAction(child, parent, 15, 30));
+            vm.ClipPackage(child, parent);
+
+            var action = MainWindow.CalculatePackageDropAction(parent, target, position, 30);
+            switch (action)
+            {
+                case PackageDropAction.Clip:
+                    vm.ClipPackage(parent, target);
+                    break;
+                case PackageDropAction.InsertBefore:
+                    vm.MovePackagesBefore(new[] { parent }, target);
+                    break;
+                case PackageDropAction.InsertAfter:
+                    vm.MovePackagesAfter(new[] { parent }, target);
+                    break;
+            }
+
+            Assert.Contains(child, DownloadListProjection.EnumeratePackages(vm.RootPackages));
+            Assert.Equal(expected, action);
+            var expectedOrder = expected == PackageDropAction.InsertBefore
+                ? new[] { parent, child, target }
+                : new[] { target, parent, child };
+            Assert.Equal(expectedOrder, vm.Packages);
+
+            vm.ClipPackage(parent, target);
+            Assert.Equal(expectedOrder, vm.Packages);
+            Assert.Null(parent.ParentPackageId);
+            Assert.Same(child, Assert.Single(parent.ClippedPackages));
+            Assert.Equal(parent.Id, child.ParentPackageId);
+            Assert.Same(item, Assert.Single(child.Items));
+            Assert.Equal(DownloadStatus.Paused, item.Status);
+            Assert.Equal(3, item.DownloadedBytes);
+        }
+        finally
+        {
+            vm.Packages.Clear();
+            foreach (var package in previous) vm.Packages.Add(package);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Persistence_RestoresHiddenDescendantAsVisibleRoot(bool history, bool childFirst)
+    {
+        var directory = Directory.CreateTempSubdirectory("ReepaxClippedPackages_");
+        try
+        {
+            var root = new DownloadPackage { Name = "Root", SaveDirectory = directory.FullName };
+            var parent = new DownloadPackage { Name = "Parent", SaveDirectory = directory.FullName, ParentPackageId = root.Id };
+            var child = new DownloadPackage { Name = "Child", SaveDirectory = directory.FullName, ParentPackageId = parent.Id };
+            string path = Path.Combine(directory.FullName, "payload.bin");
+            byte[] bytes = [1, 2, 3];
+            File.WriteAllBytes(path + ".part", bytes);
+            var item = new DownloadItem
+            {
+                PackageId = child.Id, FileName = "payload.bin", SaveFilePath = path,
+                DownloadedBytes = bytes.Length, TotalBytes = 10, Status = DownloadStatus.Paused
+            };
+            child.Items.Add(item);
+            var packages = childFirst ? new[] { child, parent, root } : new[] { root, parent, child };
+            string storagePath = Path.Combine(directory.FullName, "downloads.json");
+            using (var storage = new DownloadPersistenceService(storagePath))
+            {
+                if (history) storage.SaveHistory(packages, sync: true);
+                else storage.SaveDownloads(packages, sync: true);
+            }
+
+            using var reopened = new DownloadPersistenceService(storagePath);
+            var loaded = history ? reopened.LoadHistory() : reopened.LoadDownloads();
+            Assert.Equal(packages.Select(package => package.Id), loaded.Select(package => package.Id));
+            var loadedRoot = loaded.Single(package => package.Id == root.Id);
+            var loadedParent = loaded.Single(package => package.Id == parent.Id);
+            var loadedChild = loaded.Single(package => package.Id == child.Id);
+            Assert.Contains(loadedChild, DownloadListProjection.EnumeratePackages(loaded.Where(package => !package.IsClipped)));
+            Assert.Null(loadedChild.ParentPackageId);
+            Assert.Null(loadedChild.ParentPackageName);
+            Assert.Empty(loadedParent.ClippedPackages);
+            Assert.Equal(loadedRoot.Id, loadedParent.ParentPackageId);
+            Assert.Equal(loadedRoot.Name, loadedParent.ParentPackageName);
+            Assert.Same(loadedParent, Assert.Single(loadedRoot.ClippedPackages));
+            var restoredItem = Assert.Single(loadedChild.Items);
+            Assert.Equal(item.Id, restoredItem.Id);
+            Assert.Equal(DownloadStatus.Paused, restoredItem.Status);
+            Assert.Equal(bytes.Length, restoredItem.DownloadedBytes);
+            Assert.Equal(path, restoredItem.SaveFilePath);
+            Assert.Equal(bytes, File.ReadAllBytes(path + ".part"));
+        }
+        finally { directory.Delete(recursive: true); }
     }
 
     [Fact]

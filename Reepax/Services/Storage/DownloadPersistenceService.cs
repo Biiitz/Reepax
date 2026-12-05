@@ -1977,38 +1977,36 @@ public class DownloadPersistenceService : IDisposable
     }
 
     /// <summary>
-    /// Links loaded packages to the ClippedPackages of their parent packages based on ParentPackageId.
+    /// Rebuilds the single-level package hierarchy from saved parent IDs.
     /// </summary>
     public static void RelinkPackageHierarchy(IEnumerable<DownloadPackage> packages)
     {
         if (packages == null) return;
-        var list = packages.ToList();
+        var list = packages.Distinct().ToArray();
+        var byId = list.ToLookup(package => package.Id);
+        // Freeze the saved roots so repairing one link cannot change the outcome of another.
+        var roots = list.Where(package => FindParent(package) == null).ToHashSet();
 
-        foreach (var pkg in list)
-        {
-            pkg.ClippedPackages.Clear();
-        }
+        foreach (var package in list)
+            package.ClippedPackages.Clear();
 
-        foreach (var pkg in list)
+        foreach (var package in list)
         {
-            if (pkg.ParentPackageId.HasValue)
+            var parent = FindParent(package);
+            if (parent != null && roots.Contains(parent))
             {
-                var parent = list.FirstOrDefault(p => p.Id == pkg.ParentPackageId.Value);
-                if (parent != null && parent != pkg)
-                {
-                    pkg.ParentPackageName = parent.Name;
-                    if (!parent.ClippedPackages.Contains(pkg))
-                    {
-                        parent.ClippedPackages.Add(pkg);
-                    }
-                }
-                else
-                {
-                    pkg.ParentPackageId = null;
-                    pkg.ParentPackageName = null;
-                }
+                package.ParentPackageName = parent.Name;
+                parent.ClippedPackages.Add(package);
+            }
+            else
+            {
+                package.ParentPackageId = null;
+                package.ParentPackageName = null;
             }
         }
+
+        DownloadPackage? FindParent(DownloadPackage package) =>
+            package.ParentPackageId is { } id && id != package.Id ? byId[id].FirstOrDefault() : null;
     }
 
     public static string SanitizeSavedPackageDirectory(string? savedDir, string? packageName, bool isCustomName = false)
