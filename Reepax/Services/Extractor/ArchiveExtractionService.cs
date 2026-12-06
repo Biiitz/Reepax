@@ -384,48 +384,41 @@ public partial class ArchiveExtractionService
             // 3. Strict Package Completeness Verification:
             // All enabled items in the package MUST be completely finished with status DownloadStatus.Completed.
             // If even a single item is pending, downloading, queued, solving captcha or failed, DO NOT EXTRACT!
-            var enabledItems = package.Items.Where(i => i.IsEnabled).ToList();
-            if (enabledItems.Count == 0)
+            var enabledItems = package.ItemsSnapshot.Where(i => i.IsEnabled).ToArray();
+            if (enabledItems.Length == 0)
                 return false;
 
             var pendingCount = enabledItems.Count(i => !i.IsReadyForPostProcessing);
             if (pendingCount > 0)
             {
-                AppLogger.Info($"[ArchiveExtractor] Waiting for {pendingCount} incomplete files ({enabledItems.Count - pendingCount}/{enabledItems.Count} completed).");
+                AppLogger.Info($"[ArchiveExtractor] Waiting for {pendingCount} incomplete files ({enabledItems.Length - pendingCount}/{enabledItems.Length} completed).");
                 return false;
             }
 
-            // 4. Strict File Presence and Non-Empty Verification:
-            // Every enabled item's destination file must physically exist on disk and have a valid file size (> 0 bytes).
-            foreach (var item in enabledItems)
-            {
-                if (string.IsNullOrWhiteSpace(item.SaveFilePath) || !File.Exists(item.SaveFilePath))
-                {
-                    AppLogger.Warn($"[ArchiveExtractor] Extraction is waiting for a missing input file: {item.SaveFilePath}");
-                    return false;
-                }
-
-                var fileInfo = new FileInfo(item.SaveFilePath);
-                if (fileInfo.Length == 0)
-                {
-                    AppLogger.Warn($"[ArchiveExtractor] Extraction is waiting for an empty input file: {item.SaveFilePath}");
-                    return false;
-                }
-            }
+            // Plan registered missing volumes for repair alongside their surviving primary archive.
+            var missingVolumes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (!CheckPackageInputs(allowRepair: manualPlan == null && package.AutoPar2Repair)) return false;
 
             // 5. Find primary archives to extract (.zip, .part1.rar, .7z.001, etc.)
-            var sources = manualPlan?.Sources ?? GetPackageArchiveSources(package);
+            var sources = manualPlan?.Sources ?? GetPackageArchiveSources(package,
+                missingVolumes: missingVolumes.Count == 0 ? null : missingVolumes);
 
             if (sources.Length == 0)
             {
                 AppLogger.Info($"[ArchiveExtractor] No primary archive files found on disk for package '{package.Name}'.");
                 return false;
             }
+            if (missingVolumes.Count != 0 && !missingVolumes.IsSubsetOf(
+                    sources.Where(source => !missingVolumes.Contains(source.Path)).SelectMany(source => source.Files)))
+            {
+                AppLogger.Warn("[ArchiveExtractor] A missing volume has no surviving primary archive in the package.");
+                return false;
+            }
 
             // 6. Give a small buffer (150ms) for background download file handles to be completely released
             await Task.Delay(150, token);
 
-            bool reuseRepair = resumePasswordWait && !forceReextract &&
+            bool reuseRepair = missingVolumes.Count == 0 && resumePasswordWait && !forceReextract &&
                 PackageArchiveSourcesUnchanged(package, sources) &&
                 package.NextTaskSteps.Any(step => step.Key == "Par2" && step.State == NextTaskStepState.Done);
             SafeInvoke(() =>
@@ -508,8 +501,17 @@ public partial class ArchiveExtractionService
                 keepAwake.Resume();
                 SafeInvoke(() => package.IsExtractionPaused = false);
             }
+            // PAR2 can succeed without reconstructing the required volumes, such as with an unrelated intact set.
+            if (missingVolumes.Count != 0)
+            {
+                if (!package.AreDownloadsCompleted) return false;
+                enabledItems = package.ItemsSnapshot.Where(item => item.IsEnabled).ToArray();
+                if (!CheckPackageInputs(allowRepair: false)) return false;
+            }
+            var currentSources = GetPackageArchiveSources(package);
+            if (!ArchiveSelectionUnchanged(currentSources)) return false;
+            if (missingVolumes.Count != 0) sources = currentSources;
             SafeInvoke(() => package.StatusMessage = Loc.Get("ArchivePasswords_Checking"));
-            if (!ArchiveSelectionUnchanged()) return false;
             var preparation = await Task.Run(() => PreparePackagePasswords(package, sources, PasswordCheckpoint), token);
             if (!preparation.Ready)
             {
@@ -575,7 +577,7 @@ public partial class ArchiveExtractionService
                 using (await PackagePathOperationGate.Instance.EnterAsync(token))
                 {
                     token.ThrowIfCancellationRequested();
-                    if (!ArchiveSelectionUnchanged()) return false;
+                    if (!ArchiveSelectionUnchanged(GetPackageArchiveSources(package))) return false;
                     if (manualPlan != null && manualPlan.Cleanup != GetArchiveCleanupOptions(package))
                     {
                         SafeInvoke(() =>
@@ -608,9 +610,34 @@ public partial class ArchiveExtractionService
             }
             else if (package.RequiresArchivePassword) return false;
 
-            bool ArchiveSelectionUnchanged()
+            bool CheckPackageInputs(bool allowRepair)
             {
-                if (SamePackageArchiveSources(sources, GetPackageArchiveSources(package))) return true;
+                foreach (var item in enabledItems)
+                {
+                    string? path = item.SaveFilePath;
+                    if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+                    {
+                        if (allowRepair && !string.IsNullOrWhiteSpace(path) && Path.IsPathFullyQualified(path) &&
+                            IsArchiveFile(path) && !Directory.Exists(path))
+                        {
+                            missingVolumes.Add(Path.GetFullPath(path));
+                            continue;
+                        }
+                        AppLogger.Warn($"[ArchiveExtractor] Extraction is waiting for a missing input file: {path}");
+                        return false;
+                    }
+                    if (new FileInfo(path).Length == 0)
+                    {
+                        AppLogger.Warn($"[ArchiveExtractor] Extraction is waiting for an empty input file: {path}");
+                        return false;
+                    }
+                }
+                return true;
+            }
+
+            bool ArchiveSelectionUnchanged(PackageArchiveSource[] current)
+            {
+                if (SamePackageArchiveSources(sources, current)) return true;
                 SafeInvoke(() =>
                 {
                     package.SetNextTaskFailed("Extract");

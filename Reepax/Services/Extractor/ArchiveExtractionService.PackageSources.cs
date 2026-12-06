@@ -14,7 +14,8 @@ internal sealed record ManualPackageExtractionPlan(PackageArchiveSource[] Source
 
 public partial class ArchiveExtractionService
 {
-    private PackageArchiveSource[] GetPackageArchiveSources(DownloadPackage? package, DownloadPackage[]? packages = null)
+    private PackageArchiveSource[] GetPackageArchiveSources(DownloadPackage? package, DownloadPackage[]? packages = null,
+        IReadOnlySet<string>? missingVolumes = null)
     {
         if (package == null || package.RequiresRecoveredPathConfirmation) return [];
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -26,7 +27,8 @@ public partial class ArchiveExtractionService
             try
             {
                 var file = new FileInfo(path);
-                if (file.Exists && file.Length > 0) paths.Add(file.FullName);
+                if (missingVolumes?.Contains(file.FullName) == true || (file.Exists && file.Length > 0))
+                    paths.Add(file.FullName);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
             {

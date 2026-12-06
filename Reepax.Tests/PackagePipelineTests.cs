@@ -156,6 +156,130 @@ public sealed class PackagePipelineTests
         Assert.Equal(1, fixture.NotificationCount);
     }
 
+    [Theory]
+    [InlineData("completion")]
+    [InlineData("reload")]
+    [InlineData("disabled")]
+    [InlineData("insufficient")]
+    [InlineData("unrelated")]
+    [InlineData("missing-companion")]
+    [InlineData("cancel")]
+    [InlineData("manual-plan")]
+    public async Task MissingRegisteredVolume_UsesPar2BeforeExtraction(string scenario)
+    {
+        const string firstName = "example.zip.001";
+        const string secondName = "example.zip.002";
+        const string companionName = "description.txt";
+        byte[] payload = Enumerable.Range(0, 128).Select(index => (byte)index).ToArray();
+        using var buffer = new MemoryStream();
+        using (var zip = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
+        using (var entry = zip.CreateEntry("payload.bin", CompressionLevel.NoCompression).Open())
+            entry.Write(payload);
+        byte[] archive = buffer.ToArray();
+        var files = new Dictionary<string, byte[]>
+        {
+            [firstName] = archive[..^100],
+            [secondName] = archive[^100..]
+        };
+        if (scenario == "missing-companion") files.Add(companionName, "example description"u8.ToArray());
+        var originals = Directory.CreateTempSubdirectory("SplitZipParity_");
+        try
+        {
+            foreach (var (name, bytes) in files) File.WriteAllBytes(Path.Combine(originals.FullName, name), bytes);
+            string[] targets = (scenario == "unrelated" ? new[] { firstName } : files.Keys.ToArray())
+                .Select(name => Path.Combine(originals.FullName, name)).ToArray();
+            string index = await Par2RepairServiceTests.CreateParityAsync(originals.FullName, targets);
+            foreach (string parity in Directory.GetFiles(originals.FullName, "*.par2"))
+                if (scenario != "insufficient" || parity == index)
+                    files.Add(Path.GetFileName(parity), File.ReadAllBytes(parity));
+        }
+        finally { originals.Delete(recursive: true); }
+
+        await using var fixture = await PackagePipelineFixture.CreateForFilesAsync(files);
+        var queue = QueueManager.Instance;
+        var package = fixture.Package;
+        bool succeeded = scenario is "completion" or "reload" or "cancel";
+        package.AutoPar2Repair = scenario != "disabled";
+        package.DeleteArchiveAfterExtraction = !succeeded;
+        var primary = package.Items.Single(item => item.FileName == firstName);
+        var missing = package.Items.Single(item => item.FileName == (scenario == "missing-companion" ? companionName : secondName));
+        foreach (var item in package.Items.Where(item => item != primary))
+            await fixture.DownloadFileAsync(item);
+        File.Delete(missing.SaveFilePath!);
+
+        var repair = Par2RepairService.Instance;
+        var previousCheckpoint = repair.RepairWorkspaceVerified;
+        bool stagedMissingVolume = false;
+        if (scenario == "cancel")
+            repair.RepairWorkspaceVerified = workspace =>
+            {
+                stagedMissingVolume = File.ReadAllBytes(Path.Combine(workspace, secondName)).SequenceEqual(files[secondName]);
+                ArchiveExtractionService.Instance.CancelPackageExtraction(package.Id);
+            };
+        try
+        {
+            if (scenario is "reload" or "manual-plan") fixture.AutoStartExtraction = false;
+            await fixture.DownloadFileAsync(primary);
+            if (scenario == "reload")
+            {
+                queue.StopQueue();
+                using var storage = new DownloadPersistenceService(Path.Combine(package.SaveDirectory, "downloads.json"));
+                storage.SaveDownloads([package], sync: true);
+                var restored = Assert.Single(storage.LoadDownloads());
+                Assert.True(restored.AreDownloadsCompleted);
+                Assert.False(restored.IsFullyCompleted);
+                queue.Packages.Remove(package);
+                queue.Packages.Add(restored);
+                package = restored;
+                fixture.AutoStartExtraction = true;
+                queue.StartQueue();
+            }
+
+            Task<bool> extraction;
+            if (scenario == "manual-plan")
+            {
+                var extractor = ArchiveExtractionService.Instance;
+                var plan = extractor.PrepareManualPackageExtraction(package);
+                Assert.NotNull(plan);
+                extraction = extractor.ExtractManualPackageAsync(package, plan, forceReextract: false);
+            }
+            else extraction = await fixture.NextExtractionAsync();
+            if (scenario == "cancel")
+            {
+                Assert.False(await extraction.WaitAsync(TimeSpan.FromSeconds(10)));
+                Assert.True(stagedMissingVolume);
+                Assert.False(File.Exists(missing.SaveFilePath));
+                Assert.Equal(fixture.PreviousOutput, File.ReadAllBytes(fixture.OutputPath));
+                Assert.False(package.IsFullyCompleted);
+                Assert.DoesNotContain(package.Id, repair.GetActiveRepairs().Keys);
+                repair.RepairWorkspaceVerified = previousCheckpoint;
+                extraction = fixture.RetryExtractionAsync();
+            }
+            Assert.Equal(succeeded, await extraction.WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.Equal(succeeded, package.IsExtracted);
+            Assert.Equal(succeeded, package.IsFullyCompleted);
+            Assert.Equal(succeeded, File.Exists(missing.SaveFilePath));
+            Assert.Equal(succeeded ? payload : fixture.PreviousOutput, File.ReadAllBytes(fixture.OutputPath));
+            Assert.Null(package.PendingArchiveCleanup);
+            foreach (var item in package.Items.Where(item => item.FileName != missing.FileName || succeeded))
+                Assert.Equal(files[item.FileName], File.ReadAllBytes(item.SaveFilePath!));
+            Assert.Equal(fixture.Unaffected, File.ReadAllBytes(Path.Combine(package.SaveDirectory, "unaffected.bin")));
+            Assert.Equal(fixture.Unaffected, File.ReadAllBytes(Path.Combine(package.SaveDirectory, "unaffected.bin.1")));
+            foreach (var parity in package.Items.Where(item => item.FileName.EndsWith(".par2", StringComparison.Ordinal)))
+                Assert.Equal(parity.ExpectedChecksum, parity.CalculatedChecksum);
+            if (scenario == "insufficient")
+                Assert.Contains(package.NextTaskSteps, step => step.Key == "Par2" && step.State == NextTaskStepState.Failed);
+            if (scenario == "unrelated")
+                Assert.Contains(package.NextTaskSteps, step => step.Key == "Par2" && step.State == NextTaskStepState.Done);
+            if (succeeded)
+            {
+                Assert.All(package.NextTaskSteps, step => Assert.Equal(NextTaskStepState.Done, step.State));
+                Assert.Equal(payload, File.ReadAllBytes(Assert.Single(package.ExtractedFiles).Path));
+            }
+        }
+        finally { repair.RepairWorkspaceVerified = previousCheckpoint; }
+    }
+
     [Fact]
     public async Task QueueRestart_IgnoresLooseArchiveAddedAfterPlainFileCompleted()
     {
