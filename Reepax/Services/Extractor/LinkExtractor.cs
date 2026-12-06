@@ -65,7 +65,29 @@ public static partial class LinkExtractor
         RegexOptions.Compiled);
 
 
-    public static List<ExtractedLink> ExtractLinks(string rawText, bool fileHostersOnly = true)
+    public static List<ExtractedLink> ExtractLinks(string rawText, bool fileHostersOnly = true) =>
+        ExtractLinks(rawText, fileHostersOnly, existingUrls: null);
+
+    internal static List<ExtractedLink> ExtractPackageEditLinks(string rawText, IReadOnlyList<DownloadItem> items)
+    {
+        var existingUrls = new HashSet<string>(DownloadUrlComparer.Instance);
+        foreach (var item in items)
+        {
+            if (!string.IsNullOrWhiteSpace(item.OriginalUrl))
+                existingUrls.Add(item.OriginalUrl);
+            if (!string.IsNullOrWhiteSpace(item.DirectDownloadUrl))
+                existingUrls.Add(item.DirectDownloadUrl);
+        }
+
+        var links = ExtractLinks(rawText, fileHostersOnly: false, existingUrls);
+        if (links.Any(link => HosterInfo.IsFileHosterUrl(link.Url)))
+        {
+            links.RemoveAll(link => !existingUrls.Contains(link.Url) && !HosterInfo.IsFileHosterUrl(link.Url));
+        }
+        return links;
+    }
+
+    private static List<ExtractedLink> ExtractLinks(string rawText, bool fileHostersOnly, HashSet<string>? existingUrls)
     {
         var result = new List<ExtractedLink>();
         if (string.IsNullOrWhiteSpace(rawText))
@@ -153,6 +175,22 @@ public static partial class LinkExtractor
             var trimmedLine = line.Trim();
             if (string.IsNullOrWhiteSpace(trimmedLine))
                 continue;
+
+            // The editor displays stored URLs one per line. Keep their resource text verbatim.
+            if (existingUrls?.Contains(trimmedLine) == true)
+            {
+                if (seenUrls.Add(trimmedLine))
+                {
+                    result.Add(new ExtractedLink
+                    {
+                        Url = trimmedLine,
+                        RawFileName = ExtractFileNameFromUrl(trimmedLine),
+                        ContextTitle = currentContextTitle,
+                        Hoster = HosterInfo.DetectHoster(trimmedLine)
+                    });
+                }
+                continue;
+            }
 
             var matches = UrlRegex.Matches(trimmedLine);
             if (matches.Count == 0)

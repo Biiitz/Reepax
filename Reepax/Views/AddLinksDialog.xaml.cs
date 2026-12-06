@@ -529,8 +529,10 @@ public partial class AddLinksDialog : Window
         }
 
         var text = LinksTextBox.Text;
-        var links = LinkExtractor.ExtractLinks(text, fileHostersOnly: true);
-        if (links.Count == 0)
+        var links = IsEditMode
+            ? LinkExtractor.ExtractPackageEditLinks(text, _editingPackage!.ItemsSnapshot)
+            : LinkExtractor.ExtractLinks(text, fileHostersOnly: true);
+        if (!IsEditMode && links.Count == 0)
             links = LinkExtractor.ExtractLinks(text, fileHostersOnly: false);
         ExtractionSummaryText.Text = Services.Localization.Loc.Format("AddLinks_LinksDetectedSummary", links.Count);
 

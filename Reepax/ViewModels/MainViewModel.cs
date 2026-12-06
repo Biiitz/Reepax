@@ -2872,11 +2872,7 @@ public partial class MainViewModel : ObservableObject
 
         var directoryBeforeEdit = originalDownloadDirectory ?? package.SaveDirectory;
 
-        var newExtractedLinks = LinkExtractor.ExtractLinks(newRawText, fileHostersOnly: true);
-        if (newExtractedLinks.Count == 0)
-        {
-            newExtractedLinks = LinkExtractor.ExtractLinks(newRawText, fileHostersOnly: false);
-        }
+        var newExtractedLinks = LinkExtractor.ExtractPackageEditLinks(newRawText, package.ItemsSnapshot);
         if (newExtractedLinks.Count == 0)
         {
             StatusSummary = Loc.Get("Status_NoValidLinksFound");

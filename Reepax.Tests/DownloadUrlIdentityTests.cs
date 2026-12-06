@@ -610,6 +610,79 @@ public sealed class DownloadUrlIdentityTests
         await CheckEditAsync("/payload.bin?token=Ab1", "/payload.bin?token=Ab1", direct, preserve: true);
     }
 
+    [Theory]
+    [InlineData("https://example.invalid/abruf/42", false, false)]
+    [InlineData("https://example.invalid/abruf/42", true, false)]
+    [InlineData("https://example.invalid/abruf/42", true, true)]
+    [InlineData("https://example.invalid/abruf/42?token=Example.", false, false)]
+    public async Task EditPackage_MixedImportedLinksPreserveProgressUntilExplicitlyRemoved(
+        string originalUrl, bool changeOption, bool useDirectUrl)
+    {
+        const string archiveUrl = "https://example.invalid/archive.zip";
+        const string directUrl = "https://example.invalid/download/42?token=MixedCase";
+        using var directory = new IsolatedDownloads();
+        string root = directory.Root;
+        var model = new MainViewModel();
+        var package = PackageExportImportService.ImportFromJson($$"""
+            {
+              "format": "repx",
+              "name": "Example",
+              "items": [
+                { "fileName": "archive.zip", "originalUrl": "{{archiveUrl}}", "totalBytes": 3 },
+                { "fileName": "payload.bin", "originalUrl": "{{originalUrl}}", "totalBytes": 10 }
+              ]
+            }
+            """);
+        package.SaveDirectory = root;
+        var archive = package.Items[0];
+        var partial = package.Items[1];
+        archive.SaveFilePath = Path.Combine(root, archive.FileName);
+        partial.SaveFilePath = Path.Combine(root, partial.FileName);
+        archive.Status = DownloadStatus.Completed;
+        archive.DownloadedBytes = 3;
+        partial.Status = DownloadStatus.Paused;
+        partial.DownloadedBytes = 2;
+        partial.DirectDownloadUrl = directUrl;
+        model.Packages.Add(package);
+        byte[] archiveBytes = [2, 3, 5];
+        byte[] partialBytes = [7, 11];
+        File.WriteAllBytes(archive.SaveFilePath, archiveBytes);
+        File.WriteAllBytes(partial.SaveFilePath + ".part", partialBytes);
+
+        var editedUrl = useDirectUrl ? "HTTPS://EXAMPLE.INVALID/download/42?token=MixedCase" : originalUrl;
+        var input = string.Join(Environment.NewLine, archiveUrl, editedUrl);
+        if (useDirectUrl)
+            input += Environment.NewLine + "https://example.invalid/unrelated";
+        await model.EditPackageAsync(package, input, package.Name, root, false, changeOption, false, false);
+
+        Assert.Collection(package.Items, item => Assert.Same(archive, item), item => Assert.Same(partial, item));
+        using var storage = new DownloadPersistenceService(Path.Combine(root, "downloads.json"));
+        storage.SaveDownloads(model.Packages, sync: true);
+        var restored = Assert.Single(storage.LoadDownloads());
+        Assert.Equal(package.Id, restored.Id);
+        Assert.Equal(changeOption, restored.LowResourceExtraction);
+        Assert.Equal(2, restored.Items.Count);
+        Assert.Equal(archive.Id, restored.Items[0].Id);
+        Assert.Equal(archiveUrl, restored.Items[0].OriginalUrl);
+        Assert.Equal(DownloadStatus.Completed, restored.Items[0].Status);
+        Assert.Equal(3, restored.Items[0].DownloadedBytes);
+        Assert.Equal(archive.SaveFilePath, restored.Items[0].SaveFilePath);
+        Assert.Equal(partial.Id, restored.Items[1].Id);
+        Assert.Equal(originalUrl, restored.Items[1].OriginalUrl);
+        Assert.Equal(directUrl, restored.Items[1].DirectDownloadUrl);
+        Assert.Equal(DownloadStatus.Paused, restored.Items[1].Status);
+        Assert.Equal(2, restored.Items[1].DownloadedBytes);
+        Assert.Equal(partial.SaveFilePath, restored.Items[1].SaveFilePath);
+
+        await model.EditPackageAsync(package, archiveUrl, package.Name, root, false, changeOption, false, false);
+
+        Assert.Same(archive, Assert.Single(package.Items));
+        storage.SaveDownloads(model.Packages, sync: true);
+        Assert.Equal(archive.Id, Assert.Single(Assert.Single(storage.LoadDownloads()).Items).Id);
+        Assert.Equal(archiveBytes, File.ReadAllBytes(archive.SaveFilePath));
+        Assert.Equal(partialBytes, File.ReadAllBytes(partial.SaveFilePath + ".part"));
+    }
+
     private static async Task CheckEditAsync(string first, string second, bool direct, bool preserve)
     {
         string root = Directory.CreateTempSubdirectory("UrlEdit_").FullName;

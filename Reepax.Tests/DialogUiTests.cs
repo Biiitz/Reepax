@@ -264,6 +264,10 @@ public partial class DialogUiTests
     {
         RunInSta(() =>
         {
+            const string archive = "https://example.invalid/example.zip";
+            const string original = "https://example.invalid/abruf/42";
+            const string direct = "https://example.invalid/download/42";
+            const string other = "https://example.invalid/unrelated";
             var pkg = new DownloadPackage
             {
                 Name = "ExistingPackage_v1",
@@ -272,11 +276,10 @@ public partial class DialogUiTests
                 DeleteArchiveAfterExtraction = true,
                 MoveArchiveToRecycleBin = false
             };
-            pkg.Items.Add(new DownloadItem
-            {
-                FileName = "example.zip",
-                OriginalUrl = "https://rapidgator.net/file/111/example.zip"
-            });
+            pkg.AddItems([
+                new DownloadItem { FileName = "example.zip", OriginalUrl = archive },
+                new DownloadItem { FileName = "payload.bin", OriginalUrl = original, DirectDownloadUrl = direct }
+            ]);
 
             var dialog = new AddLinksDialog(pkg);
 
@@ -287,10 +290,24 @@ public partial class DialogUiTests
             // Fields populated from existing package
             Assert.Equal("ExistingPackage_v1", dialog.PackageNameTextBox.Text);
             Assert.Equal(@"C:\Downloads\ExistingPackage_v1", dialog.DownloadPathTextBox.Text);
-            Assert.Contains("https://rapidgator.net/file/111/example.zip", dialog.LinksTextBox.Text);
+            Assert.Equal(string.Join(Environment.NewLine, archive, original), dialog.LinksTextBox.Text);
             Assert.True(dialog.AutoExtractCheckBox.IsChecked);
             Assert.True(dialog.DeleteArchivesCheckBox.IsChecked);
             Assert.False(dialog.RecycleArchivesCheckBox.IsChecked);
+            AssertCount(2);
+            dialog.LinksTextBox.Text = string.Join(Environment.NewLine, archive, "HTTPS://EXAMPLE.INVALID/download/42", other);
+            AssertCount(2);
+            dialog.LinksTextBox.Text = string.Join(Environment.NewLine, archive, other);
+            AssertCount(1);
+            dialog.LinksTextBox.Text = string.Join(Environment.NewLine, direct, other);
+            AssertCount(2);
+
+            void AssertCount(int count)
+            {
+                Assert.True(dialog.AddButton.IsEnabled);
+                Assert.Equal(Reepax.Services.Localization.Loc.Format("AddLinks_LinksDetectedSummary", count),
+                    dialog.ExtractionSummaryText.Text);
+            }
         });
     }
 
