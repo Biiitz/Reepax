@@ -108,6 +108,7 @@ public class PackageClippingTests
 
             Assert.Equal(PackageDropAction.Clip, MainWindow.CalculatePackageDropAction(child, parent, 15, 30));
             vm.ClipPackage(child, parent);
+            Assert.Same(child, Assert.Single(MainWindow.GetPackageDragSelection(vm, child)));
 
             var action = MainWindow.CalculatePackageDropAction(parent, target, position, 30);
             switch (action)

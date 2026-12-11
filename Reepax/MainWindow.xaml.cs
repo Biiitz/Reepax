@@ -11,6 +11,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Threading;
 using Reepax.Helpers;
 using Reepax.Models;
 using Reepax.Services;
@@ -1470,26 +1471,15 @@ public partial class MainWindow : Window
         if (DownloadListView.HasDragDistance(_dragStartPoint, currentPosition))
         {
             var pkgToDrag = _draggedPackage;
+            var pkgsToDrag = GetPackageDragSelection(ViewModel, pkgToDrag);
+            if (pkgsToDrag.Count == 0) return;
+
             _isDraggingPackage = true;
             _hasPackageDragged = true;
             try
             {
                 var data = new DataObject();
                 data.SetData("Reepax.DownloadPackage", pkgToDrag);
-
-                List<DownloadPackage> pkgsToDrag;
-                if (pkgToDrag.IsSelected)
-                {
-                    pkgsToDrag = ViewModel.Packages.Where(p => p.IsSelected).ToList();
-                    if (!pkgsToDrag.Contains(pkgToDrag))
-                    {
-                        pkgsToDrag.Add(pkgToDrag);
-                    }
-                }
-                else
-                {
-                    pkgsToDrag = new List<DownloadPackage> { pkgToDrag };
-                }
 
                 _draggedPackages = pkgsToDrag;
                 data.SetData("Reepax.DownloadPackageList", pkgsToDrag);
@@ -1507,6 +1497,23 @@ public partial class MainWindow : Window
                 ClearAllDropTargets();
             }
         }
+    }
+
+    internal static List<DownloadPackage> GetPackageDragSelection(MainViewModel model, DownloadPackage source)
+    {
+        var visible = GetVisiblePackageDragRows(model);
+        if (!visible.Contains(source)) return [];
+        if (!source.IsSelected) return [source];
+
+        return model.Packages.Where(package => package.IsSelected && visible.Contains(package)).ToList();
+    }
+
+    private static HashSet<DownloadPackage> GetVisiblePackageDragRows(MainViewModel model)
+    {
+        // Status changes can leave the displayed roots stale until the drag ends.
+        var visible = DownloadListProjection.EnumeratePackages(model.RootPackages.Where(model.MatchesFilter)).ToHashSet();
+        visible.IntersectWith(model.Packages);
+        return visible;
     }
 
     private void PackageRow_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
@@ -1742,48 +1749,57 @@ public partial class MainWindow : Window
         if (e.Data.GetDataPresent("Reepax.DownloadPackage"))
         {
             var sourcePkg = e.Data.GetData("Reepax.DownloadPackage") as DownloadPackage;
-            var sourcePkgs = (e.Data.GetData("Reepax.DownloadPackageList") as List<DownloadPackage>)
-                             ?? (sourcePkg != null ? new List<DownloadPackage> { sourcePkg } : null);
-
-            if (sourcePkg != null && targetPkg != null && targetElement != null && 
-                sourcePkg != targetPkg && (sourcePkgs == null || !sourcePkgs.Contains(targetPkg)))
+            if (sourcePkg != null && targetPkg != null && targetElement != null)
             {
+                e.Handled = true;
+                ClearAllDropTargets();
+                var sourcePkgs = e.Data.GetData("Reepax.DownloadPackageList") as List<DownloadPackage> ?? [sourcePkg];
+                if (sourcePkg == targetPkg || sourcePkgs.Contains(targetPkg)) return;
+
                 Point pos = e.GetPosition(targetElement);
                 double height = targetElement.ActualHeight;
 
                 var action = CalculatePackageDropAction(sourcePkg, targetPkg, pos.Y, height);
 
-                e.Handled = true;
-                ClearAllDropTargets();
-
-                // Dispatch collection mutations asynchronously to prevent COM OLE drag-drop deadlock
-                Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, () =>
-                {
-                    var pkgs = sourcePkgs ?? new List<DownloadPackage> { sourcePkg };
-                    switch (action)
-                    {
-                        case PackageDropAction.Clip:
-                            foreach (var p in pkgs)
-                            {
-                                if (p != targetPkg && MainViewModel.CanClip(p, targetPkg))
-                                {
-                                    ViewModel.ClipPackage(p, targetPkg);
-                                }
-                            }
-                            break;
-                        case PackageDropAction.InsertBefore:
-                            ViewModel.MovePackagesBefore(pkgs, targetPkg);
-                            break;
-                        case PackageDropAction.InsertAfter:
-                            ViewModel.MovePackagesAfter(pkgs, targetPkg);
-                            break;
-                    }
-                });
+                QueuePackageDrop(Dispatcher, ViewModel, sourcePkg, sourcePkgs, targetPkg, action);
                 return;
             }
         }
 
         ClearAllDropTargets();
+    }
+
+    internal static void QueuePackageDrop(Dispatcher dispatcher, MainViewModel model, DownloadPackage source,
+        List<DownloadPackage> dragged, DownloadPackage? target = null, PackageDropAction action = PackageDropAction.None)
+    {
+        // Defer collection mutations until the OLE drop handler has returned.
+        dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+        {
+            var visible = GetVisiblePackageDragRows(model);
+            if (target != null && (!visible.Contains(target) || dragged.Contains(target))) return;
+            var participants = dragged.Where(visible.Contains).ToList();
+            if (!participants.Contains(source)) return;
+
+            if (target == null)
+            {
+                model.MovePackagesToEnd(participants);
+                return;
+            }
+
+            switch (action)
+            {
+                case PackageDropAction.Clip:
+                    foreach (var package in participants)
+                        model.ClipPackage(package, target);
+                    break;
+                case PackageDropAction.InsertBefore:
+                    model.MovePackagesBefore(participants, target);
+                    break;
+                case PackageDropAction.InsertAfter:
+                    model.MovePackagesAfter(participants, target);
+                    break;
+            }
+        });
     }
 
     private void PackagesScrollViewer_DragOver(object sender, DragEventArgs e)
@@ -1896,17 +1912,13 @@ public partial class MainWindow : Window
         if (e.Data.GetDataPresent("Reepax.DownloadPackage"))
         {
             var pkg = e.Data.GetData("Reepax.DownloadPackage") as DownloadPackage;
-            var pkgs = (e.Data.GetData("Reepax.DownloadPackageList") as List<DownloadPackage>)
-                       ?? (pkg != null ? new List<DownloadPackage> { pkg } : null);
-            if (pkgs != null && pkgs.Count > 0)
+            if (pkg != null)
             {
+                var pkgs = e.Data.GetData("Reepax.DownloadPackageList") as List<DownloadPackage> ?? [pkg];
                 e.Handled = true;
                 ClearAllDropTargets();
 
-                Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, () =>
-                {
-                    ViewModel.MovePackagesToEnd(pkgs);
-                });
+                QueuePackageDrop(Dispatcher, ViewModel, pkg, pkgs);
                 return;
             }
         }
@@ -2263,24 +2275,14 @@ public partial class MainWindow : Window
         else if (e.Data.GetDataPresent("Reepax.DownloadPackage"))
         {
             var sourcePkg = e.Data.GetData("Reepax.DownloadPackage") as DownloadPackage;
-            var sourcePkgs = (e.Data.GetData("Reepax.DownloadPackageList") as List<DownloadPackage>)
-                             ?? (sourcePkg != null ? new List<DownloadPackage> { sourcePkg } : null);
-
-            if (sourcePkg != null && targetItem != null && ViewModel != null)
+            if (sourcePkg != null && targetPkg != null && ViewModel is { } model)
             {
-                var parentPkg = ViewModel.Packages.FirstOrDefault(p => p.Id == targetItem.PackageId);
-                if (parentPkg != null && parentPkg != sourcePkg && (sourcePkgs == null || !sourcePkgs.Contains(parentPkg)))
-                {
-                    e.Handled = true;
-                    ClearAllDropTargets();
-
-                    Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, () =>
-                    {
-                        var pkgs = sourcePkgs ?? new List<DownloadPackage> { sourcePkg };
-                        ViewModel.MovePackagesAfter(pkgs, parentPkg);
-                    });
-                    return;
-                }
+                e.Handled = true;
+                ClearAllDropTargets();
+                var sourcePkgs = e.Data.GetData("Reepax.DownloadPackageList") as List<DownloadPackage> ?? [sourcePkg];
+                if (sourcePkg != targetPkg && !sourcePkgs.Contains(targetPkg))
+                    QueuePackageDrop(Dispatcher, model, sourcePkg, sourcePkgs, targetPkg, PackageDropAction.InsertAfter);
+                return;
             }
         }
 

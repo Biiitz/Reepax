@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
@@ -20,6 +21,165 @@ public partial class DownloadListVirtualizationTests
     private readonly ITestOutputHelper _projectionOutput;
 
     public DownloadListVirtualizationTests(ITestOutputHelper output) => _projectionOutput = output;
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void PackageDrag_ClipsVisibleSelectionAndKeepsHiddenSelectionInPlace(bool statusFilter, bool revealBeforeDrop)
+    {
+        RunInSta(() =>
+        {
+            var model = new MainViewModel();
+            var previous = model.Packages.ToArray();
+            var previousFilter = model.SelectedStatusFilter;
+            string directory = Directory.CreateTempSubdirectory("PackageDrag_").FullName;
+            var hidden = CreateDragPackage("Hidden", DownloadStatus.Completed);
+            var source = CreateDragPackage("Visible source");
+            var peer = CreateDragPackage("Visible peer");
+            var target = CreateDragPackage("Visible target");
+            try
+            {
+                model.Packages.Clear();
+                model.SelectedStatusFilter = DownloadStatusFilter.All;
+                foreach (var package in new[] { hidden, source, peer, target }) model.Packages.Add(package);
+                model.SelectPackageFromPointer(source, controlPressed: false, wasSelected: false);
+                model.SelectPackageFromPointer(peer, controlPressed: true, wasSelected: false);
+                model.SelectPackageFromPointer(hidden, controlPressed: true, wasSelected: false);
+                if (statusFilter)
+                    model.SelectedStatusFilter = DownloadStatusFilter.Paused;
+                else
+                    model.SearchFilterText = "Visible";
+
+                Assert.DoesNotContain(hidden, model.RootPackages);
+                model.SelectPackageFromPointer(source, controlPressed: false, wasSelected: true);
+                var dragged = MainWindow.GetPackageDragSelection(model, source);
+                var action = MainWindow.CalculatePackageDropAction(source, target, 15, 30);
+                Assert.Equal(PackageDropAction.Clip, action);
+                var dispatcher = Dispatcher.CurrentDispatcher;
+                MainWindow.QueuePackageDrop(dispatcher, model, source, dragged, target, action);
+                Assert.Empty(target.ClippedPackages);
+                if (revealBeforeDrop)
+                {
+                    model.ClearSearchFilter();
+                    model.SelectedStatusFilter = DownloadStatusFilter.All;
+                }
+                dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+
+                Assert.Equal(new[] { source, peer }, target.ClippedPackages);
+                Assert.Null(hidden.ParentPackageId);
+                Assert.True(hidden.IsSelected);
+                Assert.True(source.IsSelected);
+                Assert.True(peer.IsSelected);
+                Assert.Equal(new[] { hidden, target, source, peer }, model.Packages);
+
+                model.ClearSearchFilter();
+                model.SelectedStatusFilter = DownloadStatusFilter.All;
+                Assert.Equal(new[] { hidden, target }, model.RootPackages);
+                using var storage = new DownloadPersistenceService(Path.Combine(directory, "downloads.json"));
+                storage.SaveDownloads(model.Packages, sync: true);
+                var restored = storage.LoadDownloads();
+                Assert.Equal(model.Packages.Select(package => package.Id), restored.Select(package => package.Id));
+                Assert.Null(restored[0].ParentPackageId);
+                Assert.All(restored.Skip(2), package => Assert.Equal(restored[1].Id, package.ParentPackageId));
+            }
+            finally
+            {
+                model.Packages.Clear();
+                model.SelectedStatusFilter = previousFilter;
+                foreach (var package in previous) model.Packages.Add(package);
+                Directory.Delete(directory, recursive: true);
+            }
+        });
+    }
+
+    [Theory]
+    [InlineData("participant", false, PackageDropAction.Clip)]
+    [InlineData("participant status", false, PackageDropAction.Clip)]
+    [InlineData("source", false, PackageDropAction.Clip)]
+    [InlineData("target", false, PackageDropAction.Clip)]
+    [InlineData("target", true, PackageDropAction.Clip)]
+    [InlineData("target", false, PackageDropAction.InsertAfter)]
+    [InlineData("source", false, PackageDropAction.None)]
+    public void PackageDrag_RevalidatesOriginalRowsInDeferredDrop(string changedRow, bool remove, PackageDropAction action)
+    {
+        RunInSta(() =>
+        {
+            var model = new MainViewModel();
+            var previous = model.Packages.ToArray();
+            var previousFilter = model.SelectedStatusFilter;
+            var source = CreateDragPackage(changedRow == "source" ? "Source" : "Visible source");
+            bool participantChangedStatus = changedRow == "participant status";
+            bool participantChanged = changedRow == "participant" || participantChangedStatus;
+            var peer = CreateDragPackage(participantChanged ? "Peer" : "Visible peer");
+            var target = CreateDragPackage(changedRow == "target" ? "Target" : "Visible target");
+            var changedPackage = changedRow switch
+            {
+                "source" => source,
+                "participant" => peer,
+                "participant status" => peer,
+                _ => target
+            };
+            try
+            {
+                model.Packages.Clear();
+                model.SelectedStatusFilter = DownloadStatusFilter.All;
+                foreach (var package in new[] { peer, source, target }) model.Packages.Add(package);
+                if (participantChangedStatus) model.SelectedStatusFilter = DownloadStatusFilter.Paused;
+                source.IsSelected = peer.IsSelected = true;
+                var dragged = MainWindow.GetPackageDragSelection(model, source);
+                var dispatcher = Dispatcher.CurrentDispatcher;
+                MainWindow.QueuePackageDrop(dispatcher, model, source, dragged,
+                    action == PackageDropAction.None ? null : target, action);
+                if (participantChangedStatus)
+                {
+                    model.IsDownloadDragInProgress = true;
+                    peer.Items[0].Status = DownloadStatus.Completed;
+                    model.RecalculateGlobalStats();
+                    model.IsDownloadDragInProgress = false;
+                    Assert.Contains(peer, model.RootPackages);
+                }
+                else if (remove)
+                    model.Packages.Remove(changedPackage);
+                else
+                    model.SearchFilterText = "Visible";
+                if (!participantChangedStatus) Assert.DoesNotContain(changedPackage, model.RootPackages);
+                var before = model.Packages.ToArray();
+                dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                model.ClearSearchFilter();
+
+                if (participantChanged)
+                {
+                    Assert.Same(source, Assert.Single(target.ClippedPackages));
+                    Assert.Equal(target.Id, source.ParentPackageId);
+                    Assert.Equal(new[] { peer, target, source }, model.Packages);
+                }
+                else
+                {
+                    Assert.Empty(target.ClippedPackages);
+                    Assert.Null(source.ParentPackageId);
+                    Assert.Equal(before, model.Packages);
+                }
+                Assert.Null(peer.ParentPackageId);
+                Assert.True(source.IsSelected);
+                Assert.True(peer.IsSelected);
+            }
+            finally
+            {
+                model.Packages.Clear();
+                model.SelectedStatusFilter = previousFilter;
+                foreach (var package in previous) model.Packages.Add(package);
+            }
+        });
+    }
+
+    private static DownloadPackage CreateDragPackage(string name, DownloadStatus status = DownloadStatus.Paused)
+    {
+        var package = new DownloadPackage { Name = name, AutoPar2Repair = false };
+        package.Items.Add(new DownloadItem { PackageId = package.Id, FileName = "payload.bin", Status = status, TotalBytes = 10 });
+        return package;
+    }
 
     [Theory]
     [InlineData(5000)]
