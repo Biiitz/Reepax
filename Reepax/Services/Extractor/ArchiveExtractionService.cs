@@ -61,64 +61,8 @@ public partial class ArchiveExtractionService
         return package?.ItemsSnapshot.Any(i => i.IsEnabled && (IsArchiveFile(i.SaveFilePath) || IsArchiveFile(i.FileName))) == true;
     }
 
-    public bool IsPrimaryArchivePart(string filePath) => IsPrimaryArchivePart(filePath, null);
-
-    private bool IsPrimaryArchivePart(string filePath, IReadOnlySet<string>? sourcePaths)
-    {
-        if (!IsArchiveFile(filePath))
-            return false;
-
-        var fileName = Path.GetFileName(filePath);
-        var match = _multiPartPattern.Match(fileName);
-        if (!match.Success)
-            return true; // Standalone archive
-
-        // Group 1: .part0*(\d+).rar (e.g. .part1.rar, .part01.rar)
-        if (match.Groups[1].Success && int.TryParse(match.Groups[1].Value, out int p1))
-        {
-            return p1 == 1 || p1 == 0;
-        }
-
-        // Group 2: .part0*(\d+) (e.g. .part1, .part01)
-        if (match.Groups[2].Success && int.TryParse(match.Groups[2].Value, out int p2))
-        {
-            return p2 == 1 || p2 == 0;
-        }
-
-        // Group 3: .r(\d+) (Legacy RAR continuation volumes: .r00, .r01, .r02, ...)
-        if (match.Groups[3].Success)
-        {
-            if (int.TryParse(match.Groups[3].Value, out int rNum) && rNum == 0)
-            {
-                // .r00 is only the primary archive if no companion '.rar' file exists
-                try
-                {
-                    var dir = Path.GetDirectoryName(filePath);
-                    var baseName = fileName.Substring(0, match.Index);
-                    var rarName = $"{baseName}.rar";
-                    var rarPath = string.IsNullOrEmpty(dir) ? rarName : Path.Combine(dir, rarName);
-                    if (sourcePaths?.Contains(rarPath) ?? File.Exists(rarPath))
-                    {
-                        return false;
-                    }
-                }
-                catch { }
-
-                return true;
-            }
-
-            // .r01, .r02, etc. are always subsequent volumes, never primary
-            return false;
-        }
-
-        // Group 4: .0*(\d+) (e.g. .001, .002)
-        if (match.Groups[4].Success && int.TryParse(match.Groups[4].Value, out int p4))
-        {
-            return p4 == 1 || p4 == 0;
-        }
-
-        return false;
-    }
+    public bool IsPrimaryArchivePart(string filePath) => IsArchiveFile(filePath) &&
+        IsPrimaryArchivePart(Path.GetDirectoryName(filePath), ReadArchivePart(filePath), sourcePaths: null);
 
     public bool ArePartOfSameArchive(string primaryPath, string candidatePath)
     {
@@ -127,30 +71,11 @@ public partial class ArchiveExtractionService
         if (!string.Equals(Path.GetDirectoryName(primaryPath), Path.GetDirectoryName(candidatePath), StringComparison.OrdinalIgnoreCase))
             return false;
 
-        var primaryName = Path.GetFileName(primaryPath);
-        var candidateName = Path.GetFileName(candidatePath);
-
-        var primaryMatch = _multiPartPattern.Match(primaryName);
-        var candidateMatch = _multiPartPattern.Match(candidateName);
-
-        if (primaryMatch.Success && candidateMatch.Success)
-        {
-            var primaryBase = primaryName.Substring(0, primaryMatch.Index);
-            var candidateBase = candidateName.Substring(0, candidateMatch.Index);
-            return GetArchivePartKind(primaryMatch) == GetArchivePartKind(candidateMatch) &&
-                string.Equals(primaryBase, candidateBase, StringComparison.OrdinalIgnoreCase);
-        }
-
-        // Handle legacy RAR: primary is 'name.rar', candidates are 'name.r00', 'name.r01', etc.
-        if ((primaryName.EndsWith(".rar", StringComparison.OrdinalIgnoreCase) && candidateMatch.Groups[3].Success) ||
-            (primaryName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && candidateMatch.Groups[5].Success))
-        {
-            var primaryBase = Path.GetFileNameWithoutExtension(primaryName);
-            var candidateBase = candidateName.Substring(0, candidateMatch.Index);
-            return string.Equals(primaryBase, candidateBase, StringComparison.OrdinalIgnoreCase);
-        }
-
-        return false;
+        var primary = ReadArchivePart(primaryPath);
+        var candidate = ReadArchivePart(candidatePath);
+        return candidate.Kind != ArchivePartKind.Standalone &&
+            primary.GroupKind == candidate.Kind &&
+            string.Equals(primary.BaseName, candidate.BaseName, StringComparison.OrdinalIgnoreCase);
     }
 
     public List<string> GetPrimaryArchives(DownloadPackage package) =>

@@ -1,6 +1,5 @@
 using System.Buffers.Binary;
 using System.IO;
-using System.Text.RegularExpressions;
 using Reepax.Models;
 using Reepax.Services.Download;
 using SharpCompress.Archives;
@@ -14,6 +13,25 @@ internal sealed record ManualPackageExtractionPlan(PackageArchiveSource[] Source
 
 public partial class ArchiveExtractionService
 {
+    // Numbered kinds match the capture groups in _multiPartPattern.
+    private enum ArchivePartKind { Standalone, PartRar, Part, LegacyRar, Numbered, SplitZip }
+
+    private readonly record struct ArchivePart(string BaseName, ArchivePartKind Kind, ArchivePartKind GroupKind, int? Number);
+    private readonly record struct ArchiveVolumeGroup(string? Directory, string BaseName, ArchivePartKind Kind);
+
+    private sealed class ArchiveVolumeGroupComparer : IEqualityComparer<ArchiveVolumeGroup>
+    {
+        internal static readonly ArchiveVolumeGroupComparer Instance = new();
+
+        public bool Equals(ArchiveVolumeGroup left, ArchiveVolumeGroup right) => left.Kind == right.Kind &&
+            StringComparer.OrdinalIgnoreCase.Equals(left.Directory, right.Directory) &&
+            StringComparer.OrdinalIgnoreCase.Equals(left.BaseName, right.BaseName);
+
+        public int GetHashCode(ArchiveVolumeGroup group) => HashCode.Combine(group.Kind,
+            group.Directory == null ? 0 : StringComparer.OrdinalIgnoreCase.GetHashCode(group.Directory),
+            StringComparer.OrdinalIgnoreCase.GetHashCode(group.BaseName));
+    }
+
     private PackageArchiveSource[] GetPackageArchiveSources(DownloadPackage? package, DownloadPackage[]? packages = null,
         IReadOnlySet<string>? missingVolumes = null)
     {
@@ -38,23 +56,85 @@ public partial class ArchiveExtractionService
         if (paths.Count == 0) return [];
 
         if (packages != null || QueueManager.IsInitialized) paths.ExceptWith(CaptureOtherPackagePaths(package, packages));
-        return paths.Where(path => IsPrimaryArchivePart(path, paths)).Select(path =>
-            new PackageArchiveSource(path, paths.Where(candidate => ArePartOfSameArchive(path, candidate))
-                .OrderBy(candidate => candidate.Equals(path, StringComparison.OrdinalIgnoreCase) ? -1 : GetArchivePartNumber(candidate))
-                .ThenBy(candidate => candidate, StringComparer.OrdinalIgnoreCase).ToArray())).ToArray();
+        return GroupPackageArchiveSources(paths);
     }
 
-    private static int GetArchivePartKind(Match match)
+    internal PackageArchiveSource[] GroupPackageArchiveSources(IReadOnlySet<string> paths)
     {
+        var groups = new Dictionary<ArchiveVolumeGroup, List<(string Path, int Number)>>(ArchiveVolumeGroupComparer.Instance);
+        var primaries = new List<(string Path, ArchiveVolumeGroup Group)>();
+        foreach (var path in paths)
+        {
+            var part = ReadArchivePart(path);
+            if (part.GroupKind == ArchivePartKind.Standalone && !_archiveExtensions.Contains(Path.GetExtension(path)))
+                continue;
+
+            string? directory = Path.GetDirectoryName(path);
+            var group = new ArchiveVolumeGroup(directory, part.BaseName, part.GroupKind);
+            if (IsPrimaryArchivePart(directory, part, paths))
+                primaries.Add((path, group));
+
+            if (part.Kind == ArchivePartKind.Standalone) continue;
+            if (!groups.TryGetValue(group, out var volumes))
+                groups.Add(group, volumes = []);
+            volumes.Add((path, part.Number ?? int.MaxValue));
+        }
+
+        foreach (var volumes in groups.Values)
+        {
+            volumes.Sort(static (left, right) =>
+            {
+                int order = left.Number.CompareTo(right.Number);
+                return order != 0 ? order : StringComparer.OrdinalIgnoreCase.Compare(left.Path, right.Path);
+            });
+        }
+
+        return primaries.Select(primary =>
+        {
+            if (!groups.TryGetValue(primary.Group, out var volumes))
+                return new PackageArchiveSource(primary.Path, [primary.Path]);
+
+            return new PackageArchiveSource(primary.Path, [primary.Path, .. volumes
+                .Where(volume => !StringComparer.OrdinalIgnoreCase.Equals(volume.Path, primary.Path))
+                .Select(volume => volume.Path)]);
+        }).ToArray();
+    }
+
+    private static ArchivePart ReadArchivePart(string path)
+    {
+        string fileName = Path.GetFileName(path);
+        var match = _multiPartPattern.Match(fileName);
         for (int index = 1; index < match.Groups.Count; index++)
-            if (match.Groups[index].Success) return index;
-        return 0;
+        {
+            var capture = match.Groups[index];
+            if (!capture.Success) continue;
+            var kind = (ArchivePartKind)index;
+            return new(fileName[..match.Index], kind, kind, int.TryParse(capture.ValueSpan, out int number) ? number : null);
+        }
+
+        var groupKind = ArchivePartKind.Standalone;
+        if (fileName.EndsWith(".rar", StringComparison.OrdinalIgnoreCase)) groupKind = ArchivePartKind.LegacyRar;
+        else if (fileName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) groupKind = ArchivePartKind.SplitZip;
+        return new(Path.GetFileNameWithoutExtension(fileName), ArchivePartKind.Standalone, groupKind, null);
     }
 
-    private static int GetArchivePartNumber(string path)
+    private static bool IsPrimaryArchivePart(string? directory, ArchivePart part, IReadOnlySet<string>? sourcePaths) =>
+        part.Kind switch
+        {
+            ArchivePartKind.Standalone => true,
+            ArchivePartKind.PartRar or ArchivePartKind.Part or ArchivePartKind.Numbered => part.Number is 0 or 1,
+            ArchivePartKind.LegacyRar => part.Number == 0 && !HasLegacyRarPrimary(directory, part.BaseName, sourcePaths),
+            _ => false
+        };
+
+    private static bool HasLegacyRarPrimary(string? directory, string baseName, IReadOnlySet<string>? sourcePaths)
     {
-        var match = _multiPartPattern.Match(Path.GetFileName(path));
-        return int.TryParse(match.Groups[GetArchivePartKind(match)].Value, out int number) ? number : int.MaxValue;
+        try
+        {
+            string rarPath = Path.Combine(directory ?? string.Empty, baseName + ".rar");
+            return sourcePaths?.Contains(rarPath) ?? File.Exists(rarPath);
+        }
+        catch { return false; }
     }
 
     private static bool SamePackageArchiveSources(PackageArchiveSource[] previous, PackageArchiveSource[] current)
