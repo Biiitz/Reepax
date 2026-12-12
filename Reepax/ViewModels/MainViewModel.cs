@@ -2736,7 +2736,6 @@ public partial class MainViewModel : ObservableObject
         foreach (var package in newPackages)
         {
             package.EnsureNextTaskSteps();
-            package.AutoResolveHostLinks = autoResolveHostLinks;
             Packages.Add(package);
         }
 
@@ -2751,12 +2750,12 @@ public partial class MainViewModel : ObservableObject
     /// Adds more links to an existing package (running or completed).
     /// Files are stored directly in the package directory; if the queue is running, they start immediately.
     /// </summary>
-    public void AddLinksToPackage(DownloadPackage? package, string rawText, bool autoResolveHostLinks = false)
+    public void AddLinksToPackage(DownloadPackage? package, string rawText, bool? autoResolveHostLinks = null)
     {
         RunWhenCleanupPathsAvailable(() => AddLinksToPackageCore(package, rawText, autoResolveHostLinks));
     }
 
-    private void AddLinksToPackageCore(DownloadPackage? package, string rawText, bool autoResolveHostLinks)
+    private void AddLinksToPackageCore(DownloadPackage? package, string rawText, bool? autoResolveHostLinks)
     {
         if (package == null || !Packages.Contains(package) || string.IsNullOrWhiteSpace(rawText))
             return;
@@ -2774,9 +2773,7 @@ public partial class MainViewModel : ObservableObject
 
         bool isUpdate = UpdateDetector.IsUpdatePackage(package) ||
                         UpdateDetector.IsUpdate(rawText) ||
-                        extracted.Any(l => UpdateDetector.IsUpdate(l.RawFileName) || UpdateDetector.IsUpdate(l.ContextTitle) || UpdateDetector.IsUpdate(l.Url));
-
-        package.AutoResolveHostLinks = autoResolveHostLinks;
+                        extracted.Any(UpdateDetector.IsUpdateLink);
 
         if (isUpdate)
         {
@@ -2836,6 +2833,7 @@ public partial class MainViewModel : ObservableObject
 
         if (!TryAssignNewDownloadTargets(newlyAddedItems))
             return;
+        package.AutoResolveHostLinks = !isUpdate && (autoResolveHostLinks ?? package.AutoResolveHostLinks);
         foreach (var item in newlyAddedItems) package.Items.Add(item);
         package.RecalculateAggregates();
         RecalculateGlobalStats();
@@ -2852,7 +2850,7 @@ public partial class MainViewModel : ObservableObject
     }
 
     /// <summary>
-    /// Edits an existing package: updates options (extraction, host resolver, directory, name),
+    /// Edits an existing package: updates options (extraction, directory, name),
     /// removes deleted links, and adds new links. Existing links preserve status &amp; progress.
     /// </summary>
     public async Task EditPackageAsync(
@@ -2864,7 +2862,6 @@ public partial class MainViewModel : ObservableObject
         bool lowResourceExtraction,
         bool deleteArchiveAfterExtraction,
         bool moveArchiveToRecycleBin,
-        bool autoResolveHostLinks = false,
         string? originalDownloadDirectory = null)
     {
         if (package == null || !Packages.Contains(package) || string.IsNullOrWhiteSpace(newRawText))
@@ -3039,7 +3036,6 @@ public partial class MainViewModel : ObservableObject
         if (!TryAssignNewDownloadTargets(newlyAddedItems))
             return ([], false);
 
-        package.AutoResolveHostLinks = false;
         package.AutoExtractArchives = autoExtractArchives;
         package.LowResourceExtraction = lowResourceExtraction;
         package.DeleteArchiveAfterExtraction = deleteArchiveAfterExtraction;
@@ -3052,6 +3048,10 @@ public partial class MainViewModel : ObservableObject
             package.Items.Remove(item);
         }
         foreach (var item in newlyAddedItems) package.Items.Add(item);
+
+        if (package.AutoResolveHostLinks &&
+            (UpdateDetector.IsUpdatePackage(package) || newExtractedLinks.Any(UpdateDetector.IsUpdateLink)))
+            package.AutoResolveHostLinks = false;
 
         // 4. Aggregates & persistence
         package.RecalculateAggregates();
@@ -3128,7 +3128,8 @@ public partial class MainViewModel : ObservableObject
                     autoExtractArchives,
                     lowResourceExtraction,
                     deleteArchiveAfterExtraction,
-                    moveArchiveToRecycleBin);
+                    moveArchiveToRecycleBin,
+                    autoResolveHostLinks);
 
                 if (!TryAssignNewDownloadTargets(newPackages.SelectMany(package => package.ItemsSnapshot)))
                     return;

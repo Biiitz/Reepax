@@ -25,7 +25,6 @@ public partial class AddLinksDialog : Window
     public bool LowResourceExtraction { get; private set; } = false;
     public bool DeleteArchiveAfterExtraction { get; private set; } = false;
     public bool MoveArchiveToRecycleBin { get; private set; } = false;
-    public bool AutoResolveHostLinks { get; private set; } = false;
 
     private bool _isPackageNameUserEdited;
     private bool _isUpdatingPackageNameInternally;
@@ -610,11 +609,6 @@ public partial class AddLinksDialog : Window
         LowResourceExtraction = LowResourceCheckBox.IsChecked == true;
         DeleteArchiveAfterExtraction = DeleteArchivesCheckBox.IsChecked == true;
         MoveArchiveToRecycleBin = RecycleArchivesCheckBox.IsChecked == true;
-
-        bool isUpdate = UpdateDetector.IsUpdate(CustomPackageName) ||
-                        UpdateDetector.IsUpdate(EnteredText);
-
-        AutoResolveHostLinks = false;
 
         DialogResult = true;
     }

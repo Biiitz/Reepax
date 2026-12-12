@@ -186,6 +186,9 @@ public static class UpdateDetector
         return safeName;
     }
 
+    internal static bool IsUpdateLink(ExtractedLink link) =>
+        IsUpdate(link.RawFileName) || IsUpdate(link.ContextTitle) || IsUpdate(link.Url);
+
     /// <summary>
     /// Checks whether a DownloadPackage is an update package.
     /// </summary>

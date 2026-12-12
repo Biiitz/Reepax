@@ -192,10 +192,12 @@ public sealed class DownloadUrlIdentityTests
     }
 
     [Theory]
-    [InlineData("en", true)]
-    [InlineData("de", true)]
-    [InlineData("en", false)]
-    public async Task AddLinksFromText_HtmlPageProgressFollowsTheLanguageAndPreservesLinks(string initialLanguage, bool hasLinks)
+    [InlineData("en", true, false)]
+    [InlineData("de", true, false)]
+    [InlineData("en", false, false)]
+    [InlineData("en", true, true)]
+    public async Task AddLinksFromText_HtmlPageProgressFollowsTheLanguageAndPreservesLinks(
+        string initialLanguage, bool hasLinks, bool automatic)
     {
         const string title = "Fixture & Tools";
         using var directory = new IsolatedDownloads();
@@ -240,7 +242,7 @@ public sealed class DownloadUrlIdentityTests
         try
         {
             model.SetLanguage(initialLanguage);
-            model.AddLinksFromText(source.Url("page"), customDownloadDir: directory.Root);
+            model.AddLinksFromText(source.Url("page"), customDownloadDir: directory.Root, autoResolveHostLinks: automatic);
             await pageRequested.Task.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.True(model.IsBusy);
             Assert.Equal(initialLanguage == "en" ? "Loading page" : "Seite wird geladen", model.BusyDisplayMessage);
@@ -259,6 +261,7 @@ public sealed class DownloadUrlIdentityTests
                 await model.ResolvePackageSizesAsync([package]).WaitAsync(TimeSpan.FromSeconds(10));
                 var item = Assert.Single(package.Items);
                 Assert.Equal(title, package.Name);
+                Assert.Equal(automatic, package.AutoResolveHostLinks);
                 Assert.Equal(url, item.OriginalUrl);
                 Assert.Equal("sample.bin", item.FileName);
                 Assert.Equal(3, item.TotalBytes);
@@ -545,7 +548,7 @@ public sealed class DownloadUrlIdentityTests
         await using var source = new PipelineHttpSource(files);
         using var client = new HttpClient();
         model.MetadataResolver = new LinkMetadataResolverService(client);
-        var package = new DownloadPackage { Name = "Example", SaveDirectory = root, AutoPar2Repair = false };
+        var package = new DownloadPackage { Name = "Example", SaveDirectory = root, AutoPar2Repair = false, AutoResolveHostLinks = true };
         var existing = new DownloadItem { OriginalUrl = source.Url(files.Keys.First()), FileName = "Payload.bin",
             SaveFilePath = Path.Combine(root, "Payload.bin"), Status = DownloadStatus.Completed,
             DownloadedBytes = 3, TotalBytes = 3, IsMetadataResolved = true,
@@ -562,6 +565,7 @@ public sealed class DownloadUrlIdentityTests
             await model.ResolvePackageSizesAsync(new[] { package });
 
             Assert.Equal(files.Count, package.Items.Count);
+            Assert.True(package.AutoResolveHostLinks);
             Assert.Same(existing, package.Items[0]);
             Assert.Equal(DownloadStatus.Completed, existing.Status);
             Assert.Equal(existing.ExpectedChecksum, existing.CalculatedChecksum);
@@ -608,6 +612,60 @@ public sealed class DownloadUrlIdentityTests
     public async Task EditPackage_EquivalentSchemeAndHostPreserveState(bool direct)
     {
         await CheckEditAsync("/payload.bin?token=Ab1", "/payload.bin?token=Ab1", direct, preserve: true);
+    }
+
+    [Theory]
+    [InlineData(true, false, "Example", "", true)]
+    [InlineData(true, true, "Example", "", true)]
+    [InlineData(false, true, "Example", "", false)]
+    [InlineData(true, true, "Example - Updates", "", false)]
+    [InlineData(true, true, "Example", "Example Update", false)]
+    public async Task EditPackage_ResolverModeSurvivesImportEditAndReload(
+        bool automatic, bool changeOption, string name, string heading, bool expectedAutomatic)
+    {
+        using var directory = new IsolatedDownloads();
+        var model = new MainViewModel();
+        var url = $"https://{FastHostResolver.CanonicalDomain}/example/payload.zip";
+        var package = PackageExportImportService.ImportFromJson($$"""
+            {
+              "format": "repx", "name": "{{name}}",
+              "autoResolveHostLinks": {{(automatic ? "true" : "false")}},
+              "items": [{ "fileName": "payload.zip", "originalUrl": "{{url}}" }]
+            }
+            """);
+        Assert.Equal(automatic, package.AutoResolveHostLinks);
+        var item = Assert.Single(package.Items);
+        package.SaveDirectory = directory.Root;
+        item.SaveFilePath = Path.Combine(directory.Root, item.FileName);
+        model.Packages.Add(package);
+
+        var text = heading.Length == 0 ? url : heading + Environment.NewLine + url;
+        await model.EditPackageAsync(package, text, name, directory.Root, false, changeOption, false, false);
+
+        Assert.Same(item, Assert.Single(package.Items));
+        using var storage = new DownloadPersistenceService(Path.Combine(directory.Root, "downloads.json"));
+        storage.SaveDownloads(model.Packages, sync: true);
+        var restored = Assert.Single(storage.LoadDownloads());
+        Assert.Equal(changeOption, restored.LowResourceExtraction);
+        var pending = Assert.Single(restored.Items);
+        Assert.Equal(item.Id, pending.Id);
+        Assert.True(pending.IsFastHost);
+        Assert.True(string.IsNullOrEmpty(pending.DirectDownloadUrl));
+
+        var host = new QueueManagerTests.FakeBrowserWindowHost();
+        var queue = new QueueManager(subscribeToDownloadEvents: false)
+        {
+            BrowserHost = host, ActiveDownloadsCountOverride = () => 0
+        };
+        queue.Packages.Add(restored);
+        try
+        {
+            queue.StartQueue();
+            Assert.Same(pending, Assert.Single(host.Windows.Values));
+            Assert.Equal((expectedAutomatic, expectedAutomatic, expectedAutomatic),
+                (package.AutoResolveHostLinks, restored.AutoResolveHostLinks, Assert.Single(host.WindowHidden.Values)));
+        }
+        finally { queue.StopQueue(); }
     }
 
     [Theory]

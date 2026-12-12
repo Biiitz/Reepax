@@ -1092,7 +1092,7 @@ public partial class MainWindow : Window
                     if (targetPackage != null)
                     {
                         // Direct drop into package: add directly without opening popup dialog
-                        ViewModel.AddLinksToPackage(targetPackage, droppedText, targetPackage.AutoResolveHostLinks);
+                        ViewModel.AddLinksToPackage(targetPackage, droppedText);
                     }
                     else
                     {
@@ -1191,7 +1191,7 @@ public partial class MainWindow : Window
         {
             if (targetPackage != null)
             {
-                ViewModel.AddLinksToPackage(targetPackage, dialog.EnteredText, targetPackage.AutoResolveHostLinks);
+                ViewModel.AddLinksToPackage(targetPackage, dialog.EnteredText);
             }
             else
             {
@@ -1202,8 +1202,7 @@ public partial class MainWindow : Window
                     dialog.LowResourceExtraction,
                     dialog.CustomDownloadDirectory,
                     dialog.DeleteArchiveAfterExtraction,
-                    dialog.MoveArchiveToRecycleBin,
-                    dialog.AutoResolveHostLinks);
+                    dialog.MoveArchiveToRecycleBin);
             }
         }
         return true;
@@ -1268,7 +1267,6 @@ public partial class MainWindow : Window
                 dialog.LowResourceExtraction,
                 dialog.DeleteArchiveAfterExtraction,
                 dialog.MoveArchiveToRecycleBin,
-                dialog.AutoResolveHostLinks,
                 originalDownloadDirectory: originalDirectory);
         }
     }

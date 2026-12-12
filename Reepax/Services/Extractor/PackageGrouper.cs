@@ -230,7 +230,7 @@ public static class PackageGrouper
         // Updates require host auto-resolver to be disabled and proper naming
         bool isUpdate = UpdateDetector.IsUpdate(packageName) || 
                         packageName.EndsWith("- Updates", StringComparison.OrdinalIgnoreCase) ||
-                        links.Any(l => UpdateDetector.IsUpdate(l.RawFileName) || UpdateDetector.IsUpdate(l.ContextTitle) || UpdateDetector.IsUpdate(l.Url));
+                        links.Any(UpdateDetector.IsUpdateLink);
 
         if (isUpdate)
         {

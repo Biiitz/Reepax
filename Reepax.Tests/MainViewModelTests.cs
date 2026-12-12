@@ -39,10 +39,10 @@ public class MainViewModelTests
             _model = new MainViewModel { MetadataResolver = new LinkMetadataResolverService(_client) };
         }
 
-        internal async Task<DownloadPackage> AddAsync(string text)
+        internal async Task<DownloadPackage> AddAsync(string text, bool automatic = false)
         {
             await RunAndWaitForAdditionAsync(_model.Packages,
-                () => _model.AddLinksFromText(text, customDownloadDir: _directory.FullName));
+                () => _model.AddLinksFromText(text, customDownloadDir: _directory.FullName, autoResolveHostLinks: automatic));
             var package = Assert.Single(_model.Packages);
             await _model.ResolvePackageSizesAsync([package]).WaitAsync(TimeSpan.FromSeconds(10));
             return package;
@@ -766,6 +766,29 @@ https://rapidgator.net/file/182937105
         Assert.True(vm.OverallProgressPercentage > 0);
     }
 
+    [Theory]
+    [InlineData("Example.zip", false, false)]
+    [InlineData("Example.zip", true, true)]
+    [InlineData("Example.Update.zip", true, false)]
+    public async Task AddLinksFromText_ResolverModeRespectsUpdateDetection(string file, bool automatic, bool expected)
+    {
+        await using var import = new LinkImportFixture();
+        var package = await import.AddAsync("https://example.invalid/" + file, automatic);
+        Assert.Equal(expected, package.AutoResolveHostLinks);
+    }
+
+    [Fact]
+    public async Task AddLinksToPackage_UpdateDisablesResolverEvenWithCustomName()
+    {
+        await using var import = new LinkImportFixture();
+        var package = await import.AddAsync("https://example.invalid/Example.zip", automatic: true);
+        package.IsCustomName = true;
+        Assert.True(package.AutoResolveHostLinks);
+        await import.AddToAsync(package, "https://example.invalid/Example.Update.zip");
+        Assert.Equal(2, package.Items.Count);
+        Assert.False(package.AutoResolveHostLinks);
+    }
+
     [Fact]
     public async Task AddLinksToPackage_AddsNewItemsToExistingCompletedPackage()
     {
@@ -983,8 +1006,7 @@ https://rapidgator.net/file/3/Movie.part03.rar
                 autoExtractArchives: true,
                 lowResourceExtraction: true,
                 deleteArchiveAfterExtraction: true,
-                moveArchiveToRecycleBin: false,
-                autoResolveHostLinks: false);
+                moveArchiveToRecycleBin: false);
 
             // Assert
             Assert.Equal("Example Package Updated", pkg.Name);
@@ -1102,8 +1124,7 @@ https://rapidgator.net/file/3/Movie.part03.rar
                 autoExtractArchives: true,
                 lowResourceExtraction: false,
                 deleteArchiveAfterExtraction: false,
-                moveArchiveToRecycleBin: false,
-                autoResolveHostLinks: true);
+                moveArchiveToRecycleBin: false);
 
             // Assert: AutoExtract is turned on and NextTaskSteps are initialized
             Assert.True(pkg.AutoExtractArchives);

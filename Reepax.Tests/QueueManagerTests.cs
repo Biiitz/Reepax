@@ -34,7 +34,7 @@ public class QueueManagerTests
     /// <summary>
     /// Fake host pool of external browser windows for tests without WebView2/UI thread.
     /// </summary>
-    private sealed class FakeBrowserWindowHost : IBrowserWindowHost
+    internal sealed class FakeBrowserWindowHost : IBrowserWindowHost
     {
         private readonly object _sync = new();
         private int _nextWindowId;
@@ -369,6 +369,7 @@ public class QueueManagerTests
         {
             queueManager.Packages.Add(p);
         }
+        queueManager.Packages[0].AutoResolveHostLinks = true;
         queueManager.Packages[0].Items[0].FastHostResolveFailed = true;
 
         // Act
