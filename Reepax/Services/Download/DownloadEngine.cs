@@ -1518,8 +1518,14 @@ public partial class DownloadEngine
 
         try
         {
+            // Windows can change creation time on rename. Read the original handle after publication.
+            using var source = SettingsService.Instance.Settings.EnableChecksumVerification
+                ? File.OpenHandle(tempFilePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete)
+                : null;
             // Publication must never replace a file created by another download or application.
             File.Move(tempFilePath, actualFinalPath, overwrite: false);
+            item.PendingVerification = source == null ? null
+                : new PendingDownloadVerification(RejectedDownloadFiles.ReadIdentity(source), item.RetryCount);
         }
         catch (IOException) when (Path.Exists(actualFinalPath))
         {
@@ -1722,6 +1728,7 @@ public partial class DownloadEngine
 
     private static void EnsureDownloadTargetIsExclusive(DownloadItem item)
     {
+        if (item.PendingVerification != null) throw new DownloadDestinationExistsException();
         if (string.IsNullOrWhiteSpace(item.SaveFilePath)) return;
         bool exclusive = false;
         SafeInvoke(() => exclusive = !PackageImportTargets.HasOtherOwner(item.SaveFilePath, item, QueueManager.Instance.Packages));

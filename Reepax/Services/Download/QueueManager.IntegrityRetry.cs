@@ -1,3 +1,4 @@
+using System.IO;
 using Reepax.Models;
 using Reepax.Services.Localization;
 using Reepax.Services.Storage;
@@ -34,15 +35,54 @@ public partial class QueueManager
         return false;
     }
 
-    private void PrepareQueuedRejectedDownloads()
+    private async Task<IDisposable> OpenPendingVerificationAsync(DownloadItem item,
+        PendingDownloadVerification pending, CancellationToken token)
+    {
+        using var lease = await PackagePathOperationGate.Instance.EnterAsync(token);
+        string? path = item.SaveFilePath;
+        if (path == null || !UiInvoke(() => !PackageImportTargets.HasOtherOwner(path, item, Packages)))
+            throw new DownloadDestinationExistsException();
+        try
+        {
+            return pending.OpenForVerification(path);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            // Report the loss first. A subsequent explicit retry can start from scratch.
+            if (Path.Exists(path + ".part") || Path.Exists(path + ".part.segments"))
+                throw new DownloadDestinationExistsException();
+            item.CompletedAt = null;
+            item.PendingVerification = null;
+            throw;
+        }
+    }
+
+    private void PrepareQueuedIntegrityChecks()
     {
         foreach (var package in Packages.ToArray())
         {
             if (!package.IsEnabled) continue;
             foreach (var item in package.Items.ToArray())
-                if (item.IsEnabled && !item.IsUnavailableForProcessing && item.Status == DownloadStatus.Queued &&
-                    !item.IsVerifyingIntegrity && item.RejectedFiles != null)
+            {
+                if (!item.IsEnabled || item.IsUnavailableForProcessing || item.Status != DownloadStatus.Queued ||
+                    item.IsVerifyingIntegrity) continue;
+
+                if (item.PendingVerification != null)
+                {
+                    SafeInvoke(() =>
+                    {
+                        if (!IsRunning || !package.IsEnabled || !item.IsEnabled || item.IsUnavailableForProcessing ||
+                            item.Status != DownloadStatus.Queued || item.IsVerifyingIntegrity || item.PendingVerification == null)
+                            return;
+                        item.ClearDownloadFailure();
+                        item.IsVerifyingIntegrity = true;
+                        item.Status = DownloadStatus.Completed;
+                        _ = HandleDownloadCompleted(item);
+                    });
+                }
+                else if (item.RejectedFiles != null)
                     SafeInvoke(() => PrepareRejectedDownload(item));
+            }
         }
     }
 }

@@ -412,7 +412,7 @@ public partial class QueueManager
                 // 1. Ensure active downloads do not exceed limit (e.g. after reducing the limit)
                 EnforceMaxConcurrentDownloads();
 
-                PrepareQueuedRejectedDownloads();
+                PrepareQueuedIntegrityChecks();
                 ResumeWaitingBrowserResponses();
 
                 // 2. Scenario A: start waiting direct downloads
@@ -721,7 +721,7 @@ public partial class QueueManager
                 if (!item.IsEnabled || item.IsUnavailableForProcessing)
                     continue;
 
-                if (item.Status == DownloadStatus.Queued && 
+                if (item.Status == DownloadStatus.Queued && item.PendingVerification == null &&
                     !string.IsNullOrWhiteSpace(item.DirectDownloadUrl) &&
                     !item.DirectDownloadUrl.StartsWith("blob:", StringComparison.OrdinalIgnoreCase) &&
                     !DownloadEngine.Instance.IsDownloading(item.Id))
@@ -806,7 +806,8 @@ public partial class QueueManager
                 // Item needs browser loading if it is queued and has no direct download URL yet,
                 // or if its direct URL is a blob: URL (which only exists in browser memory and cannot be fetched via HttpClient).
                 bool isBlob = item.DirectDownloadUrl?.StartsWith("blob:", StringComparison.OrdinalIgnoreCase) == true;
-                if (item.Status == DownloadStatus.Queued && !DownloadEngine.Instance.IsDownloading(item.Id) &&
+                if (item.Status == DownloadStatus.Queued && item.PendingVerification == null &&
+                    !DownloadEngine.Instance.IsDownloading(item.Id) &&
                     (string.IsNullOrWhiteSpace(item.DirectDownloadUrl) || isBlob))
                 {
                     if (isBlob)
@@ -1223,7 +1224,7 @@ public partial class QueueManager
             }
         }
 
-        if (DownloadEngine.Instance.HasBrowserResponse(item.Id))
+        if (item.PendingVerification != null || DownloadEngine.Instance.HasBrowserResponse(item.Id))
         {
             item.Status = DownloadStatus.Queued;
             item.StatusMessage = Loc.Get("Status_Queued");
@@ -1536,6 +1537,7 @@ public partial class QueueManager
         {
             try
             {
+                item.PendingVerification = PendingDownloadVerification.Capture(filePath ?? item.SaveFilePath, item);
                 item.IsVerifyingIntegrity = true;
                 item.Status = DownloadStatus.Completed;
                 using (await PackagePathOperationGate.Instance.EnterAsync())
@@ -1614,12 +1616,14 @@ public partial class QueueManager
         return Task.Run(async () =>
         {
             var cancellationToken = run.Cancellation.Token;
+            IDisposable? verifiedFile = null;
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 ChecksumVerificationResult? verification = null;
+                var pending = item.PendingVerification;
                 // Background Checksum and File Integrity Verification
-                if (SettingsService.Instance.Settings.EnableChecksumVerification)
+                if (pending != null || SettingsService.Instance.Settings.EnableChecksumVerification)
                 {
                     await ApplyCompletionUpdateAsync(() =>
                     {
@@ -1628,12 +1632,18 @@ public partial class QueueManager
                     });
 
                     ProcessQueue();
-                    var rejectedFiles = RejectedDownloadFiles.Capture(item.SaveFilePath, published: true);
+                    if (pending != null)
+                        verifiedFile = await OpenPendingVerificationAsync(item, pending, cancellationToken);
+                    var rejectedFiles = pending == null
+                        ? RejectedDownloadFiles.Capture(item.SaveFilePath, published: true)
+                        : new RejectedDownloadFiles { Published = true, Data = pending.FileIdentity };
                     verification = await _verifyCompletion(item, cancellationToken);
                     cancellationToken.ThrowIfCancellationRequested();
                     if (!verification.IsValid)
                     {
+                        verifiedFile?.Dispose();
                         item.RejectedFiles = rejectedFiles;
+                        item.PendingVerification = null;
                         var maxRetries = SettingsService.Instance.Settings.MaxAutoRetryOnCorruption;
                         if (item.RetryCount < maxRetries && PrepareRejectedDownload(item))
                         {
@@ -1702,9 +1712,11 @@ public partial class QueueManager
                     item.RemainingSeconds = 0;
                     item.CurrentSlot = null;
                     item.IsVerifyingIntegrity = false;
+                    item.PendingVerification = null;
                 });
 
                 // Trigger Auto-Extract if enabled in settings and package contains extractable archives
+                verifiedFile?.Dispose();
                 cancellationToken.ThrowIfCancellationRequested();
                 var packagesSnapshot = Packages.ToArray();
                 var package = packagesSnapshot.FirstOrDefault(p => p.Id == item.PackageId || p.Items.ToArray().Contains(item));
@@ -1744,6 +1756,7 @@ public partial class QueueManager
             }
             finally
             {
+                verifiedFile?.Dispose();
                 try { ProcessQueue(); }
                 finally { await CompleteCompletionAsync(item, run).ConfigureAwait(false); }
             }

@@ -20,6 +20,12 @@ internal static partial class WindowDownloadFlowWorker
 {
     private static async Task CheckPackageRestartAsync(string root, string stage)
     {
+        if (stage == "verification-exit")
+        {
+            await CheckVerificationExitAsync();
+            return;
+        }
+
         if (stage == "launch-failure")
         {
             await CheckRestartLaunchFailureAsync();
@@ -94,6 +100,62 @@ internal static partial class WindowDownloadFlowWorker
             Console.WriteLine("Package state saved");
         }
         finally { main.Close(); }
+    }
+
+    private static async Task CheckVerificationExitAsync()
+    {
+        var main = new MainWindow { ShowActivated = false, ShowInTaskbar = false };
+        var queue = QueueManager.Instance;
+        byte[] bytes = [11, 12, 13, 14];
+        await using var source = new PipelineHttpSource(new Dictionary<string, byte[]> { ["example.bin"] = bytes });
+        var package = new DownloadPackage { Name = "Example", IsCustomName = true, AutoExtractArchives = false,
+            SaveDirectory = SettingsService.Instance.Settings.DefaultDownloadDirectory };
+        var item = new DownloadItem { FileName = "example.bin", IsCustomName = true,
+            OriginalUrl = source.Url("example.bin"), DirectDownloadUrl = source.Url("example.bin"),
+            SaveFilePath = Path.Combine(package.SaveDirectory, "example.bin") };
+        package.Items.Add(item);
+        queue.Packages.Add(package);
+        main.Show();
+        await IdleAsync();
+        using var client = new HttpClient(new HttpClientHandler { UseProxy = false });
+        var engine = new DownloadEngine(client) { MaxConnectionsPerDownload = 1 };
+        IDisposable? gate = null;
+        Task completion = Task.CompletedTask;
+        engine.DownloadCompleted += published =>
+        {
+            // Pause between publication and opening the file for verification.
+            Assert.True(PackagePathOperationGate.Instance.TryEnter(out gate));
+            completion = queue.HandleDownloadCompleted(published);
+        };
+        int confirmations = 0;
+        Views.ConfirmDialog.ShowDialogOverrideForTesting = () => ++confirmations == 2;
+        DownloadPersistenceService.IsTestEnvironment = false;
+        try
+        {
+            await engine.ResumeDownloadAsync(item).WaitAsync(TimeSpan.FromSeconds(10));
+            await UntilAsync(() => item.StatusMessage == Loc.Get("Status_VerifyingChecksum"));
+            main.Close();
+            Assert.True(main.IsVisible);
+            Assert.True(item.IsVerifyingIntegrity);
+            Assert.False(completion.IsCompleted);
+            main.Close();
+            Assert.False(main.IsVisible);
+            Assert.Equal(2, confirmations);
+            var saved = Assert.Single(Assert.Single(DownloadPersistenceService.Instance.LoadDownloads()).Items);
+            Assert.Equal(DownloadStatus.Paused, saved.Status);
+            Assert.NotNull(saved.PendingVerification?.FileIdentity);
+            Assert.Equal(RejectedDownloadFiles.CaptureIdentity(item.SaveFilePath), saved.PendingVerification.FileIdentity);
+            Assert.Equal(bytes, File.ReadAllBytes(saved.SaveFilePath!));
+            Assert.Equal(1, source.Requests["example.bin"]);
+            Console.WriteLine("Pending verification saved");
+        }
+        finally
+        {
+            Views.ConfirmDialog.ShowDialogOverrideForTesting = null;
+            DownloadPersistenceService.IsTestEnvironment = true;
+            gate?.Dispose();
+            await completion.WaitAsync(TimeSpan.FromSeconds(10));
+        }
     }
 
     private static async Task CheckRestartLaunchFailureAsync()

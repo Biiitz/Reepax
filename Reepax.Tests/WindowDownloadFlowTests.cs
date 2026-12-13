@@ -99,6 +99,11 @@ public sealed class WindowDownloadFlowTests
         => await RunWindowWorkerAsync("en", "--power-shutdown-window-worker", "Power shutdown flow passed", extraArguments: [target]);
 
     [Fact]
+    public async Task MainWindow_CancelThenConfirmExitDuringVerification_PreservesPublishedFile()
+        => await RunWindowWorkerAsync("de", "--package-restart-window-worker", "Pending verification saved",
+            extraArguments: ["verification-exit"]);
+
+    [Fact]
     public async Task MainWindow_RestartLaunchFailurePreservesOwnershipAndSavedDownloadProgress()
     {
         var root = Directory.CreateTempSubdirectory("WindowFlow_");

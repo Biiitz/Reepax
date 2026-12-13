@@ -25,6 +25,170 @@ public sealed class IntegrityRetryTests : IDisposable
     }
 
     [Theory]
+    [InlineData("cancel")]
+    [InlineData("resume")]
+    [InlineData("queue")]
+    [InlineData("package")]
+    [InlineData("invalid")]
+    [InlineData("replacement")]
+    [InlineData("retry")]
+    [InlineData("copy")]
+    [InlineData("legacy")]
+    [InlineData("missing")]
+    [InlineData("disabled")]
+    [InlineData("reused-name")]
+    public async Task ExitDuringVerification_OnlyVerifiesThePublishedFile(string scenario)
+    {
+        const string name = "payload.bin";
+        string path = Path.Combine(_root, name);
+        if (scenario == "reused-name")
+        {
+            File.WriteAllBytes(path, [2, 4, 6]);
+            File.SetCreationTimeUtc(path, DateTime.UtcNow.AddDays(-1));
+            File.Delete(path);
+        }
+        byte[] bytes = scenario == "invalid" ? "<html><body>Access denied</body></html>"u8.ToArray()
+            : Enumerable.Range(0, 2048).Select(i => (byte)(i % 251)).ToArray();
+        await using var source = new PipelineHttpSource(new Dictionary<string, byte[]> { [name] = bytes });
+        using var client = new HttpClient(new HttpClientHandler { UseProxy = false });
+        var engine = new DownloadEngine(client) { MaxConnectionsPerDownload = 1 };
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var queue = new QueueManager(false, async (current, token) =>
+        {
+            started.TrySetResult();
+            await release.Task.WaitAsync(token);
+            return await ChecksumVerificationService.Instance.VerifyFileIntegrityAsync(current, token);
+        });
+        var package = new DownloadPackage { Name = "Example", SaveDirectory = _root, IsCustomName = true,
+            AutoExtractArchives = false, AutoPar2Repair = false };
+        var item = new DownloadItem { FileName = name, SaveFilePath = path, IsCustomName = true,
+            OriginalUrl = source.Url(name), DirectDownloadUrl = source.Url(name), PackageId = package.Id };
+        package.Items.Add(item);
+        queue.Packages.Add(package);
+        Task completion = Task.CompletedTask;
+        engine.DownloadCompleted += published => completion = queue.HandleDownloadCompleted(published);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var storage = new DownloadPersistenceService(Path.Combine(_root, "downloads.json"));
+        try
+        {
+            await engine.ResumeDownloadAsync(item).WaitAsync(timeout.Token);
+            await started.Task.WaitAsync(timeout.Token);
+            Assert.True(queue.HasActiveDownloads());
+            Assert.False(package.HasCompletedNotified);
+            Assert.Equal(bytes, File.ReadAllBytes(path));
+            Assert.False(File.Exists(path + ".part"));
+            if (scenario == "cancel")
+            {
+                release.SetResult();
+                await completion.WaitAsync(timeout.Token);
+                Assert.True(item.IsReadyForPostProcessing);
+                Assert.True(package.HasCompletedNotified);
+                Assert.Equal(1, source.Requests[name]);
+                return;
+            }
+
+            queue.StopQueue(isExiting: true);
+            var snapshot = DownloadPersistenceService.SnapshotDtos(queue.Packages);
+            if (scenario == "legacy") snapshot.Single().Items.Single().PendingVerification = null;
+            storage.SaveDownloadsFromDtos(snapshot, sync: true);
+            await queue.StopCompletionsForRemovalAsync([item]).WaitAsync(timeout.Token);
+            await completion.WaitAsync(timeout.Token);
+            int checks = 0, notifications = 0;
+            queue = new QueueManager(false, (current, token) =>
+            {
+                Interlocked.Increment(ref checks);
+                return ChecksumVerificationService.Instance.VerifyFileIntegrityAsync(current, token);
+            });
+            package = Assert.Single(storage.LoadDownloads());
+            queue.Packages.Add(package);
+            item = Assert.Single(package.Items);
+            Assert.Equal(DownloadStatus.Paused, item.Status);
+            Assert.False(package.HasCompletedNotified);
+            Assert.Equal(source.Url(name), item.DirectDownloadUrl);
+            if (scenario == "disabled") SettingsService.Instance.Settings.EnableChecksumVerification = false;
+            if (scenario == "missing") File.Delete(path);
+            if (scenario == "copy")
+            {
+                var plan = Assert.Single(PackageDirectoryMoveService.Prepare([package], [package], Path.Combine(_root, "new")));
+                Assert.True(await new PackageDirectoryMoveService(allowHardLinks: false).ExecuteAsync(plan));
+                package.SaveDirectory = plan.Target;
+                item.SaveFilePath = path = plan.ItemPaths[item];
+            }
+            package.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(package.IsNewlyCompleted) && package.IsNewlyCompleted)
+                    Interlocked.Increment(ref notifications);
+            };
+            if (scenario == "replacement")
+            {
+                File.Move(path, path + ".original");
+                File.WriteAllBytes(path, bytes.Reverse().ToArray());
+                File.SetLastWriteTimeUtc(path, File.GetLastWriteTimeUtc(path + ".original"));
+            }
+            if (scenario == "queue") queue.StartQueue();
+            else if (scenario == "package") queue.ResumePackage(package);
+            else if (scenario == "retry") queue.RetryItem(item);
+            else queue.ResumeItem(item);
+            queue.ProcessQueue();
+            while (item.IsVerifyingIntegrity || (item.Status != DownloadStatus.Failed && !item.IsReadyForPostProcessing))
+                await Task.Delay(10, timeout.Token);
+
+            Assert.Equal(1, source.Requests[name]);
+            Assert.False(File.Exists(path + ".part"));
+            Assert.Equal(scenario is "replacement" or "legacy" or "missing" ? 0 : 1, checks);
+            if (scenario is "replacement" or "invalid" or "legacy" or "missing")
+            {
+                Assert.Equal(DownloadStatus.Failed, item.Status);
+                Assert.False(package.HasCompletedNotified);
+                Assert.Equal(0, notifications);
+                if (scenario == "missing")
+                {
+                    Assert.Equal(DownloadFailureKind.MissingFile, item.FailureDetails?.Kind);
+                    Assert.Null(item.PendingVerification);
+                    Assert.False(File.Exists(path));
+                }
+                else if (scenario == "legacy")
+                {
+                    Assert.Equal(DownloadFailureKind.DestinationExists, item.FailureDetails?.Kind);
+                    Assert.Equal(bytes, File.ReadAllBytes(path));
+                }
+                else if (scenario == "replacement")
+                {
+                    Assert.Equal(DownloadFailureKind.DestinationExists, item.FailureDetails?.Kind);
+                    Assert.Null(item.RejectedFiles);
+                    Assert.Equal(bytes, File.ReadAllBytes(path + ".original"));
+                    Assert.Equal(bytes.Reverse().ToArray(), File.ReadAllBytes(path));
+                }
+                else
+                {
+                    Assert.Equal(DownloadFailureKind.HtmlResponse, item.FailureDetails?.Kind);
+                    Assert.Null(item.PendingVerification);
+                    Assert.True(item.RejectedFiles?.Published);
+                    Assert.Equal(bytes, File.ReadAllBytes(path));
+                }
+                return;
+            }
+            while (Volatile.Read(ref notifications) == 0) await Task.Delay(10, timeout.Token);
+            Assert.True(package.HasCompletedNotified);
+            Assert.Equal(1, notifications);
+            Assert.Null(item.PendingVerification);
+            Assert.Equal(bytes, File.ReadAllBytes(path));
+            Assert.Equal(Convert.ToHexString(SHA256.HashData(bytes)), item.CalculatedChecksum, ignoreCase: true);
+            storage.SaveDownloads(queue.Packages, sync: true);
+            var finished = Assert.Single(storage.LoadDownloads());
+            Assert.True(Assert.Single(finished.Items).IsReadyForPostProcessing);
+            Assert.True(finished.HasCompletedNotified);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await completion.WaitAsync(TimeSpan.FromSeconds(10));
+            queue.StopQueue();
+        }
+    }
+
+    [Theory]
     [InlineData(false, 0, false, null)]
     [InlineData(true, 0, false, null)]
     [InlineData(false, 3, false, null)]

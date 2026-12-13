@@ -50,6 +50,8 @@ public class DownloadItemDto
     public bool IsCustomName { get; set; }
     public bool IsMetadataResolved { get; set; }
     public Download.RejectedDownloadFiles? RejectedFiles { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Download.PendingDownloadVerification? PendingVerification { get; set; }
 }
 
 public class NextTaskStepDto
@@ -814,7 +816,8 @@ public class DownloadPersistenceService : IDisposable
                     var itemStatusMsg = !item.IsEnabled ? Loc.Get("Status_Skipped") : (itemStatus == DownloadStatus.Completed ? Loc.Get("Status_Completed") : Loc.Get("Status_Paused"));
 
                     long downloaded = item.DownloadedBytes;
-                    if (itemStatus != DownloadStatus.Completed && !string.IsNullOrWhiteSpace(item.SaveFilePath))
+                    if (itemStatus != DownloadStatus.Completed && item.PendingVerification == null &&
+                        !string.IsNullOrWhiteSpace(item.SaveFilePath))
                     {
                         var segBytes = GetSegmentedDownloadedBytes(item.SaveFilePath);
                         if (segBytes.HasValue)
@@ -871,6 +874,8 @@ public class DownloadPersistenceService : IDisposable
                         ExpectedChecksumHasKnownSource = item.ExpectedChecksumHasKnownSource,
                         CalculatedChecksum = item.CalculatedChecksum,
                         RejectedFiles = item.RejectedFiles,
+                        PendingVerification = itemStatus == DownloadStatus.Completed || item.RejectedFiles != null
+                            ? null : item.PendingVerification,
                         IsCustomName = item.IsCustomName,
                         IsMetadataResolved = item.IsMetadataResolved || item.TotalBytes > 0 || item.DownloadedBytes > 0 || itemStatus == DownloadStatus.Completed
                     });
@@ -1540,6 +1545,8 @@ public class DownloadPersistenceService : IDisposable
                             ExpectedChecksumHasKnownSource = itemDto.ExpectedChecksumHasKnownSource,
                             CalculatedChecksum = itemDto.CalculatedChecksum,
                             RejectedFiles = itemDto.RejectedFiles,
+                            PendingVerification = itemDto.PendingVerification,
+                            RetryCount = itemDto.PendingVerification?.RetryCount ?? 0,
                             IsMetadataResolved = itemDto.IsMetadataResolved || itemDto.TotalBytes > 0 || itemDto.DownloadedBytes > 0 || itemDto.Status == DownloadStatus.Completed
                         };
 
@@ -1854,8 +1861,18 @@ public class DownloadPersistenceService : IDisposable
                             IsMetadataResolved = itemDto.IsMetadataResolved || itemDto.TotalBytes > 0 || itemDto.DownloadedBytes > 0 || itemDto.Status == DownloadStatus.Completed
                         };
 
-                        // Do not inspect orphaned .part or .part.segments files for already completed downloads
-                        if (itemDto.Status != DownloadStatus.Completed && !string.IsNullOrWhiteSpace(item.SaveFilePath))
+                        if (itemDto.Status != DownloadStatus.Completed && item.RejectedFiles == null)
+                        {
+                            item.PendingVerification = itemDto.PendingVerification;
+                            // Older snapshots only recorded the publication time. It cannot prove ownership.
+                            if (item.PendingVerification == null && item.CompletedAt.HasValue && Path.Exists(item.SaveFilePath))
+                                item.PendingVerification = new(null, 0);
+                            item.RetryCount = item.PendingVerification?.RetryCount ?? 0;
+                        }
+
+                        // Published files never resume from orphaned sidecars.
+                        if (itemDto.Status != DownloadStatus.Completed && item.PendingVerification == null &&
+                            !string.IsNullOrWhiteSpace(item.SaveFilePath))
                         {
                             var partFile = item.SaveFilePath + ".part";
                             if (File.Exists(partFile))

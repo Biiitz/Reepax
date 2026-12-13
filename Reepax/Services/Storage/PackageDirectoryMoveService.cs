@@ -225,12 +225,21 @@ internal sealed class PackageDirectoryMoveService
                 if (!CryptographicOperations.FixedTimeEquals(copy.Hash, publishedHash))
                     throw new IOException("The verified destination changed before relocation completed.");
             }
-            var rejectedItems = plan.ItemPaths.Where(entry => entry.Key.RejectedFiles != null).ToArray();
-            if (rejectedItems.Length > 0)
+            var trackedItems = plan.ItemPaths.Where(entry =>
+                entry.Key.RejectedFiles != null || entry.Key.PendingVerification != null).ToArray();
+            if (trackedItems.Length > 0)
             {
                 var sources = copies.ToDictionary(copy => copy.RelativePath, StringComparer.OrdinalIgnoreCase);
-                foreach (var entry in rejectedItems)
+                foreach (var entry in trackedItems)
                 {
+                    if (entry.Key.PendingVerification is { FileIdentity: { } identity } pending)
+                    {
+                        var relative = Path.GetRelativePath(plan.Target, entry.Value);
+                        if (publishedFiles.TryGetValue(relative, out var copy) &&
+                            RejectedDownloadFiles.ReadIdentity(sources[relative].Source.Stream.SafeFileHandle) == identity)
+                            entry.Key.PendingVerification = pending with { FileIdentity = RejectedDownloadFiles.ReadIdentity(copy.SafeFileHandle) };
+                    }
+                    if (entry.Key.RejectedFiles == null) continue;
                     var rejected = entry.Key.RejectedFiles!;
                     void Rebind(string suffix, bool checkpoint)
                     {

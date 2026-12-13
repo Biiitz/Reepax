@@ -153,6 +153,8 @@ public partial class DownloadItem : ObservableObject
     [System.Text.Json.Serialization.JsonIgnore]
     public Services.Download.RejectedDownloadFiles? RejectedFiles { get; internal set; }
 
+    internal Services.Download.PendingDownloadVerification? PendingVerification { get; set; }
+
     private enum IntegrityVerificationState
     {
         None,
