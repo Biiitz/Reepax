@@ -100,6 +100,31 @@ public partial class ArchiveExtractionService
         }).ToArray();
     }
 
+    // Include disabled and unfinished volumes, even when the primary is not available yet.
+    internal IEnumerable<DownloadItem> GetCompletedItemsOutsideIncompleteSeries(DownloadPackage package)
+    {
+        HashSet<ArchiveVolumeGroup>? incomplete = null;
+        foreach (var item in package.Items)
+            if (!item.IsReadyForPostProcessing && Group(item) is { } group)
+                (incomplete ??= new(ArchiveVolumeGroupComparer.Instance)).Add(group);
+
+        foreach (var item in package.Items)
+        {
+            if (!item.IsReadyForPostProcessing) continue;
+            if (incomplete != null && Group(item) is { } group && incomplete.Contains(group)) continue;
+            yield return item;
+        }
+
+        ArchiveVolumeGroup? Group(DownloadItem item)
+        {
+            string path = string.IsNullOrWhiteSpace(item.SaveFilePath) ? item.FileName : item.SaveFilePath;
+            var part = ReadArchivePart(path);
+            if (part.GroupKind == ArchivePartKind.Standalone) return null;
+            string? directory = Path.GetDirectoryName(path);
+            return new(string.IsNullOrEmpty(directory) ? package.SaveDirectory : directory, part.BaseName, part.GroupKind);
+        }
+    }
+
     private static ArchivePart ReadArchivePart(string path)
     {
         string fileName = Path.GetFileName(path);

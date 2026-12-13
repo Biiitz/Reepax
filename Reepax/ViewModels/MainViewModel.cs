@@ -54,6 +54,7 @@ public partial class MainViewModel : ObservableObject
     private int _lastCommandStatePackageCount = -1;
     private bool _lastCommandStateCanPauseAll;
     private bool _lastCommandStateCanStartAll;
+    private bool _lastCommandStateCanClearCompleted;
     private readonly SemaphoreSlim _metadataAnalysisGate = new(1, 1);
     private int _metadataAnalysisVersion;
     internal LinkMetadataResolverService MetadataResolver { get; set; } = LinkMetadataResolverService.Instance;
@@ -808,25 +809,37 @@ public partial class MainViewModel : ObservableObject
         }
     }
 
-    public bool CanClearCompleted
+    public bool CanClearCompleted => SelectedMainTab == AppMainTab.Downloads && !IsRemovalInProgress &&
+        Packages.Any(package => GetClearableItems(package).Any());
+
+    private static IEnumerable<DownloadItem> GetClearableItems(DownloadPackage package)
     {
-        get
+        if (package.TryGetItemCounts(out var counts) && !counts.HasCompleted) return [];
+
+        var extractor = ArchiveExtractionService.Instance;
+        var repair = Services.Verification.Par2RepairService.Instance;
+        if (package.RequiresArchivePassword || package.HasPendingArchiveCleanup ||
+            package.IsExtracting || package.IsExtractionPaused || extractor.IsPackageExtracting(package.Id) ||
+            repair.IsPackageRepairing(package.Id) || package.NextTaskSteps.Any(step => step.State != NextTaskStepState.Done))
+            return [];
+        if (package.AutoExtractArchives && !package.IsExtracted && package.NextTaskSteps.Count == 0 &&
+            (extractor.HasExtractableArchives(package) || (package.AutoPar2Repair && package.HasPar2Files())))
+            return [];
+
+        // The displayed package status only accounts for enabled downloads.
+        bool allReady = true;
+        foreach (var item in package.Items)
         {
-            if (SelectedMainTab != AppMainTab.Downloads || IsRemovalInProgress) return false;
-            foreach (var p in Packages)
-            {
-                if (p.TryGetItemCounts(out var counts))
-                {
-                    if (counts.HasCompleted) return true;
-                    continue;
-                }
-                foreach (var i in p.Items)
-                {
-                    if (i.Status == DownloadStatus.Completed) return true;
-                }
-            }
-            return false;
+            if (item.IsUnavailableForProcessing || item.IsVerifyingIntegrity ||
+                (item.Status == DownloadStatus.Completed && !item.IsReadyForPostProcessing)) return [];
+            allReady &= item.IsReadyForPostProcessing;
         }
+        if (allReady) return package.Items;
+
+        // A PAR2 index can protect arbitrary files, not just volumes with matching names.
+        if (package.HasPar2Files() || package.Items.Any(item => !item.IsEnabled &&
+            (repair.IsPar2File(item.FileName) || repair.IsPar2File(item.SaveFilePath)))) return [];
+        return extractor.GetCompletedItemsOutsideIncompleteSeries(package);
     }
 
     public bool CanExpandCollapseAll => SelectedMainTab == AppMainTab.Downloads && Packages.Count > 0;
@@ -1413,56 +1426,33 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(CanClearCompleted))]
     public void ClearCompleted()
     {
+        if (!CanClearCompleted || !Views.ConfirmDialog.Show(
+            Loc.Get("Dialog_ClearCompletedTitle"),
+            Loc.Get("Dialog_ClearCompletedMessage"),
+            Loc.Get("Common_Yes"),
+            Loc.Get("Common_No"))) return;
+
+        // The modal dialog can dispatch completion, verification and extraction updates.
         if (SelectedMainTab != AppMainTab.Downloads || IsRemovalInProgress) return;
-        if (!DownloadPersistenceService.IsTestEnvironment)
-        {
-            if (!Views.ConfirmDialog.Show(
-                Loc.Get("Dialog_ClearCompletedTitle"),
-                Loc.Get("Dialog_ClearCompletedMessage"),
-                Loc.Get("Common_Yes"),
-                Loc.Get("Common_No")))
-                return;
-        }
-
-        var packagesToRemove = new System.Collections.Generic.List<DownloadPackage>();
-
+        bool changed = false;
         foreach (var package in Packages.ToArray())
         {
-            if (package.Status == DownloadStatus.Completed)
-            {
-                packagesToRemove.Add(package);
-            }
+            var completed = GetClearableItems(package).ToArray();
+            if (completed.Length == 0) continue;
+            changed = true;
+            if (SelectedItem != null && completed.Contains(SelectedItem)) SelectedItem = null;
+            if (completed.Length == package.Items.Count)
+                RemovePackageFromUi(package);
             else
             {
-                var completedItems = package.Items.Where(i => i.Status == DownloadStatus.Completed).ToList();
-                if (completedItems.Count > 0 && completedItems.Count == package.Items.Count(i => i.IsEnabled))
+                package.UpdateItems(() =>
                 {
-                    packagesToRemove.Add(package);
-                }
-                else if (completedItems.Count > 0)
-                {
-                    foreach (var item in completedItems)
-                    {
-                        package.Items.Remove(item);
-                    }
-
-                    if (package.Items.Count == 0)
-                    {
-                        packagesToRemove.Add(package);
-                    }
-                    else
-                    {
-                        package.RecalculateAggregates();
-                    }
-                }
+                    foreach (var item in completed) package.Items.Remove(item);
+                });
             }
         }
 
-        foreach (var p in packagesToRemove)
-        {
-            Packages.Remove(p);
-        }
-
+        if (!changed) return;
         DownloadPersistenceService.Instance.SaveDownloads(Packages);
         RecalculateGlobalStats();
     }
@@ -3298,16 +3288,19 @@ public partial class MainViewModel : ObservableObject
         // Update Command CanExecute only on genuine state changes
         bool canPauseAll = CanPauseAll;
         bool canStartAll = CanStartAll;
+        bool canClearCompleted = CanClearCompleted;
         if (_lastCommandStateActiveCount != stats.ActiveDownloads ||
             _lastCommandStateQueueRunning != IsQueueRunning ||
             _lastCommandStatePackageCount != packageSnapshot.Length ||
-            _lastCommandStateCanPauseAll != canPauseAll || _lastCommandStateCanStartAll != canStartAll)
+            _lastCommandStateCanPauseAll != canPauseAll || _lastCommandStateCanStartAll != canStartAll ||
+            _lastCommandStateCanClearCompleted != canClearCompleted)
         {
             _lastCommandStateActiveCount = stats.ActiveDownloads;
             _lastCommandStateQueueRunning = IsQueueRunning;
             _lastCommandStatePackageCount = packageSnapshot.Length;
             _lastCommandStateCanPauseAll = canPauseAll;
             _lastCommandStateCanStartAll = canStartAll;
+            _lastCommandStateCanClearCompleted = canClearCompleted;
             NotifyCommandStates();
             OnPropertyChanged(nameof(HasDownloads));
             OnPropertyChanged(nameof(IsDownloadsEmpty));

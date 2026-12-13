@@ -16,6 +16,7 @@ internal static partial class WindowDownloadFlowWorker
 {
     private static async Task CheckWindowShortcutsAsync(MainWindow window, MainViewModel model, string root)
     {
+        await CheckClearCompletedAsync(window, model);
         await CheckFilteredDeletionAsync(window, model, root);
         string directory = Directory.CreateDirectory(Path.Combine(root, "example")).FullName;
         byte[] contents = [2, 4, 6, 8];
@@ -177,6 +178,109 @@ internal static partial class WindowDownloadFlowWorker
         finally
         {
             ConfirmDialog.ShowDialogOverrideForTesting = null;
+        }
+    }
+
+    private static async Task CheckClearCompletedAsync(MainWindow window, MainViewModel model)
+    {
+        var shortcut = model.ShortcutManager.FindMatch(Key.C, ModifierKeys.Control | ModifierKeys.Shift);
+        Assert.NotNull(shortcut);
+        Assert.Equal("ClearCompleted", shortcut.Id);
+        var button = Descendants<Button>(window).Single(b => b.Command == model.ClearCompletedCommand);
+        string directory = SettingsService.Instance.Settings.DefaultDownloadDirectory;
+        var done = new DownloadItem { FileName = "done.bin", Status = DownloadStatus.Completed,
+            SaveFilePath = Path.Combine(directory, "done.bin") };
+        var rest = new DownloadItem { FileName = "rest.zip", Status = DownloadStatus.Paused,
+            SaveFilePath = Path.Combine(directory, "rest.zip"), OriginalUrl = "https://example.test/rest.zip",
+            TotalBytes = 10, ExpectedChecksum = new string('b', 64) };
+        byte[] full = [1, 3, 5], partial = [2, 4, 6, 8, 0, 0, 0, 0, 0, 0];
+        byte[] segments = """{"TotalBytes":10,"Segments":[{"Start":0,"End":9,"Done":4}]}"""u8.ToArray();
+        File.WriteAllBytes(done.SaveFilePath, full);
+        File.WriteAllBytes(rest.SaveFilePath + ".part", partial);
+        File.WriteAllBytes(rest.SaveFilePath + ".part.segments", segments);
+        var package = new DownloadPackage { Name = "Example", SaveDirectory = directory };
+        package.AddItems([done, rest]);
+        model.Packages.Add(package);
+        done.IsEnabled = false;
+        model.RecalculateGlobalStats();
+        int confirmations = 0;
+        bool testEnvironment = DownloadPersistenceService.IsTestEnvironment;
+        try
+        {
+            // Routed key events use the physical keyboard's modifier state.
+            shortcut.Key = Key.F9;
+            shortcut.Modifiers = ModifierKeys.None;
+            ConfirmDialog.ShowDialogOverrideForTesting = () =>
+            {
+                confirmations++;
+                if (confirmations == 1) return false;
+                if (confirmations == 2) done.IsVerifyingIntegrity = true;
+                return true;
+            };
+            await IdleAsync();
+            Invoke(button);
+            await IdleAsync();
+            Assert.Equal(1, confirmations);
+            Assert.Equal(2, package.Items.Count);
+            Assert.True(Press(window, Key.F9));
+            Assert.Equal(2, confirmations);
+            Assert.Equal(2, package.Items.Count);
+            model.RecalculateGlobalStats();
+            Assert.False(button.IsEnabled);
+            Assert.False(Press(window, Key.F9));
+            done.IsVerifyingIntegrity = false;
+            package.RequiresArchivePassword = true;
+            AssertBlocked();
+            package.RequiresArchivePassword = false;
+            package.PendingArchiveCleanup = new ArchiveCleanupState(false,
+                [new ArchiveCleanupFile(done.SaveFilePath, done.Id, "", null, full.Length, 1, false)]);
+            package.EnsureNextTaskSteps();
+            AssertBlocked();
+            package.PendingArchiveCleanup = null;
+            package.EnsureNextTaskSteps();
+            model.RecalculateGlobalStats();
+            Assert.NotNull(SettingsService.AppDataDirectoryOverride);
+            string downloads = Path.Combine(SettingsService.AppDataDirectoryOverride, "downloads.json");
+            DownloadPersistenceService.IsTestEnvironment = false;
+            Invoke(button);
+            await IdleAsync();
+            Assert.Same(rest, Assert.Single(package.Items));
+            Assert.False(button.IsEnabled);
+            await UntilAsync(() => File.Exists(downloads));
+            using var storage = new DownloadPersistenceService(downloads);
+            var restored = Assert.Single(storage.LoadDownloads());
+            Assert.Equal(package.Id, restored.Id);
+            var resumed = Assert.Single(restored.Items);
+            Assert.Equal(rest.Id, resumed.Id);
+            Assert.Equal(rest.OriginalUrl, resumed.OriginalUrl);
+            Assert.Equal(rest.ExpectedChecksum, resumed.ExpectedChecksum);
+            Assert.Equal(4, resumed.DownloadedBytes);
+            Assert.Equal(full, File.ReadAllBytes(done.SaveFilePath));
+            Assert.Equal(partial, File.ReadAllBytes(resumed.SaveFilePath + ".part"));
+            Assert.Equal(segments, File.ReadAllBytes(resumed.SaveFilePath + ".part.segments"));
+            DownloadPersistenceService.IsTestEnvironment = testEnvironment;
+            rest.Status = DownloadStatus.Completed;
+            model.RecalculateGlobalStats();
+            Assert.True(Press(window, Key.F9));
+            Assert.Equal(4, confirmations);
+            Assert.DoesNotContain(package, model.Packages);
+
+            void AssertBlocked()
+            {
+                model.RecalculateGlobalStats();
+                Assert.False(button.IsEnabled);
+                Assert.False(Press(window, Key.F9));
+                Assert.Equal(2, confirmations);
+                Assert.Equal(2, package.Items.Count);
+            }
+        }
+        finally
+        {
+            DownloadPersistenceService.IsTestEnvironment = testEnvironment;
+            ConfirmDialog.ShowDialogOverrideForTesting = null;
+            shortcut.Key = Key.C;
+            shortcut.Modifiers = ModifierKeys.Control | ModifierKeys.Shift;
+            model.Packages.Remove(package);
         }
     }
 

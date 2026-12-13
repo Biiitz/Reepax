@@ -379,24 +379,24 @@ public partial class MainViewModel
                 SelectedItem = null;
         }
         foreach (var package in packages)
-        {
-            foreach (var child in package.ClippedPackages.ToList())
-            {
-                child.ParentPackageId = null;
-                child.ParentPackageName = null;
-                package.ClippedPackages.Remove(child);
-                if (!RootPackages.Contains(child))
-                    RootPackages.Add(child);
-            }
-            if (package.ParentPackageId.HasValue)
-                Packages.FirstOrDefault(parent => parent.Id == package.ParentPackageId.Value)?.ClippedPackages.Remove(package);
-            Packages.Remove(package);
-            RootPackages.Remove(package);
-            if (SelectedPackage == package)
-                SelectedPackage = null;
-        }
+            RemovePackageFromUi(package);
         RecalculateGlobalStats();
         DownloadPersistenceService.Instance.RequestSave();
+    }
+
+    private void RemovePackageFromUi(DownloadPackage package)
+    {
+        foreach (var child in package.ClippedPackages.ToList())
+        {
+            child.ParentPackageId = null;
+            child.ParentPackageName = null;
+            package.ClippedPackages.Remove(child);
+        }
+        if (package.ParentPackageId.HasValue)
+            Packages.FirstOrDefault(parent => parent.Id == package.ParentPackageId.Value)?.ClippedPackages.Remove(package);
+        Packages.Remove(package);
+        if (SelectedPackage == package)
+            SelectedPackage = null;
     }
 
     internal static bool HasSameCleanupSelectionPaths(IEnumerable<DownloadPackage> packages,
