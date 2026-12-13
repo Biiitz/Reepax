@@ -502,6 +502,178 @@ public sealed class DownloadUrlIdentityTests
         Assert.False(Directory.Exists(reserved));
     }
 
+    [Theory]
+    [InlineData("single", "new")]
+    [InlineData("multiple", "new")]
+    [InlineData("html", "new")]
+    [InlineData("file", "new")]
+    [InlineData("single", "existing")]
+    [InlineData("multiple", "existing")]
+    [InlineData("html", "existing")]
+    [InlineData("file", "existing")]
+    [InlineData("html", "removed")]
+    [InlineData("file", "removed")]
+    [InlineData("single", "blocked")]
+    [InlineData("multiple", "blocked")]
+    [InlineData("html", "blocked")]
+    [InlineData("file", "blocked")]
+    [InlineData("single", "blank")]
+    public async Task AddLinksFromText_UsesChosenDirectoryAcrossReload(string route, string target)
+    {
+        using var directory = new IsolatedDownloads();
+        string fallback = Path.Combine(directory.Root, "default");
+        string destination = Path.Combine(directory.Root, "selected", "new folder");
+        if (target is "existing" or "removed" or "blocked") Directory.CreateDirectory(destination);
+        byte[] foreign = [13, 14, 15];
+        void ChangeDestination()
+        {
+            Directory.Delete(destination);
+            if (target == "blocked") File.WriteAllBytes(destination, foreign);
+        }
+
+        var files = new Dictionary<string, byte[]>
+        {
+            ["example.zip"] = [5, 6, 7], ["other.bin"] = [11, 12], ["get?file=sample"] = [23, 24, 25]
+        };
+        bool page = route is "html" or "file";
+        int changed = 0;
+        await using var source = new PipelineHttpSource(files, contentType: name =>
+        {
+            if (page && (target is "removed" or "blocked") && Interlocked.Exchange(ref changed, 1) == 0)
+                ChangeDestination();
+            return name == "page" ? "text/html" : name == "get?file=sample" ? "application/pdf" : "application/octet-stream";
+        });
+        string url = source.Url("example.zip");
+        files["page"] = Encoding.UTF8.GetBytes($"<title>Example</title><a href=\"{url}\">example.zip</a>");
+        var hoster = new HosterInfo { Name = "fixture", DisplayName = "Fixture",
+            DomainPattern = "^" + System.Text.RegularExpressions.Regex.Escape(url) + "$" };
+        string input = route switch
+        {
+            "html" => source.Url("page"),
+            "file" => source.Url("get?file=sample"),
+            "multiple" => url + "\n" + source.Url("other.bin"),
+            _ => url
+        };
+        if (!page && target == "blocked") ChangeDestination();
+        using var client = new HttpClient();
+        string? warning = null;
+        var model = new MainViewModel { MetadataResolver = new LinkMetadataResolverService(client),
+            RenameFailureNotification = message => warning = message };
+        var settings = SettingsService.Instance.Settings;
+        string previous = settings.DefaultDownloadDirectory;
+        if (route == "html") HosterInfo.KnownHosters.Add(hoster);
+        try
+        {
+            settings.DefaultDownloadDirectory = fallback;
+            Assert.Equal(page, WebPageLinkExtractor.FindExtractablePageUrl(input) != null);
+            model.AddLinksFromText(input, "Example", customDownloadDir: target == "blank" ? "  " : destination);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            while (model.IsBusy) await Task.Delay(20, timeout.Token);
+            await model.ResolvePackageSizesAsync(model.Packages.ToArray()).WaitAsync(timeout.Token);
+            if (page && target is "removed" or "blocked") Assert.Equal(1, changed);
+            if (target == "blocked")
+            {
+                Assert.Empty(model.Packages);
+                Assert.Equal(Loc.Get("Status_DownloadTargetCannotBeReserved"), warning);
+                Assert.Equal(warning, model.StatusSummary);
+                Assert.Equal(foreign, File.ReadAllBytes(destination));
+                Assert.False(Directory.Exists(fallback));
+                return;
+            }
+
+            Assert.Null(warning);
+            var package = Assert.Single(model.Packages);
+            string expected = Path.Combine(target == "blank" ? fallback : destination, "Example");
+            Assert.Equal(expected, package.SaveDirectory);
+            Assert.False(Directory.Exists(expected));
+            if (target is "new" or "removed") Assert.False(Directory.Exists(destination));
+            using var storage = new DownloadPersistenceService(Path.Combine(directory.Root, "downloads.json"));
+            storage.SaveDownloads(model.Packages, sync: true);
+            var restored = Assert.Single(storage.LoadDownloads());
+            Assert.Equal(expected, restored.SaveDirectory);
+            Assert.Equal(route == "multiple" ? 2 : 1, restored.Items.Count);
+            model.Packages.Clear();
+            model.Packages.Add(restored);
+            var engine = new DownloadEngine(client);
+            foreach (var item in restored.Items)
+            {
+                Assert.Equal(Path.Combine(expected, item.FileName), item.SaveFilePath);
+                await engine.StartDownloadAsync(item, item.OriginalUrl, null, null, null, null).WaitAsync(timeout.Token);
+                Assert.Equal(DownloadStatus.Completed, item.Status);
+                Assert.Equal(files[route == "file" ? "get?file=sample" : item.FileName], File.ReadAllBytes(item.SaveFilePath!));
+            }
+            if (target != "blank") Assert.False(Directory.Exists(fallback));
+        }
+        finally
+        {
+            settings.DefaultDownloadDirectory = previous;
+            if (route == "html") HosterInfo.KnownHosters.Remove(hoster);
+        }
+    }
+
+    [Fact]
+    public void MissingChosenParent_DoesNotRecoverAnUnrelatedDefaultFolder()
+    {
+        using var directory = new IsolatedDownloads();
+        var settings = SettingsService.Instance.Settings;
+        string previous = settings.DefaultDownloadDirectory;
+        try
+        {
+            settings.DefaultDownloadDirectory = Path.Combine(directory.Root, "default");
+            string other = Directory.CreateDirectory(Path.Combine(settings.DefaultDownloadDirectory, "Example")).FullName;
+            byte[] foreign = [8, 3, 5];
+            File.WriteAllBytes(Path.Combine(other, "sample.zip"), foreign);
+            string selected = Path.Combine(directory.Root, "new", "Example");
+            var package = new DownloadPackage { Name = "Example", SaveDirectory = selected };
+            package.Items.Add(new DownloadItem { FileName = "sample.zip", SaveFilePath = Path.Combine(selected, "sample.zip"),
+                Status = DownloadStatus.Paused });
+            Assert.False(package.RefreshAndCheckExistsOnDisk());
+            Assert.Equal(selected, package.SaveDirectory);
+            Assert.Equal(Path.Combine(selected, "sample.zip"), package.Items[0].SaveFilePath);
+            Assert.False(package.RequiresRecoveredPathConfirmation);
+            Assert.Equal(foreign, File.ReadAllBytes(Path.Combine(other, "sample.zip")));
+        }
+        finally { settings.DefaultDownloadDirectory = previous; }
+    }
+
+    [Theory]
+    [InlineData("relative")]
+    [InlineData("invalid?name")]
+    [InlineData("NUL.txt")]
+    [InlineData("ends.")]
+    [InlineData("file-parent")]
+    [InlineData("package-file")]
+    public async Task AddLinksFromText_InvalidDestinationShowsWarningWithoutFallback(string kind)
+    {
+        using var directory = new IsolatedDownloads();
+        string destination = kind == "relative" ? kind : Path.Combine(directory.Root, kind);
+        if (kind == "file-parent")
+        {
+            File.WriteAllBytes(destination, [1]);
+            destination = Path.Combine(destination, "nested");
+        }
+        if (kind == "package-file")
+            File.WriteAllBytes(Path.Combine(Directory.CreateDirectory(destination).FullName, "Example"), [2]);
+        var settings = SettingsService.Instance.Settings;
+        string previous = settings.DefaultDownloadDirectory;
+        string? warning = null;
+        using var client = new HttpClient(new TestMockHttpMessageHandler((_, _) =>
+            Task.FromResult(new HttpResponseMessage { Content = new ByteArrayContent([1]) })));
+        var model = new MainViewModel { RenameFailureNotification = message => warning = message,
+            MetadataResolver = new LinkMetadataResolverService(client) };
+        try
+        {
+            settings.DefaultDownloadDirectory = Path.Combine(directory.Root, "default");
+            model.AddLinksFromText("https://example.test/data.zip", "Example", customDownloadDir: destination);
+            await model.ResolvePackageSizesAsync(model.Packages.ToArray());
+            Assert.Empty(model.Packages);
+            Assert.Equal(Loc.Get("Status_DownloadTargetCannotBeReserved"), warning);
+            Assert.Equal(warning, model.StatusSummary);
+            Assert.False(Directory.Exists(settings.DefaultDownloadDirectory));
+        }
+        finally { settings.DefaultDownloadDirectory = previous; }
+    }
+
     private sealed class IsolatedDownloads : IDisposable
     {
         private readonly QueueManager _queue = QueueManager.Instance;

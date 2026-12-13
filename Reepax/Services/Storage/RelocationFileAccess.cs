@@ -11,6 +11,7 @@ internal static class RelocationFileAccess
     private const uint GenericRead = 0x80000000;
     private const uint DeleteAccess = 0x00010000;
     private const uint OpenExisting = 3;
+    private const uint OpenDirectory = 0x02000000;
     private const uint OpenReparsePoint = 0x00200000;
     private const uint ReadFlags = (uint)(FileOptions.Asynchronous | FileOptions.SequentialScan) | OpenReparsePoint;
     private const int FileDispositionInfo = 4;
@@ -63,11 +64,18 @@ internal static class RelocationFileAccess
     internal static bool TryCreateHardLink(string source, string target) =>
         CreateHardLinkW(NativePath(target), NativePath(source), 0);
 
+    internal static bool CanCreateChild(string directory, bool subdirectory)
+    {
+        const uint addFile = 0x0002, addSubdirectory = 0x0004;
+        using var handle = CreateFileW(NativePath(directory), subdirectory ? addSubdirectory : addFile,
+            FileShare.ReadWrite | FileShare.Delete, 0, OpenExisting, OpenDirectory, 0);
+        return !handle.IsInvalid;
+    }
+
     internal static void RenameDirectoryCase(string source, string destination)
     {
-        const uint openDirectory = 0x02000000;
         using var handle = CreateFileW(NativePath(source), DeleteAccess, FileShare.ReadWrite | FileShare.Delete,
-            0, OpenExisting, openDirectory | OpenReparsePoint, 0);
+            0, OpenExisting, OpenDirectory | OpenReparsePoint, 0);
         if (handle.IsInvalid)
             throw Failure("The directory could not be opened for renaming.", Marshal.GetLastWin32Error());
         Rename(handle, destination);

@@ -1367,7 +1367,8 @@ public partial class DownloadPackage : ObservableObject
         // 3. Folder might have been renamed in Windows Explorer or in the app
         var currentSaveDir = SaveDirectory;
         var parentDir = !string.IsNullOrWhiteSpace(currentSaveDir) ? Path.GetDirectoryName(currentSaveDir) : null;
-        if (string.IsNullOrWhiteSpace(parentDir) || !Directory.Exists(parentDir))
+        // A selected base directory may not exist until the first download starts.
+        if (string.IsNullOrWhiteSpace(currentSaveDir))
         {
             parentDir = Services.Storage.SettingsService.Instance.Settings.DefaultDownloadDirectory;
         }

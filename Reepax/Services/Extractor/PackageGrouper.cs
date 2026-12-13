@@ -486,6 +486,9 @@ public static class PackageGrouper
         "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
     };
 
+    internal static bool IsReservedDosName(string name) =>
+        ReservedDosNames.Contains(name.Split('.', 2)[0].TrimEnd(' '));
+
     public static string MakeSafeDirectoryName(string name)
     {
         if (string.IsNullOrWhiteSpace(name))
@@ -503,8 +506,7 @@ public static class PackageGrouper
         if (string.IsNullOrWhiteSpace(safe) || safe.All(c => c == '.'))
             return "Download_Paket";
 
-        var baseName = safe.Split('.')[0];
-        if (ReservedDosNames.Contains(safe) || ReservedDosNames.Contains(baseName))
+        if (IsReservedDosName(safe))
             return "Download_Paket";
 
         return safe;

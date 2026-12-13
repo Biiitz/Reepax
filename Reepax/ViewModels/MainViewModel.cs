@@ -2680,13 +2680,13 @@ public partial class MainViewModel : ObservableObject
             return;
         }
 
-        var packages = AddDirectLinkPackages(extracted, customPackageName, autoExtractArchives, lowResourceExtraction,
+        var packages = AddLinkPackages(extracted, customPackageName, autoExtractArchives, lowResourceExtraction,
             customDownloadDir, deleteArchiveAfterExtraction, moveArchiveToRecycleBin, autoResolveHostLinks);
         if (packages.Count > 0)
             _ = ResolvePackageSizesAsync(packages);
     }
 
-    private List<DownloadPackage> AddDirectLinkPackages(
+    private List<DownloadPackage> AddLinkPackages(
         List<ExtractedLink> extracted,
         string? customPackageName,
         bool autoExtractArchives,
@@ -2695,30 +2695,37 @@ public partial class MainViewModel : ObservableObject
         bool deleteArchiveAfterExtraction,
         bool moveArchiveToRecycleBin,
         bool autoResolveHostLinks,
-        WebPageExtractionResult? fileProbe = null)
+        WebPageExtractionResult? page = null)
     {
-        var baseDownloadDir = !string.IsNullOrWhiteSpace(customDownloadDir) && Directory.Exists(customDownloadDir)
-            ? customDownloadDir
-            : _settingsService.Settings.DefaultDownloadDirectory;
-
-        var newPackages = PackageGrouper.GroupLinksIntoPackages(
-            extracted, 
-            baseDownloadDir, 
-            customPackageName, 
-            autoExtractArchives, 
-            lowResourceExtraction,
-            deleteArchiveAfterExtraction,
-            moveArchiveToRecycleBin,
-            autoResolveHostLinks);
+        List<DownloadPackage> newPackages;
+        try
+        {
+            string directory = PackageImportTargets.ResolveDownloadDirectory(customDownloadDir,
+                _settingsService.Settings.DefaultDownloadDirectory);
+            newPackages = PackageGrouper.GroupLinksIntoPackages(extracted, directory, customPackageName,
+                autoExtractArchives, lowResourceExtraction, deleteArchiveAfterExtraction, moveArchiveToRecycleBin,
+                autoResolveHostLinks);
+            if (newPackages.Any(package => !PackageImportTargets.CanReservePackageDirectory(package.SaveDirectory)))
+                throw new IOException("Package directory unavailable.");
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            StatusSummary = Loc.Get("Status_DownloadTargetCannotBeReserved");
+            RenameFailureNotification(StatusSummary);
+            return [];
+        }
 
         if (!TryAssignNewDownloadTargets(newPackages.SelectMany(package => package.ItemsSnapshot)))
+        {
+            RenameFailureNotification(StatusSummary);
             return [];
+        }
 
-        if (fileProbe != null)
+        if (page?.DirectDownload != null)
         {
             var item = newPackages.Single().Items.Single();
-            item.TotalBytes = fileProbe.TotalSizeBytes.GetValueOrDefault();
-            item.ExpectedChecksum = fileProbe.DirectDownloadChecksum;
+            item.TotalBytes = page.TotalSizeBytes.GetValueOrDefault();
+            item.ExpectedChecksum = page.DirectDownloadChecksum;
             item.IsMetadataResolved = true;
             newPackages[0].RecalculateAggregates();
         }
@@ -2730,9 +2737,9 @@ public partial class MainViewModel : ObservableObject
         }
 
         RecalculateGlobalStats();
-        StatusSummary = fileProbe == null
+        StatusSummary = page == null
             ? Loc.Format("Status_LinksAddedResolvingSizes", extracted.Count)
-            : Loc.Format("Status_PackageUpdated", newPackages[0].Name);
+            : Loc.Format("Status_PackageUpdated", page.DirectDownload == null ? page.PageTitle : newPackages[0].Name);
         return newPackages;
     }
 
@@ -3099,38 +3106,10 @@ public partial class MainViewModel : ObservableObject
             }
 
             using var pathLease = await PackagePathOperationGate.Instance.EnterAsync();
-            if (result.DirectDownload is { } direct)
-            {
-                packagesToAnalyze = AddDirectLinkPackages([direct], customPackageName, autoExtractArchives,
-                    lowResourceExtraction, customDownloadDir, deleteArchiveAfterExtraction, moveArchiveToRecycleBin,
-                    autoResolveHostLinks, result);
-            }
-            else
-            {
-                var baseDownloadDir = !string.IsNullOrWhiteSpace(customDownloadDir) && Directory.Exists(customDownloadDir)
-                    ? customDownloadDir
-                    : _settingsService.Settings.DefaultDownloadDirectory;
-
-                var newPackages = PackageGrouper.GroupLinksIntoPackages(
-                    result.Links,
-                    baseDownloadDir,
-                    result.PageTitle,
-                    autoExtractArchives,
-                    lowResourceExtraction,
-                    deleteArchiveAfterExtraction,
-                    moveArchiveToRecycleBin,
-                    autoResolveHostLinks);
-
-                if (!TryAssignNewDownloadTargets(newPackages.SelectMany(package => package.ItemsSnapshot)))
-                    return;
-
-                foreach (var pkg in newPackages)
-                    Packages.Add(pkg);
-
-                packagesToAnalyze = newPackages;
-                RecalculateGlobalStats();
-                StatusSummary = Loc.Format("Status_PackageUpdated", result.PageTitle);
-            }
+            packagesToAnalyze = AddLinkPackages(result.DirectDownload is { } direct ? [direct] : result.Links,
+                result.DirectDownload == null ? result.PageTitle : customPackageName, autoExtractArchives,
+                lowResourceExtraction, customDownloadDir, deleteArchiveAfterExtraction, moveArchiveToRecycleBin,
+                autoResolveHostLinks, result);
         }
         catch (Exception ex)
         {

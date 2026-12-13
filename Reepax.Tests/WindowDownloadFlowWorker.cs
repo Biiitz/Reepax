@@ -190,6 +190,7 @@ internal static partial class WindowDownloadFlowWorker
             var downloads = Descendants<Button>(main).Single(button => ReferenceEquals(button.Command, model.SwitchToDownloadsTabCommand));
             Invoke(downloads);
             await UntilAsync(() => add.IsEnabled);
+            string destination = language == "de" ? Path.Combine(root, "new", "target") : settings.DefaultDownloadDirectory;
             var filled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var dialogWatcher = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(20) };
             dialogWatcher.Tick += (_, _) =>
@@ -202,7 +203,7 @@ internal static partial class WindowDownloadFlowWorker
                     // A pasted link list exercises deduplication and the regular package path.
                     dialog.LinksTextBox.Text = source.Url("/manual") + Environment.NewLine + source.Url("/manual");
                     dialog.PackageNameTextBox.Text = "Window sample";
-                    dialog.DownloadPathTextBox.Text = settings.DefaultDownloadDirectory;
+                    dialog.DownloadPathTextBox.Text = destination;
                     dialog.AutoExtractCheckBox.IsChecked = true;
                     Invoke(dialog.AddButton);
                     filled.TrySetResult();
@@ -216,6 +217,7 @@ internal static partial class WindowDownloadFlowWorker
             var package = Assert.Single(model.Packages);
             Console.WriteLine("Package added");
             Assert.True(package.AutoExtractArchives);
+            Assert.Equal(Path.Combine(destination, "Window sample"), package.SaveDirectory);
             Invoke(Descendants<Button>(main).Single(button => ReferenceEquals(button.Command, model.StartAllCommand)));
             await UntilAsync(() => app.Windows.OfType<BrowserWindow>().Any(window => window.WebView.CoreWebView2?.Source.EndsWith("/manual") == true));
             var browser = app.Windows.OfType<BrowserWindow>().Single();
@@ -234,6 +236,9 @@ internal static partial class WindowDownloadFlowWorker
             await UntilAsync(() => package.IsExtracted && package.HasCompletedNotified && !package.IsExtracting);
             var item = Assert.Single(package.Items);
             Assert.Equal(DownloadStatus.Completed, item.Status);
+            Assert.Equal(Path.Combine(destination, "Window sample"), Path.GetDirectoryName(item.SaveFilePath));
+            if (destination != settings.DefaultDownloadDirectory)
+                Assert.Empty(Directory.EnumerateFileSystemEntries(settings.DefaultDownloadDirectory));
             Assert.Equal(source.Bytes, File.ReadAllBytes(item.SaveFilePath!));
             Assert.Equal(Convert.ToHexString(SHA256.HashData(source.Bytes)).ToLowerInvariant(), item.CalculatedChecksum);
             Assert.Equal(Enumerable.Range(0, 8192).Select(index => (byte)(index * 31)).ToArray(), File.ReadAllBytes(Path.Combine(package.SaveDirectory, "example.bin")));

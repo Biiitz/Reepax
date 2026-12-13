@@ -12,6 +12,36 @@ internal static class PackageImportTargets
 {
     private static readonly string[] ReservedSuffixes = { "", ".part", ".part.segments" };
 
+    internal static string ResolveDownloadDirectory(string? requested, string defaultDirectory)
+    {
+        string path = string.IsNullOrWhiteSpace(requested) ? defaultDirectory : requested.Trim();
+        if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path))
+            throw new ArgumentException("Expected an absolute download directory.");
+
+        var invalid = Path.GetInvalidFileNameChars();
+        foreach (var part in path[Path.GetPathRoot(path)!.Length..].Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (part is "." or "..") continue;
+            if (part.Length > 255 || part.EndsWith('.') || part.EndsWith(' ') || part.IndexOfAny(invalid) >= 0 ||
+                PackageGrouper.IsReservedDosName(part))
+                throw new ArgumentException("Invalid download directory component.");
+        }
+        return Path.GetFullPath(path);
+    }
+
+    internal static bool CanReservePackageDirectory(string directory)
+    {
+        // Check the nearest existing parent without creating folders or probe files.
+        for (string? current = directory; current != null; current = Path.GetDirectoryName(current))
+        {
+            var attributes = ReadAttributes(current);
+            if (attributes == null) continue;
+            return (attributes.Value & FileAttributes.Directory) != 0 &&
+                RelocationFileAccess.CanCreateChild(current, subdirectory: current != directory);
+        }
+        return false;
+    }
+
     internal static HashSet<string> GetValidatedPaths(IEnumerable<DownloadItem> items)
     {
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
