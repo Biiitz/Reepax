@@ -42,12 +42,12 @@ internal sealed class ArchiveExtractionWorkspace : IDisposable
 
     internal void Publish() => Publish(retainRollback: false);
 
-    internal void Publish(bool retainRollback, CancellationToken cancellationToken = default)
+    internal void Publish(bool retainRollback, CancellationToken cancellationToken = default, bool preserveExisting = false)
     {
         if (_publicationPending) throw new InvalidOperationException("Publication is already pending.");
         try
         {
-            _journal.Prepare(OutputDirectory, cancellationToken);
+            _journal.Prepare(OutputDirectory, cancellationToken, preserveExisting);
             _publicationPending = true;
             _journal.Publish(cancellationToken);
             if (!retainRollback) CommitAll(new[] { this });

@@ -58,7 +58,7 @@ internal sealed class ExtractionRecoveryJournal : IDisposable
         catch { _lease.Dispose(); throw; }
     }
 
-    internal void Prepare(string output, CancellationToken token)
+    internal void Prepare(string output, CancellationToken token, bool preserveExisting = false)
     {
         if (_state.Entries.Count != 0 || _state.Committed || _state.RolledBack)
             throw new InvalidOperationException("Publication has already been prepared.");
@@ -70,9 +70,12 @@ internal sealed class ExtractionRecoveryJournal : IDisposable
             string relative = Path.GetRelativePath(output, file);
             string target = Destination(relative);
             ArchiveExtractionWorkspace.RejectReparsePoints(file);
-            if (Directory.Exists(target) || (File.Exists(target) && (File.GetAttributes(target) & FileAttributes.ReadOnly) != 0))
+            bool exists = File.Exists(target);
+            if (preserveExisting && exists)
+                throw new IOException(Localization.Loc.Format("Extraction_ExistingOutput", relative));
+            if (Directory.Exists(target) || (exists && (File.GetAttributes(target) & FileAttributes.ReadOnly) != 0))
                 throw new IOException("An extraction destination cannot be replaced.");
-            entries.Add(new Entry { Path = relative, Hash = Hash(file, token), OriginalHash = File.Exists(target) ? Hash(target, token) : null });
+            entries.Add(new Entry { Path = relative, Hash = Hash(file, token), OriginalHash = exists ? Hash(target, token) : null });
         }
         _state.Entries = entries;
         _state.Directories = Directory.GetDirectories(output, "*", SearchOption.AllDirectories)

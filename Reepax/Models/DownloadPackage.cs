@@ -303,12 +303,56 @@ public partial class DownloadPackage : ObservableObject
 
     private string _lastStepSignature = string.Empty;
 
+    // Item IDs survive renames, moves and removal of the original archives by cleanup.
+    internal HashSet<Guid>? PreviousExtractionItems { get; set; }
+    internal bool IsAdditionalExtraction => PreviousExtractionItems != null && !IsExtracted;
+
+    internal void AppendLinks(IReadOnlyCollection<DownloadItem> items)
+    {
+        if (items.Count == 0) return;
+        if (IsExtracted && PreviousExtractionItems == null)
+        {
+            bool pendingRepair = NextTaskSteps.Any(step => step.Key == "Par2" && step.State != NextTaskStepState.Done);
+            var repair = Services.Verification.Par2RepairService.Instance;
+            PreviousExtractionItems = ItemsSnapshot.Where(item => item.IsEnabled && item.IsReadyForPostProcessing &&
+                    (!pendingRepair || !(repair.IsPar2File(item.FileName) || repair.IsPar2File(item.SaveFilePath))))
+                .Select(item => item.Id).ToHashSet();
+        }
+        HasCompletedNotified = false;
+        IsNewlyCompleted = false;
+        AddItems(items);
+    }
+
+    private void RefreshAdditionalExtraction()
+    {
+        if (PreviousExtractionItems is not { } processed) return;
+        var extractor = Services.Extractor.ArchiveExtractionService.Instance;
+        bool pending = ItemsSnapshot.Any(item => item.IsEnabled && !processed.Contains(item.Id) &&
+            (extractor.IsArchiveFile(item.SaveFilePath) || extractor.IsArchiveFile(item.FileName)));
+        if (pending == IsAdditionalExtraction || (!pending && IsExtracting)) return;
+
+        // A provisional name can become an archive or a plain file after link resolution.
+        if (pending)
+        {
+            HasCompletedNotified = false;
+            StatusMessage = Loc.Get("Status_Queued");
+        }
+        foreach (var step in NextTaskSteps)
+        {
+            if (step.Key == "Cleanup" && HasPendingArchiveCleanup) continue;
+            step.State = pending ? NextTaskStepState.Pending : NextTaskStepState.Done;
+        }
+        IsExtracted = !pending;
+        _lastStepSignature = string.Empty;
+    }
+
     /// <summary>
     /// Rebuilds the step list from package options if options changed.
     /// Called from RecalculateAggregates.
     /// </summary>
     public void EnsureNextTaskSteps()
     {
+        RefreshAdditionalExtraction();
         bool par2Active = AutoExtractArchives && AutoPar2Repair && HasPar2Files();
         var extraction = Services.Extractor.ArchiveExtractionService.Instance;
         bool hasArchiveItems = extraction.HasExtractableArchives(this);

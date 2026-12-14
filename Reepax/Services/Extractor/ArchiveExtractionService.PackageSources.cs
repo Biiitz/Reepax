@@ -32,13 +32,44 @@ public partial class ArchiveExtractionService
             StringComparer.OrdinalIgnoreCase.GetHashCode(group.BaseName));
     }
 
+    private HashSet<Guid>? AdditionalExtractionInputs(DownloadPackage package)
+    {
+        if (!package.IsAdditionalExtraction || package.PreviousExtractionItems is not { } processed)
+            return null;
+
+        var inputs = new HashSet<Guid>();
+        var groups = new HashSet<ArchiveVolumeGroup>(ArchiveVolumeGroupComparer.Instance);
+        foreach (var item in package.ItemsSnapshot)
+        {
+            if (!item.IsEnabled || processed.Contains(item.Id)) continue;
+            inputs.Add(item.Id);
+            if (VolumeGroup(item) is { } group) groups.Add(group);
+        }
+        // A newly added volume needs the entire series, including its original primary.
+        if (groups.Count != 0)
+            foreach (var item in package.ItemsSnapshot)
+                if (item.IsEnabled && VolumeGroup(item) is { } group && groups.Contains(group))
+                    inputs.Add(item.Id);
+        return inputs;
+
+        ArchiveVolumeGroup? VolumeGroup(DownloadItem item)
+        {
+            if (item.SaveFilePath is not { Length: > 0 } path || !IsArchiveFile(path)) return null;
+            var part = ReadArchivePart(path);
+            return part.GroupKind == ArchivePartKind.Standalone ? null :
+                new(Path.GetDirectoryName(path), part.BaseName, part.GroupKind);
+        }
+    }
+
     private PackageArchiveSource[] GetPackageArchiveSources(DownloadPackage? package, DownloadPackage[]? packages = null,
         IReadOnlySet<string>? missingVolumes = null)
     {
         if (package == null || package.RequiresRecoveredPathConfirmation) return [];
+        var inputs = AdditionalExtractionInputs(package);
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in package.ItemsSnapshot)
         {
+            if (inputs != null && !inputs.Contains(item.Id)) continue;
             if (!item.IsEnabled || item.IsUnavailableForProcessing || !item.IsReadyForPostProcessing ||
                 item.SaveFilePath is not { Length: > 0 } path || !IsArchiveFile(path) || !Path.IsPathFullyQualified(path))
                 continue;

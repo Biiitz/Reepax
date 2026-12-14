@@ -1,4 +1,6 @@
 using System.IO;
+using System.IO.Compression;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Windows;
@@ -246,6 +248,7 @@ internal static partial class WindowDownloadFlowWorker
             Assert.Empty(app.Windows.OfType<BrowserWindow>());
             Assert.Equal(1, source.Requests.Count(request => request.Path == "/file" && request.Browser && request.Method == "GET"));
             Assert.Contains(Descendants<TextBlock>(main), text => text.Text == package.StatusMessage);
+            await AppendArchiveAsync(main, package, language == "de");
             Console.WriteLine("Window download flow passed");
         }
         finally
@@ -509,6 +512,55 @@ internal static partial class WindowDownloadFlowWorker
         var peer = new ButtonAutomationPeer(button);
         ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
     }
+    private static async Task AppendArchiveAsync(MainWindow main, DownloadPackage package, bool drop)
+    {
+        QueueManager.Instance.StopQueue();
+        byte[] changed = [1, 3, 5], added = [2, 4, 6];
+        string previous = Path.Combine(package.SaveDirectory, "example.bin");
+        File.WriteAllBytes(previous, changed);
+        using var buffer = new MemoryStream();
+        using (var zip = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
+        using (var entry = zip.CreateEntry("additional.bin").Open()) entry.Write(added);
+        await using var source = new PipelineHttpSource(new Dictionary<string, byte[]> { ["additional.zip"] = buffer.ToArray() });
+        string url = source.Url("additional.zip");
+        var row = Assert.Single(Descendants<Border>(main), border => border.Name == "PackageBorder" &&
+            ReferenceEquals(border.DataContext, package));
+        if (drop)
+        {
+            var args = (DragEventArgs)Activator.CreateInstance(typeof(DragEventArgs), BindingFlags.Instance | BindingFlags.NonPublic,
+                null, [new DataObject(DataFormats.UnicodeText, url), DragDropKeyStates.None, DragDropEffects.Copy, row, new Point()], null)!;
+            args.RoutedEvent = DragDrop.DropEvent;
+            row.RaiseEvent(args);
+            Assert.True(args.Handled);
+        }
+        else
+        {
+            var menu = row.ContextMenu;
+            menu.PlacementTarget = row;
+            var add = Assert.Single(menu.Items.OfType<MenuItem>(), item => Equals(item.Header, Loc.Get("Menu_AddLinksToPackage")));
+            var watcher = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(20) };
+            watcher.Tick += (_, _) =>
+            {
+                var dialog = Application.Current.Windows.OfType<AddLinksDialog>().SingleOrDefault();
+                if (dialog == null) return;
+                watcher.Stop();
+                dialog.LinksTextBox.Text = url;
+                Invoke(dialog.AddButton);
+            };
+            watcher.Start();
+            try { add.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)); }
+            finally { watcher.Stop(); }
+        }
+        await UntilAsync(() => package.Items.Count == 2 && package.Items[1].DirectDownloadUrl != null);
+        Assert.False(package.IsExtracted);
+        Assert.False(package.HasCompletedNotified);
+        QueueManager.Instance.StartQueue();
+        await UntilAsync(() => package.IsFullyCompleted && package.HasCompletedNotified && !package.IsExtracting);
+        Assert.Equal(added, File.ReadAllBytes(Path.Combine(package.SaveDirectory, "additional.bin")));
+        Assert.Equal(changed, File.ReadAllBytes(previous));
+        Assert.Equal(buffer.ToArray(), File.ReadAllBytes(package.Items[1].SaveFilePath!));
+    }
+
     private static async Task UntilAsync(Func<bool> condition)
     {
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));

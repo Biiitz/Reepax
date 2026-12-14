@@ -68,6 +68,39 @@ public sealed class PackageArchiveGroupingTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void AddedVolume_ReopensOnlyItsSeriesIncludingTheOldPrimary()
+    {
+        string directory = Directory.CreateTempSubdirectory("AdditionalVolume_").FullName;
+        try
+        {
+            DownloadItem Item(string name)
+            {
+                string path = Path.Combine(directory, name);
+                File.WriteAllBytes(path, [2, 4]);
+                return new DownloadItem { FileName = name, SaveFilePath = path, Status = DownloadStatus.Completed };
+            }
+            var package = new DownloadPackage { Name = "Example", SaveDirectory = directory, AutoPar2Repair = false,
+                AutoExtractArchives = true, HasCompletedNotified = true };
+            var primary = Item("bundle.zip");
+            var old = Item("other.zip");
+            package.AddItems([primary, old]);
+            package.SetNextTaskDone("Extract");
+            package.StatusMessage = "Completed & Extracted";
+            var volume = Item("bundle.z01");
+            package.AppendLinks([volume]);
+            var service = ArchiveExtractionService.Instance;
+            Assert.False(package.IsExtracted);
+            Assert.False(package.IsFullyCompleted);
+            Assert.False(service.CanExtractPackage(package, archiveItem: old));
+            Assert.True(service.CanExtractPackage(package, archiveItem: volume));
+            var plan = Assert.IsType<ManualPackageExtractionPlan>(service.PrepareManualPackageExtraction(package));
+            Assert.Equal(new[] { primary.SaveFilePath, volume.SaveFilePath }, Assert.Single(plan.Sources).Files);
+            Assert.Equal("bundle.zip", Assert.Single(service.GetPackageArchivePasswordTargets(package)).DisplayName);
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    [Fact]
     public void PackageSelection_UsesOnlyEligiblePartsForTheMenuPasswordsAndManualPlan()
     {
         string directory = Directory.CreateTempSubdirectory("PackageArchiveGroups_").FullName;

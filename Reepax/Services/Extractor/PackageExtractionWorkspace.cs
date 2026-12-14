@@ -30,7 +30,8 @@ internal sealed class PackageExtractionWorkspace : IDisposable
         return Path.Combine(workspace.OutputDirectory, Path.GetRelativePath(root, target));
     }
 
-    internal ExtractedPackageFile[] Publish(IEnumerable<string> reservedPaths, CancellationToken cancellationToken)
+    internal ExtractedPackageFile[] Publish(IEnumerable<string> reservedPaths, CancellationToken cancellationToken,
+        bool preserveExisting = false)
     {
         var protectedPaths = reservedPaths.Select(Path.GetFullPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var protectedParents = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -59,7 +60,7 @@ internal sealed class PackageExtractionWorkspace : IDisposable
             foreach (var workspace in _workspaces.Values)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                workspace.Publish(retainRollback: true, cancellationToken);
+                workspace.Publish(retainRollback: true, cancellationToken, preserveExisting);
             }
             cancellationToken.ThrowIfCancellationRequested();
             ArchiveExtractionWorkspace.CommitAll(_workspaces.Values);

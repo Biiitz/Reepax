@@ -24,6 +24,8 @@ internal sealed class PackagePipelineFixture : IAsyncDisposable
     private readonly QueueManager _queue = QueueManager.Instance;
     private readonly PostDownloadActionService _actions = PostDownloadActionService.Instance;
     private readonly Func<DownloadPackage, Task<bool>> _previousExtractor;
+    private readonly Action _previousSound;
+    internal int PackageSounds { get; private set; }
     private readonly Func<int>? _previousActiveCount;
     private readonly DownloadPackage[] _previousPackages;
     private readonly Action _restoreSettings;
@@ -89,6 +91,8 @@ internal sealed class PackagePipelineFixture : IAsyncDisposable
         DownloadPersistenceService.IsTestEnvironment = true;
         _previousPackages = _queue.Packages.ToArray();
         _previousExtractor = _queue.ExtractPackageAsync;
+        _previousSound = _queue.PlayPackageCompletionSound;
+        _queue.PlayPackageCompletionSound = () => PackageSounds++;
         _previousActiveCount = _queue.ActiveDownloadsCountOverride;
         _queue.StopQueue();
         _queue.Packages.Clear();
@@ -276,6 +280,17 @@ internal sealed class PackagePipelineFixture : IAsyncDisposable
 
     internal void EvaluateCompletion() => _actions.Evaluate(_queue.Packages);
 
+    internal void ReloadPackage()
+    {
+        using var storage = new DownloadPersistenceService(Path.Combine(_root, "downloads.json"));
+        storage.SaveDownloads([Package], sync: true);
+        Package.PropertyChanged -= PackageChanged;
+        Package = Assert.Single(storage.LoadDownloads());
+        Package.PropertyChanged += PackageChanged;
+        _queue.Packages.Clear();
+        _queue.Packages.Add(Package);
+    }
+
     internal Task<bool> RetryExtractionAsync()
     {
         var operation = ArchiveExtractionService.Instance.CheckAndExtractPackageAsync(Package, force: true);
@@ -339,6 +354,7 @@ internal sealed class PackagePipelineFixture : IAsyncDisposable
             _actions.StateChanged -= ActionStateChanged;
             if (Package != null) Package.PropertyChanged -= PackageChanged;
             _queue.ExtractPackageAsync = _previousExtractor;
+            _queue.PlayPackageCompletionSound = _previousSound;
             _queue.ActiveDownloadsCountOverride = _previousActiveCount;
             _queue.Packages.Clear();
             foreach (var package in _previousPackages) _queue.Packages.Add(package);

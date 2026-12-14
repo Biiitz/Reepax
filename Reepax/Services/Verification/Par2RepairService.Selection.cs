@@ -20,11 +20,14 @@ public partial class Par2RepairService
 
     private (string Path, bool IsEnabled)[] GetListedPar2(DownloadPackage package) => package.ItemsSnapshot
         .Where(item => IsPar2File(item.FileName) || IsPar2File(item.SaveFilePath))
-        .Select(item => (GetConfirmedPath(item, package.SaveDirectory) ?? item.FileName, item.IsEnabled))
+        .Select(item => (GetConfirmedPath(item, package.SaveDirectory) ?? item.FileName, IsCurrentInput(package, item)))
         .ToArray();
 
     internal bool HasListedPar2(DownloadPackage package) => package.ItemsSnapshot.Any(item =>
-        item.IsEnabled && (IsPar2File(item.FileName) || IsPar2File(item.SaveFilePath)));
+        IsCurrentInput(package, item) && (IsPar2File(item.FileName) || IsPar2File(item.SaveFilePath)));
+
+    private static bool IsCurrentInput(DownloadPackage package, DownloadItem item) =>
+        item.IsEnabled && (!package.IsAdditionalExtraction || package.PreviousExtractionItems?.Contains(item.Id) != true);
 
     private PackagePar2Selection? SelectPackagePar2(DownloadPackage package, CancellationToken token,
         IReadOnlyList<IReadOnlyDictionary<string, (ulong Length, byte[] Md5)>> skippedLooseSets)

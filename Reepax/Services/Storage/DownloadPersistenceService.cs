@@ -91,6 +91,8 @@ public class DownloadPackageDto
     public DateTime? CompletedAt { get; set; }
     public long ElapsedDurationMs { get; set; }
     public bool IsExtracted { get; set; } = false;
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Guid[]? PreviousExtractionItems { get; set; }
     public ArchiveCleanupState? PendingArchiveCleanup { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ExtractedPackageFile[]? ExtractedFiles { get; set; }
@@ -942,6 +944,7 @@ public class DownloadPersistenceService : IDisposable
                     Status = pkgStatus,
                     StatusMessage = pkgStatusMsg,
                     IsExtracted = pkg.IsExtracted,
+                    PreviousExtractionItems = pkg.PreviousExtractionItems?.ToArray(),
                     PendingArchiveCleanup = pkg.PendingArchiveCleanup,
                     ExtractedFiles = pkg.ExtractedFiles.Length == 0 ? null : pkg.ExtractedFiles,
                     CreatedAt = pkg.CreatedAt,
@@ -1626,6 +1629,7 @@ public class DownloadPersistenceService : IDisposable
     {
         // Keep prior extraction results even if the archive no longer exists.
         package.ExtractedFiles = savedPackage.ExtractedFiles ?? [];
+        package.PreviousExtractionItems = savedPackage.PreviousExtractionItems?.ToHashSet();
         var extract = savedPackage.NextTaskSteps?.FirstOrDefault(step => step.Key == "Extract");
         package.IsExtracted = savedPackage.IsExtracted ||
             savedPackage.StatusMessage is "Fertig & Entpackt" or "Completed & Extracted" ||
@@ -1935,7 +1939,7 @@ public class DownloadPersistenceService : IDisposable
                     }
                 }
 
-                bool wasNotified = pkgDto.Items?.Any(item => item.IsEnabled) == true &&
+                bool wasNotified = !package.HasPendingArchiveCleanup && pkgDto.Items?.Any(item => item.IsEnabled) == true &&
                     pkgDto.Items.Where(item => item.IsEnabled).All(item => item.Status == DownloadStatus.Completed) &&
                     (!package.AutoExtractArchives || pkgDto.IsExtracted ||
                      pkgDto.NextTaskSteps?.All(step => step.State == NextTaskStepState.Done) == true ||

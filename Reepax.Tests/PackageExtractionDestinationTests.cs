@@ -187,6 +187,33 @@ public sealed class PackageExtractionDestinationTests : IDisposable
     }
 
     [Fact]
+    public async Task AppendDuringExtraction_WaitsForTheAddedArchiveAfterCleanup()
+    {
+        var package = CreateArchivePackage("first.zip", "first.bin", [1, 2], includeExtraFile: false);
+        package.DeleteArchiveAfterExtraction = true;
+        var pending = new DownloadItem { FileName = "second.zip", Status = DownloadStatus.Paused,
+            SaveFilePath = Path.Combine(_root.FullName, "second.zip") };
+        package.PropertyChanged += (_, change) =>
+        {
+            if (change.PropertyName == nameof(DownloadPackage.ExtractionDirectory) && package.Items.Count == 1)
+                package.AppendLinks([pending]);
+        };
+        var service = ArchiveExtractionService.Instance;
+        Assert.True(await service.CheckAndExtractPackageAsync(package));
+        Assert.Equal(2, package.Items.Count);
+        Assert.False(File.Exists(package.Items[0].SaveFilePath));
+        Assert.False(package.HasCompletedNotified);
+        Assert.False(package.IsExtracted);
+        using (var zip = ZipFile.Open(pending.SaveFilePath!, ZipArchiveMode.Create))
+        using (var entry = zip.CreateEntry("second.bin").Open()) entry.Write([3, 4]);
+        pending.Status = DownloadStatus.Completed;
+        Assert.True(await service.CheckAndExtractPackageAsync(package));
+        Assert.True(package.IsFullyCompleted);
+        Assert.Equal(new byte[] { 1, 2 }, File.ReadAllBytes(Path.Combine(_root.FullName, "first.bin")));
+        Assert.Equal(new byte[] { 3, 4 }, File.ReadAllBytes(Path.Combine(_root.FullName, "second.bin")));
+    }
+
+    [Fact]
     public async Task Extraction_SelectionChangePreventsPublicationAndCleanup()
     {
         var package = CreateArchivePackage("sample.zip", "payload.bin", [9, 8, 7]);

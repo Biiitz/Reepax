@@ -56,7 +56,8 @@ public partial class ArchiveExtractionService
         return new(recycle, files.ToArray());
     }
 
-    private async Task RunArchiveCleanupAsync(DownloadPackage package, CancellationToken token, ManualResetEventSlim pause)
+    private async Task RunArchiveCleanupAsync(DownloadPackage package, CancellationToken token, ManualResetEventSlim pause,
+        ArchiveCleanupState? previous = null)
     {
         var state = package.PendingArchiveCleanup;
         if (state == null) return;
@@ -81,6 +82,8 @@ public partial class ArchiveExtractionService
                 foreach (var item in package.ItemsSnapshot) items.TryAdd(item.Id, item);
                 foreach (var entry in state.Files)
                 {
+                    // An earlier failed cleanup still requires an explicit retry.
+                    if (previous?.Files.Contains(entry) == true) continue;
                     if (entry.Suffix is not ("" or ".part" or ".part.segments")) continue;
                     string? path = null;
                     if (entry.ItemId is Guid id)

@@ -94,6 +94,9 @@ public partial class QueueManager
     internal Func<DownloadPackage, Task<bool>> ExtractPackageAsync { get; set; } =
         package => Extractor.ArchiveExtractionService.Instance.CheckAndExtractPackageAsync(package);
 
+    internal Action PlayPackageCompletionSound { get; set; } =
+        () => Audio.AudioNotificationService.Instance.PlayCompletionSound();
+
     private int GetActiveDownloadsCount()
     {
         return ActiveDownloadsCountOverride?.Invoke() ?? DownloadEngine.Instance.ActiveDownloadsCount;
@@ -1722,7 +1725,7 @@ public partial class QueueManager
                 var package = packagesSnapshot.FirstOrDefault(p => p.Id == item.PackageId || p.Items.ToArray().Contains(item));
                 if (package != null)
                 {
-                    bool canExtract = Extractor.ArchiveExtractionService.Instance.CanExtractPackage(package);
+                    bool canExtract = Extractor.ArchiveExtractionService.Instance.CanExtractPackage(package, allowReextract: false);
                     if (package.AutoExtractArchives && canExtract)
                     {
                         _ = ExtractPackageAsync(package);
@@ -2014,7 +2017,7 @@ public partial class QueueManager
         // 1b. Play Completion Sound if configured for entire package completion
         if (SettingsService.Instance.Settings.CompletionSoundTrigger == CompletionSoundTrigger.EntirePackage)
         {
-            Audio.AudioNotificationService.Instance.PlayCompletionSound();
+            PlayPackageCompletionSound();
         }
 
         // 2. Windows notification: Disabled in settings?

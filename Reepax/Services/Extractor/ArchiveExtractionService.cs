@@ -278,6 +278,7 @@ public partial class ArchiveExtractionService
             package.IsExtractionPaused = false;
             if (forceReextract)
             {
+                package.PreviousExtractionItems = null;
                 package.StatusMessage = Loc.Get("Status_Extracting");
                 foreach (var step in package.NextTaskSteps) step.State = NextTaskStepState.Pending;
                 package.IsExtracted = false;
@@ -309,7 +310,8 @@ public partial class ArchiveExtractionService
             // 3. Strict Package Completeness Verification:
             // All enabled items in the package MUST be completely finished with status DownloadStatus.Completed.
             // If even a single item is pending, downloading, queued, solving captcha or failed, DO NOT EXTRACT!
-            var enabledItems = package.ItemsSnapshot.Where(i => i.IsEnabled).ToArray();
+            var selection = package.ItemsSnapshot;
+            var enabledItems = selection.Where(i => i.IsEnabled).ToArray();
             if (enabledItems.Length == 0)
                 return false;
 
@@ -321,6 +323,7 @@ public partial class ArchiveExtractionService
             }
 
             // Plan registered missing volumes for repair alongside their surviving primary archive.
+            var inputs = AdditionalExtractionInputs(package);
             var missingVolumes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (!CheckPackageInputs(allowRepair: manualPlan == null && package.AutoPar2Repair)) return false;
 
@@ -453,7 +456,7 @@ public partial class ArchiveExtractionService
                 package.NotifyArchivePasswordStateChanged();
             });
             string? firstErrorStatus = null;
-            var cleanupPlan = CaptureArchiveCleanupPlan(package);
+            var cleanupPlan = CaptureArchiveCleanupPlan(package, inputs);
             var successfullyExtractedFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var verified = new List<PreparedPackageArchive>();
             var targets = sources.Select(source => GetPackageExtractionTarget(package, source.Path)).ToArray();
@@ -526,7 +529,7 @@ public partial class ArchiveExtractionService
                         }
                     });
                     protectedPaths.UnionWith(sources.SelectMany(source => source.Files));
-                    var published = batch.Publish(protectedPaths, token);
+                    var published = batch.Publish(protectedPaths, token, preserveExisting: inputs != null);
                     cleanupPlan.ProtectedPaths.UnionWith(published.Select(file => file.Path));
                     SafeInvoke(() => package.RecordExtractedFiles(published));
                 }
@@ -539,6 +542,7 @@ public partial class ArchiveExtractionService
             {
                 foreach (var item in enabledItems)
                 {
+                    if (inputs != null && !inputs.Contains(item.Id)) continue;
                     string? path = item.SaveFilePath;
                     if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
                     {
@@ -575,9 +579,19 @@ public partial class ArchiveExtractionService
             {
                 SafeInvoke(() =>
                 {
+                    // A listed PAR2 step from the previous batch becomes visible again after publication.
+                    bool repairHidden = inputs != null && package.AutoPar2Repair &&
+                        package.NextTaskSteps.All(step => step.Key != "Par2");
+                    // Pending links added during staging did not participate in this publication.
+                    package.PreviousExtractionItems = ReferenceEquals(selection, package.ItemsSnapshot)
+                        ? null : enabledItems.Select(item => item.Id).ToHashSet();
                     package.SetNextTaskDone("Extract");
-                    package.IsExtracted = true;
                     package.StatusMessage = Loc.Get("Status_CompletedAndExtracted");
+                    if (repairHidden || package.PreviousExtractionItems != null)
+                    {
+                        package.EnsureNextTaskSteps();
+                        if (repairHidden && package.IsExtracted) package.SetNextTaskDone("Par2");
+                    }
                     package.CompletedAt ??= DateTime.Now;
                 });
             }
@@ -604,12 +618,16 @@ public partial class ArchiveExtractionService
             if (allSuccess && (shouldDelete || shouldRecycle) && successfullyExtractedFiles.Count > 0)
             {
                 var cleanupState = CreateCleanupState(package, successfullyExtractedFiles, shouldRecycle, deletePar2, cleanupPlan, verifiedPar2);
-                SafeInvoke(() => package.PendingArchiveCleanup = cleanupState);
-                await RunArchiveCleanupAsync(package, token, pauseEvent);
+                var previous = package.PendingArchiveCleanup;
+                SafeInvoke(() => package.PendingArchiveCleanup = previous == null ? cleanupState :
+                    previous with { Files = [.. previous.Files, .. cleanupState.Files] });
+                await RunArchiveCleanupAsync(package, token, pauseEvent, previous);
             }
 
             SafeInvoke(() =>
             {
+                if (allSuccess && package.PreviousExtractionItems != null)
+                    package.RecalculateAggregates(force: true);
                 if (allSuccess && SettingsService.Instance.Settings.AutoCollapseCompletedPackages && package.IsExpanded)
                 {
                     package.IsExpanded = false;
@@ -672,7 +690,8 @@ public partial class ArchiveExtractionService
             }).ConfigureAwait(false);
 
             // A saved password may have changed while this attempt was still active.
-            if (package.RequiresArchivePassword && CanRetryPackagePasswords(package))
+            if ((package.RequiresArchivePassword && CanRetryPackagePasswords(package)) ||
+                (allSuccess && package.IsAdditionalExtraction && package.AreDownloadsCompleted))
                 Download.QueueManager.Instance.ProcessQueue();
 
             SystemIntegration.PostDownloadActionService.Instance.Evaluate(Download.QueueManager.Instance.Packages);

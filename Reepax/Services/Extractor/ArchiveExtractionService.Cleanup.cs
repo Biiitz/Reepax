@@ -14,7 +14,7 @@ public partial class ArchiveExtractionService
     private sealed record ArchiveCleanupPlan(HashSet<string> Sidecars, HashSet<string> Par2Files,
         HashSet<string> ProtectedPaths, string? Par2Directory);
 
-    private static ArchiveCleanupPlan CaptureArchiveCleanupPlan(DownloadPackage package)
+    private static ArchiveCleanupPlan CaptureArchiveCleanupPlan(DownloadPackage package, HashSet<Guid>? inputs)
     {
         var sidecars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var par2 = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -30,7 +30,7 @@ public partial class ArchiveExtractionService
             {
                 if (!TryGetCleanupTarget(item, out string path)) continue;
                 finalPaths.Add(path);
-                if (!item.IsEnabled || item.Status != DownloadStatus.Completed)
+                if (!item.IsEnabled || item.Status != DownloadStatus.Completed || (inputs != null && !inputs.Contains(item.Id)))
                 {
                     protectedPaths.Add(path);
                     protectedPaths.Add(path + ".part");

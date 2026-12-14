@@ -14,6 +14,151 @@ namespace Reepax.Tests;
 
 public sealed class PackagePipelineTests
 {
+    [Theory]
+    [InlineData("keep")]
+    [InlineData("removed")]
+    [InlineData("restart")]
+    [InlineData("restart-ready")]
+    [InlineData("parity")]
+    [InlineData("plain")]
+    [InlineData("collision")]
+    [InlineData("foreign")]
+    [InlineData("cancel")]
+    [InlineData("cleanup")]
+    public async Task AppendToExtractedPackage_ProcessesOnlyNewArchives(string scenario)
+    {
+        static byte[] Zip(string name, byte[] contents)
+        {
+            using var buffer = new MemoryStream();
+            using (var zip = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
+            using (var output = zip.CreateEntry(name).Open()) output.Write(contents);
+            return buffer.ToArray();
+        }
+
+        var files = new Dictionary<string, byte[]> { ["first.zip"] = Zip("first.bin", [1, 2, 3]) };
+        await using var fixture = await PackagePipelineFixture.CreateForFilesAsync(files);
+        var package = fixture.Package;
+        var actions = PostDownloadActionService.Instance;
+        actions.CurrentAction = PostDownloadAction.None;
+        package.AutoPar2Repair = false;
+        package.DeleteArchiveAfterExtraction = scenario is "removed" or "cleanup";
+        var first = Assert.Single(package.Items);
+        await fixture.DownloadFileAsync(first);
+        Assert.True(await (await fixture.NextExtractionAsync()).WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.True(package.IsExtracted);
+        Assert.Equal(1, fixture.NotificationCount);
+        Assert.Equal(1, fixture.PackageSounds);
+        string previous = Path.Combine(package.SaveDirectory, "first.bin");
+        Assert.Equal(new byte[] { 1, 2, 3 }, File.ReadAllBytes(previous));
+        byte[] edited = [17, 18, 19];
+        File.WriteAllBytes(previous, edited);
+        var model = new MainViewModel();
+        model.AddLinksToPackage(package, first.OriginalUrl);
+        Assert.True(package.HasCompletedNotified);
+        Assert.True(package.IsExtracted);
+        Assert.Single(package.Items);
+        Assert.False(fixture.HasPendingExtraction);
+
+        if (scenario == "parity")
+        {
+            package.AutoPar2Repair = true;
+            package.Items.Add(new DownloadItem { FileName = "first.par2",
+                SaveFilePath = Path.Combine(package.SaveDirectory, "first.par2"), Status = DownloadStatus.Completed });
+            package.SetNextTaskDone("Par2");
+        }
+        if (scenario == "cleanup")
+        {
+            File.WriteAllBytes(first.SaveFilePath!, files["first.zip"]);
+            var source = new FileInfo(first.SaveFilePath!);
+            package.PendingArchiveCleanup = new(false,
+                [new(source.FullName, first.Id, "", source.Name, source.Length, source.LastWriteTimeUtc.Ticks, false)]);
+            package.SetNextTaskFailed("Cleanup");
+        }
+        string name = scenario == "plain" ? "second.bin" : "second.zip";
+        byte[] payload = [4, 5, 6];
+        files[name] = scenario == "plain" ? payload : Zip(scenario switch
+        {
+            "collision" => "first.bin",
+            "foreign" => "unaffected.bin",
+            _ => "second.bin"
+        }, payload);
+        actions.CurrentAction = PostDownloadAction.Sleep;
+        model.AddLinksToPackage(package, fixture.Source.Url(name));
+        await model.ResolvePackageSizesAsync([package]);
+        Assert.Equal(scenario == "parity" ? 3 : 2, package.Items.Count);
+        Assert.Equal(1, fixture.PackageSounds);
+        if (scenario is "restart" or "removed" or "cleanup")
+        {
+            fixture.ReloadPackage();
+            package = fixture.Package;
+        }
+        var second = package.Items.Last();
+        Assert.False(package.IsFullyCompleted);
+        Assert.Equal(0, fixture.CountdownCount);
+        if (scenario is "cancel" or "restart-ready") fixture.AutoStartExtraction = false;
+        await fixture.DownloadFileAsync(second);
+        if (scenario == "restart-ready")
+        {
+            fixture.ReloadPackage();
+            package = fixture.Package;
+            Assert.False(package.IsFullyCompleted);
+            Assert.False(package.HasCompletedNotified);
+            fixture.AutoStartExtraction = true;
+            QueueManager.Instance.ProcessQueue();
+        }
+        if (scenario != "plain")
+        {
+            Assert.False(package.IsFullyCompleted);
+            Assert.False(package.HasCompletedNotified);
+            Assert.Equal(1, fixture.PackageSounds);
+            Assert.Equal(0, fixture.CountdownCount);
+            if (scenario == "cancel")
+            {
+                using var cancelled = new CancellationTokenSource();
+                cancelled.Cancel();
+                Assert.False(await ArchiveExtractionService.Instance.CheckAndExtractPackageAsync(package, cancelled.Token));
+                Assert.False(package.IsExtracted);
+                Assert.True(await fixture.RetryExtractionAsync());
+            }
+            else
+            {
+                bool result = await (await fixture.NextExtractionAsync()).WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.Equal(scenario is not ("collision" or "foreign"), result);
+            }
+        }
+        Assert.Equal(edited, File.ReadAllBytes(previous));
+        Assert.Equal(fixture.Unaffected, File.ReadAllBytes(Path.Combine(package.SaveDirectory, "unaffected.bin")));
+        if (scenario == "removed") Assert.False(File.Exists(first.SaveFilePath));
+        else Assert.Equal(files["first.zip"], File.ReadAllBytes(first.SaveFilePath!));
+        if (scenario is "collision" or "foreign" or "cleanup")
+        {
+            Assert.False(package.IsFullyCompleted);
+            Assert.Equal(0, fixture.CountdownCount);
+            Assert.Equal(1, fixture.NotificationCount);
+            Assert.Equal(1, fixture.PackageSounds);
+            if (scenario == "cleanup")
+            {
+                Assert.Equal(first.Id, Assert.Single(package.PendingArchiveCleanup!.Files).ItemId);
+                Assert.False(File.Exists(second.SaveFilePath));
+                Assert.Equal(payload, File.ReadAllBytes(Path.Combine(package.SaveDirectory, "second.bin")));
+            }
+            else Assert.Equal(files[name], File.ReadAllBytes(second.SaveFilePath!));
+            return;
+        }
+        Assert.Equal(payload, File.ReadAllBytes(Path.Combine(package.SaveDirectory, "second.bin")));
+        Assert.True(package.IsFullyCompleted);
+        Assert.True(package.IsExtracted);
+        package.RecalculateAggregates(force: true);
+        Assert.True(package.IsFullyCompleted);
+        QueueManager.Instance.NotifyPackageCompletionIfEligible(package);
+        fixture.EvaluateCompletion();
+        Assert.Equal(2, fixture.NotificationCount);
+        Assert.Equal(2, fixture.PackageSounds);
+        Assert.Equal(1, fixture.CountdownCount);
+        Assert.Empty(fixture.EarlyCompletion);
+        Assert.False(actions.IsCountdownActive);
+    }
+
     [Fact]
     public async Task LocalDownload_EntersCompletedFilterAndUpdatesFilteredOverview()
     {

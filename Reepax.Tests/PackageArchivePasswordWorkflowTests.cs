@@ -13,6 +13,31 @@ namespace Reepax.Tests;
 public partial class ArchivePasswordTests
 {
     [Fact]
+    public async Task AppendToExtractedPackage_PreservesEarlierPasswordAndWaitsForNewKey()
+    {
+        var package = CreatePasswordWorkflowPackage(("first", "FirstKey"));
+        var service = ArchiveExtractionService.Instance;
+        SettingsService.Instance.ReplaceArchivePasswords(["FirstKey"]);
+        Assert.True(await service.CheckAndExtractPackageAsync(package));
+        var previous = Assert.Single(package.ArchivePasswordState.Archives);
+        string first = Path.Combine(_tempDirectory, "first.txt");
+        File.WriteAllText(first, "edited");
+        string path = Path.Combine(_tempDirectory, "second.zip");
+        File.WriteAllBytes(path, CreateEncryptedZip("SecondKey", "second.txt", "second payload"));
+        package.AppendLinks([CompletedArchiveItem(path)]);
+        Assert.False(await service.CheckAndExtractPackageAsync(package));
+        Assert.True(package.RequiresArchivePassword);
+        Assert.False(package.IsFullyCompleted);
+        service.AddPackageArchivePassword(package, "second.zip", "SecondKey", remember: false);
+        Assert.True(await service.CheckAndExtractPackageAsync(package, force: true));
+        Assert.Same(previous.Value, package.ArchivePasswordState.Archives[previous.Key]);
+        Assert.Equal(1, Assert.Single(SettingsService.Instance.GetArchivePasswordEntries()).SuccessCount);
+        Assert.Equal("edited", File.ReadAllText(first));
+        Assert.Equal("second payload", File.ReadAllText(Path.Combine(_tempDirectory, "second.txt")));
+        Assert.True(package.IsFullyCompleted);
+    }
+
+    [Fact]
     public async Task PackagePasswordWait_DoesNotExtractEarlierArchivesOrRepeatUnchangedTrials()
     {
         var package = CreatePasswordWorkflowPackage(("first", "FirstKey"), ("second", "SecondKey"));

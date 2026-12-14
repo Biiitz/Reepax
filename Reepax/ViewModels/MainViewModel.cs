@@ -2831,8 +2831,8 @@ public partial class MainViewModel : ObservableObject
         if (!TryAssignNewDownloadTargets(newlyAddedItems))
             return;
         package.AutoResolveHostLinks = !isUpdate && (autoResolveHostLinks ?? package.AutoResolveHostLinks);
-        foreach (var item in newlyAddedItems) package.Items.Add(item);
-        package.RecalculateAggregates();
+        package.AppendLinks(newlyAddedItems);
+        if (autoQueue) PostDownloadActionService.Instance.NotifyWorkStarted();
         RecalculateGlobalStats();
         StatusSummary = Loc.Format("Status_LinksAddedToPackage", added, package.Name);
 
@@ -3044,7 +3044,8 @@ public partial class MainViewModel : ObservableObject
             _ = DownloadEngine.Instance.CancelOrPauseDownload(item.Id);
             package.Items.Remove(item);
         }
-        foreach (var item in newlyAddedItems) package.Items.Add(item);
+        package.AppendLinks(newlyAddedItems);
+        if (autoQueue && newlyAddedItems.Count > 0) PostDownloadActionService.Instance.NotifyWorkStarted();
 
         if (package.AutoResolveHostLinks &&
             (UpdateDetector.IsUpdatePackage(package) || newExtractedLinks.Any(UpdateDetector.IsUpdateLink)))
