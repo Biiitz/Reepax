@@ -69,8 +69,29 @@ internal static class PackageImportTargets
         return GetPackagePaths(packages, except: item).Any(targets.Contains);
     }
 
-    internal static HashSet<string> GetOccupiedPaths(IEnumerable<DownloadPackage> packages) =>
-        GetPackagePaths(packages).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    internal static HashSet<string> GetOccupiedPaths(IEnumerable<DownloadPackage> packages,
+        PackageDirectoryMoveService.Plan? move = null)
+    {
+        var occupied = GetPackagePaths(packages).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (move == null) return occupied;
+
+        // Outgoing downloads keep their bytes, including partial files and checkpoints.
+        foreach (var (item, path) in move.ItemPaths)
+        {
+            occupied.UnionWith(ReservedPaths(path));
+            string fallback = Path.Combine(move.Target, item.FileName);
+            if (!string.Equals(path, fallback, StringComparison.OrdinalIgnoreCase))
+                occupied.UnionWith(ReservedPaths(fallback));
+        }
+
+        // New links live directly under Target. Nested outputs also claim their top-level directory.
+        foreach (string relative in move.Files.Select(file => file.RelativePath).Concat(move.Directories))
+        {
+            int separator = relative.IndexOf(Path.DirectorySeparatorChar);
+            occupied.Add(Path.Combine(move.Target, separator < 0 ? relative : relative[..separator]));
+        }
+        return occupied;
+    }
 
     internal static string? AllocateNewTarget(string path, HashSet<string> occupied)
     {

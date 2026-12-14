@@ -2884,6 +2884,7 @@ public partial class MainViewModel : ObservableObject
         IsBusy = true;
         BusyMessage = Loc.Get("Status_ChangingDownloadPath");
         IReadOnlyList<DownloadItem> reservedItems = Array.Empty<DownloadItem>();
+        bool renamingDirectory = false;
         bool extractAfterEdit = false;
         List<DownloadItem>? addedItems = null;
         try
@@ -2898,9 +2899,9 @@ public partial class MainViewModel : ObservableObject
                 (string.IsNullOrWhiteSpace(directoryBeforeEdit) ||
                  !string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory)),
                      Path.TrimEndingDirectorySeparator(Path.GetFullPath(directoryBeforeEdit)), StringComparison.OrdinalIgnoreCase));
-            bool renameDirectory = rename && !string.IsNullOrWhiteSpace(package.SaveDirectory) &&
-                PackageDirectoryMoveService.CanRenamePackageDirectory(package, package.SaveDirectory);
-            if (relocate || renameDirectory)
+            renamingDirectory = rename && !relocate;
+            var plan = renamingDirectory ? package.PrepareDirectoryRename(name) : null;
+            if (relocate || plan != null)
             {
                 var items = package.ItemsSnapshot;
                 if (items.Any(item => item.IsUnavailableForProcessing) || IsPackageBusyForPathChange(package))
@@ -2913,22 +2914,32 @@ public partial class MainViewModel : ObservableObject
                 foreach (var item in reservedItems) item.SetPathChangePending(true);
                 if (IsPackageBusyForPathChange(package))
                     throw new InvalidOperationException("The package is being processed.");
-                if (!ConfirmRecoveredPathsForMove(new[] { package })) return;
+                if (relocate)
+                {
+                    if (!ConfirmRecoveredPathsForMove([package], out var confirmedPaths)) return;
+                    var allPackages = Packages.ToArray();
+                    var plans = await Task.Run(() => PackageDirectoryMoveService.Prepare([package], allPackages,
+                        directory, useExactDestination: true, confirmedPaths: confirmedPaths));
+                    plan = plans.Single();
+                }
+            }
+
+            var (removed, added) = PreparePackageLinks(package, newExtractedLinks, name, plan?.Target ?? package.SaveDirectory);
+            if (!TryAssignNewDownloadTargets(added, plan))
+            {
+                RenameFailureNotification(StatusSummary);
+                return;
             }
 
             bool cleaned = true;
-            if (relocate)
-            {
-                var allPackages = Packages.ToArray();
-                var plans = await Task.Run(() => PackageDirectoryMoveService.Prepare(new[] { package }, allPackages,
-                    directory, useExactDestination: true));
-                cleaned = await ExecuteDownloadPathPlanAsync(plans.Single());
-                if (rename) package.RenameAfterRelocation(name);
-            }
-            else if (rename && !TryRenamePackage(package, name)) return;
+            if (relocate) cleaned = await ExecuteDownloadPathPlanAsync(plan!);
+            else if (plan != null) package.ApplyDirectoryRename(plan);
+            if (rename) package.RenameAfterRelocation(name);
+            renamingDirectory = false;
 
-            (addedItems, extractAfterEdit) = EditPackageCore(package, newExtractedLinks, autoExtractArchives, lowResourceExtraction,
+            extractAfterEdit = EditPackageCore(package, newExtractedLinks, removed, added, autoExtractArchives, lowResourceExtraction,
                 deleteArchiveAfterExtraction, moveArchiveToRecycleBin);
+            addedItems = added;
             if (!cleaned)
             {
                 StatusSummary = Loc.Format("Status_DownloadPathsCleanupIncomplete", 1);
@@ -2938,7 +2949,7 @@ public partial class MainViewModel : ObservableObject
         catch (Exception)
         {
             AppLogger.Warn("[MainViewModel] Could not apply package changes.");
-            StatusSummary = Loc.Format("Status_DownloadPathFailed", 0, 1);
+            StatusSummary = renamingDirectory ? Loc.Get("Status_PackageRenameFailed") : Loc.Format("Status_DownloadPathFailed", 0, 1);
             RenameFailureNotification(StatusSummary);
         }
         finally
@@ -2955,12 +2966,9 @@ public partial class MainViewModel : ObservableObject
             _ = Services.Extractor.ArchiveExtractionService.Instance.CheckAndExtractPackageAsync(package);
     }
 
-    private (List<DownloadItem> AddedItems, bool Extract) EditPackageCore(DownloadPackage package, List<ExtractedLink> newExtractedLinks,
-        bool autoExtractArchives, bool lowResourceExtraction, bool deleteArchiveAfterExtraction, bool moveArchiveToRecycleBin)
+    private static (List<DownloadItem> Removed, List<DownloadItem> Added) PreparePackageLinks(
+        DownloadPackage package, List<ExtractedLink> newExtractedLinks, string name, string directory)
     {
-        bool autoExtractChangedToTrue = !package.AutoExtractArchives && autoExtractArchives;
-
-        // 3. Synchronize links
         static bool Matches(ExtractedLink l, DownloadItem item)
         {
             if (!string.IsNullOrWhiteSpace(item.OriginalUrl))
@@ -2981,19 +2989,20 @@ public partial class MainViewModel : ObservableObject
             return false;
         }
 
-        // a) Identify and stop removed items
         var itemsToRemove = package.Items
             .Where(item => !newExtractedLinks.Any(link => Matches(link, item)))
             .ToList();
 
-        // b) Identify newly added links
         var linksToAdd = newExtractedLinks
             .Where(link => !package.Items.Any(item => Matches(link, item)))
             .ToList();
 
-        bool autoQueue = _queueManager.IsRunning && package.IsEnabled;
         int crypticIndex = package.Items.Count - itemsToRemove.Count;
         var newlyAddedItems = new List<DownloadItem>();
+        if (string.IsNullOrWhiteSpace(directory))
+            directory = SettingsService.Instance.Settings.DefaultDownloadDirectory;
+        if (string.IsNullOrWhiteSpace(directory))
+            directory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
         foreach (var link in linksToAdd)
         {
@@ -3002,15 +3011,7 @@ public partial class MainViewModel : ObservableObject
                 cleanFileName == "download_file" ||
                 LinkExtractor.IsPureNumericOrHash(cleanFileName))
             {
-                cleanFileName = $"{package.Name}.part{++crypticIndex:D2}.rar";
-            }
-
-            var effectiveSaveDir = !string.IsNullOrWhiteSpace(package.SaveDirectory)
-                ? package.SaveDirectory
-                : SettingsService.Instance.Settings.DefaultDownloadDirectory;
-            if (string.IsNullOrWhiteSpace(effectiveSaveDir))
-            {
-                effectiveSaveDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                cleanFileName = $"{name}.part{++crypticIndex:D2}.rar";
             }
 
             var item = new DownloadItem
@@ -3021,17 +3022,25 @@ public partial class MainViewModel : ObservableObject
                 FileName = cleanFileName,
                 HosterName = link.Hoster.DisplayName,
                 HosterIconKey = link.Hoster.IconKey,
-                SaveFilePath = Path.Combine(effectiveSaveDir, cleanFileName),
-                Status = autoQueue ? DownloadStatus.Queued : DownloadStatus.Paused,
-                StatusMessage = autoQueue ? Loc.Get("Status_Queued") : Loc.Get("Status_Paused")
+                SaveFilePath = Path.Combine(directory, cleanFileName)
             };
 
             newlyAddedItems.Add(item);
         }
+        return (itemsToRemove, newlyAddedItems);
+    }
 
-        // Include outgoing items when reserving paths for their replacements.
-        if (!TryAssignNewDownloadTargets(newlyAddedItems))
-            return ([], false);
+    private bool EditPackageCore(DownloadPackage package, List<ExtractedLink> newExtractedLinks,
+        List<DownloadItem> itemsToRemove, List<DownloadItem> newlyAddedItems,
+        bool autoExtractArchives, bool lowResourceExtraction, bool deleteArchiveAfterExtraction, bool moveArchiveToRecycleBin)
+    {
+        bool autoExtractChangedToTrue = !package.AutoExtractArchives && autoExtractArchives;
+        bool autoQueue = _queueManager.IsRunning && package.IsEnabled;
+        foreach (var item in newlyAddedItems)
+        {
+            item.Status = autoQueue ? DownloadStatus.Queued : DownloadStatus.Paused;
+            item.StatusMessage = autoQueue ? Loc.Get("Status_Queued") : Loc.Get("Status_Paused");
+        }
 
         package.AutoExtractArchives = autoExtractArchives;
         package.LowResourceExtraction = lowResourceExtraction;
@@ -3051,7 +3060,6 @@ public partial class MainViewModel : ObservableObject
             (UpdateDetector.IsUpdatePackage(package) || newExtractedLinks.Any(UpdateDetector.IsUpdateLink)))
             package.AutoResolveHostLinks = false;
 
-        // 4. Aggregates & persistence
         package.RecalculateAggregates();
         RecalculateGlobalStats();
         StatusSummary = Loc.Format("Status_PackageUpdated", package.Name);
@@ -3064,8 +3072,8 @@ public partial class MainViewModel : ObservableObject
         }
 
         // Start retroactive extraction only after path reservations have been released.
-        return (newlyAddedItems, autoExtractChangedToTrue && package.Items.Count > 0 &&
-            package.Items.Where(i => i.IsEnabled).All(i => i.Status == DownloadStatus.Completed));
+        return autoExtractChangedToTrue && package.Items.Count > 0 &&
+            package.Items.Where(i => i.IsEnabled).All(i => i.Status == DownloadStatus.Completed);
     }
 
     /// <summary>

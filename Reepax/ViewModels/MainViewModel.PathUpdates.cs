@@ -11,14 +11,14 @@ namespace Reepax.ViewModels;
 
 public partial class MainViewModel
 {
-    private bool TryAssignNewDownloadTargets(IEnumerable<DownloadItem> items)
+    private bool TryAssignNewDownloadTargets(IEnumerable<DownloadItem> items, PackageDirectoryMoveService.Plan? move = null)
     {
         try
         {
             HashSet<string>? occupied = null;
             foreach (var item in items)
             {
-                occupied ??= PackageImportTargets.GetOccupiedPaths(Packages);
+                occupied ??= PackageImportTargets.GetOccupiedPaths(Packages, move);
                 string? target = PackageImportTargets.AllocateNewTarget(item.SaveFilePath!, occupied);
                 if (target == null)
                 {

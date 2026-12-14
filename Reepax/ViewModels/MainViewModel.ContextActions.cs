@@ -118,9 +118,10 @@ public partial class MainViewModel
             foreach (var item in items) item.SetPathChangePending(true);
             if (packages.Any(IsPackageBusyForPathChange))
                 throw new InvalidOperationException("A selected package is being processed.");
-            if (!ConfirmRecoveredPathsForMove(packages)) return false;
+            if (!ConfirmRecoveredPathsForMove(packages, out var confirmedPaths)) return false;
             var allPackages = Packages.ToArray();
-            var plans = await Task.Run(() => PackageDirectoryMoveService.Prepare(packages, allPackages, destination));
+            var plans = await Task.Run(() => PackageDirectoryMoveService.Prepare(packages, allPackages, destination,
+                confirmedPaths: confirmedPaths));
             foreach (var plan in plans)
             {
                 cleaned &= await ExecuteDownloadPathPlanAsync(plan);
@@ -147,18 +148,15 @@ public partial class MainViewModel
         }
     }
 
-    private bool ConfirmRecoveredPathsForMove(DownloadPackage[] packages)
+    private bool ConfirmRecoveredPathsForMove(DownloadPackage[] packages, out string[] paths)
     {
-        var recovered = packages.Where(package => package.RequiresRecoveredPathConfirmation).ToArray();
-        if (recovered.Length == 0) return true;
-        IReadOnlyList<string> paths = recovered.Select(package => package.SaveDirectory).ToArray();
-        var confirmed = RecoveredPathConfirmationOverride?.Invoke(paths) ??
+        paths = packages.Where(package => package.RequiresRecoveredPathConfirmation)
+            .Select(package => package.SaveDirectory).ToArray();
+        if (paths.Length == 0) return true;
+        return RecoveredPathConfirmationOverride?.Invoke(paths) ??
             (!DownloadPersistenceService.IsTestEnvironment && Views.ConfirmDialog.Show(
                 Loc.Get("Dialog_ConfirmRecoveredPaths_Title"),
                 Loc.Format("Dialog_ConfirmRecoveredMove_Message", string.Join(Environment.NewLine, paths)), isDanger: true));
-        if (!confirmed) return false;
-        foreach (var package in recovered) package.RequiresRecoveredPathConfirmation = false;
-        return true;
     }
 
     private static async Task<bool> ExecuteDownloadPathPlanAsync(PackageDirectoryMoveService.Plan plan)

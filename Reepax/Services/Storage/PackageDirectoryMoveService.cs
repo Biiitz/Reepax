@@ -33,6 +33,7 @@ internal sealed class PackageDirectoryMoveService
             foreach (var entry in ItemPaths) entry.Key.SaveFilePath = entry.Value;
             Package.ExtractionDirectory = ExtractionDirectory;
             Package.ExtractedFiles = ExtractedFiles;
+            Package.RequiresRecoveredPathConfirmation = false;
             DownloadPersistenceService.Instance.RequestSave();
         }
     }
@@ -43,12 +44,12 @@ internal sealed class PackageDirectoryMoveService
     }
 
     internal static Plan[] Prepare(DownloadPackage[] packages, DownloadPackage[] allPackages, string destination,
-        bool useExactDestination = false)
+        bool useExactDestination = false, string[]? confirmedPaths = null)
     {
         var root = Path.GetFullPath(destination);
         EnsurePlainPath(root);
         allPackages = IncludeClippedPackages(packages.Concat(allPackages));
-        var plans = packages.Select(package => PreparePackage(package, allPackages, root, useExactDestination)).ToArray();
+        var plans = packages.Select(package => PreparePackage(package, allPackages, root, useExactDestination, confirmedPaths)).ToArray();
         if (plans.Select(plan => plan.Target).Distinct(StringComparer.OrdinalIgnoreCase).Count() != plans.Length)
             throw new IOException("Package destinations overlap.");
         foreach (var plan in plans)
@@ -75,9 +76,10 @@ internal sealed class PackageDirectoryMoveService
         return visited.ToArray();
     }
 
-    private static Plan PreparePackage(DownloadPackage package, DownloadPackage[] allPackages, string root, bool useExactDestination)
+    private static Plan PreparePackage(DownloadPackage package, DownloadPackage[] allPackages, string root, bool useExactDestination,
+        string[]? confirmedPaths = null)
     {
-        if (package.RequiresRecoveredPathConfirmation)
+        if (package.RequiresRecoveredPathConfirmation && confirmedPaths?.Contains(package.SaveDirectory) != true)
             throw new IOException("The recovered source directory requires confirmation.");
         string target = root;
         if (!useExactDestination)

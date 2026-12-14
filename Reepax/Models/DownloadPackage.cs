@@ -1189,62 +1189,63 @@ public partial class DownloadPackage : ObservableObject
 
     private bool TryUpdateDirectoryForName(string value)
     {
-        if (string.IsNullOrWhiteSpace(value) || string.IsNullOrWhiteSpace(SaveDirectory))
-            return true;
-
         try
         {
-            // A shared or protected directory is independent of this package's display name.
-            if (!PackageDirectoryMoveService.CanRenamePackageDirectory(this, SaveDirectory))
-                return true;
-
-            var normalizedDir = SaveDirectory.TrimEnd('\\', '/');
-            var parentDir = System.IO.Path.GetDirectoryName(normalizedDir);
-            if (!string.IsNullOrWhiteSpace(parentDir))
-            {
-                var safeDir = Services.Extractor.PackageGrouper.MakeSafeDirectoryName(value.Trim());
-                if (string.IsNullOrWhiteSpace(safeDir)) safeDir = value.Trim();
-
-                var oldDir = normalizedDir;
-                var newDir = System.IO.Path.Combine(parentDir, safeDir);
-
-                if (!string.Equals(oldDir, newDir, StringComparison.Ordinal))
-                {
-                    bool caseOnly = string.Equals(oldDir, newDir, StringComparison.OrdinalIgnoreCase);
-                    if (!caseOnly && (Path.Exists(newDir) || IsDownloadDirectoryReserved(newDir)))
-                    {
-                        AppLogger.Warn("[DownloadPackage] Package rename target already exists.");
-                        return false;
-                    }
-                    bool sourceExists = Directory.Exists(oldDir);
-                    var plan = PackageDirectoryMoveService.Prepare([this],
-                        PackageDirectoryMoveService.GetRenamePackages(this), newDir, useExactDestination: true).Single();
-                    if (caseOnly)
-                    {
-                        // Change only the casing of the directory entry without a temporary move.
-                        if (sourceExists) RenameDirectory(oldDir, newDir);
-                        RelocateExtractionPaths(oldDir, newDir);
-                        SaveDirectory = newDir;
-                        foreach (var (item, path) in plan.ItemPaths)
-                            item.SaveFilePath = Path.Combine(newDir, Path.GetRelativePath(oldDir, path));
-                    }
-                    else
-                    {
-                        plan = plan with { CleanSourceDirectory = sourceExists };
-                        bool cleaned = new PackageDirectoryMoveService()
-                            .ExecuteAsync(plan, RenameDirectory, moveEmptyDirectory: sourceExists).GetAwaiter().GetResult();
-                        plan.ApplyPaths();
-                        if (!cleaned) AppLogger.Warn("[DownloadPackage] Package rename left source entries in place.");
-                    }
-                }
-            }
+            if (PrepareDirectoryRename(value) is { } plan)
+                ApplyDirectoryRename(plan);
+            return true;
         }
         catch (Exception ex)
         {
-            AppLogger.Warn($"[DownloadPackage] Could not rename package directory", ex);
+            AppLogger.Warn("[DownloadPackage] Could not rename package directory", ex);
             return false;
         }
-        return true;
+    }
+
+    internal PackageDirectoryMoveService.Plan? PrepareDirectoryRename(string value)
+    {
+        // Shared and protected directories are independent of the display name.
+        if (string.IsNullOrWhiteSpace(value) || string.IsNullOrWhiteSpace(SaveDirectory) ||
+            !PackageDirectoryMoveService.CanRenamePackageDirectory(this, SaveDirectory))
+            return null;
+
+        var oldDir = SaveDirectory.TrimEnd('\\', '/');
+        var parentDir = Path.GetDirectoryName(oldDir);
+        if (string.IsNullOrWhiteSpace(parentDir)) return null;
+
+        var safeDir = Services.Extractor.PackageGrouper.MakeSafeDirectoryName(value.Trim());
+        if (string.IsNullOrWhiteSpace(safeDir)) safeDir = value.Trim();
+        var newDir = Path.Combine(parentDir, safeDir);
+        if (string.Equals(oldDir, newDir, StringComparison.Ordinal)) return null;
+        if (!string.Equals(oldDir, newDir, StringComparison.OrdinalIgnoreCase) &&
+            (Path.Exists(newDir) || IsDownloadDirectoryReserved(newDir)))
+            throw new IOException("Package rename target already exists.");
+
+        return PackageDirectoryMoveService.Prepare([this],
+            PackageDirectoryMoveService.GetRenamePackages(this), newDir, useExactDestination: true).Single();
+    }
+
+    internal void ApplyDirectoryRename(PackageDirectoryMoveService.Plan plan)
+    {
+        string oldDir = plan.Source!;
+        string newDir = plan.Target;
+        bool sourceExists = Directory.Exists(oldDir);
+        if (string.Equals(oldDir, newDir, StringComparison.OrdinalIgnoreCase))
+        {
+            // Change only the casing of the directory entry without a temporary move.
+            if (sourceExists) RenameDirectory(oldDir, newDir);
+            RelocateExtractionPaths(oldDir, newDir);
+            SaveDirectory = newDir;
+            foreach (var (item, path) in plan.ItemPaths)
+                item.SaveFilePath = Path.Combine(newDir, Path.GetRelativePath(oldDir, path));
+            return;
+        }
+
+        plan = plan with { CleanSourceDirectory = sourceExists };
+        bool cleaned = new PackageDirectoryMoveService()
+            .ExecuteAsync(plan, RenameDirectory, moveEmptyDirectory: sourceExists).GetAwaiter().GetResult();
+        plan.ApplyPaths();
+        if (!cleaned) AppLogger.Warn("[DownloadPackage] Package rename left source entries in place.");
     }
 
     private bool IsDownloadDirectoryReserved(string directory)

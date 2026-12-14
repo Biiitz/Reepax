@@ -4,6 +4,8 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Reepax.Models;
 using Reepax.Services.Download;
+using Reepax.Services.Extractor;
+using Reepax.Services.Localization;
 using Reepax.Services.Storage;
 using Reepax.ViewModels;
 using Xunit;
@@ -86,6 +88,70 @@ public sealed class PackageEditingPathTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData("replace", true, false, true)]
+    [InlineData("replace", true, true, false)]
+    [InlineData("replace", false, true, false)]
+    [InlineData("replace", false, true, true)]
+    [InlineData("replace", false, false, false)]
+    [InlineData("keep", true, true, true)]
+    [InlineData("duplicate", true, true, true)]
+    [InlineData("output", true, true, false)]
+    [InlineData("recovered", true, true, true)]
+    public async Task ConflictingLinks_RejectTheEntireEditBeforeMovingOrRenaming(
+        string conflict, bool move, bool rename, bool shared)
+    {
+        var package = CreatePackage(shared, "demo.zip");
+        string source = package.SaveDirectory;
+        string target = Directory.CreateDirectory(Path.Combine(_root, "ChosenDestination")).FullName;
+        var partial = package.Items[1];
+        partial.OriginalUrl = "https://example.invalid/alt/demo.zip";
+        package.RequiresRecoveredPathConfirmation = conflict == "recovered";
+        _model.RecoveredPathConfirmationOverride = _ => true;
+        string links = package.Items[0].OriginalUrl + "\n";
+        if (conflict == "keep") links += partial.OriginalUrl + "\n";
+        if (conflict == "output")
+        {
+            string path = Path.Combine(source, "result.zip");
+            File.WriteAllBytes(path, [37, 41]);
+            package.RecordExtractedFiles([new ExtractedPackageFile(path, 2, File.GetLastWriteTimeUtc(path).Ticks)]);
+        }
+        links += conflict switch
+        {
+            "duplicate" => "https://example.invalid/a/new.zip\nhttps://example.invalid/b/new.zip",
+            "output" => "https://example.invalid/neu/result.zip",
+            _ => "https://example.invalid/neu/demo.zip"
+        };
+        var files = SnapshotFiles(source);
+        var items = package.Items.Select(item => (item.Id, item.OriginalUrl, item.Status, item.DownloadedBytes)).ToArray();
+        var messages = new List<string>();
+        _model.RenameFailureNotification = messages.Add;
+
+        await _model.EditPackageAsync(package, links, rename ? "Renamed" : package.Name, move ? target : source,
+            true, true, true, true);
+
+        AssertOriginal(package);
+        Assert.Same(partial, package.Items[1]);
+        Assert.False(_model.IsBusy);
+        Assert.All(package.Items, item => Assert.False(item.IsUnavailableForProcessing));
+        Assert.Equal(Loc.Get("Import_OccupiedTargets"), Assert.Single(messages));
+        Assert.Equal(messages[0], _model.StatusSummary);
+        using var storage = new DownloadPersistenceService(Path.Combine(_root, "downloads.json"));
+        storage.SaveDownloads([package], sync: true);
+        AssertOriginal(Assert.Single(storage.LoadDownloads()));
+
+        void AssertOriginal(DownloadPackage actual)
+        {
+            AssertUnchanged(actual, source, files);
+            Assert.Equal(package.Id, actual.Id);
+            Assert.Equal(items, actual.Items.Select(item => (item.Id, item.OriginalUrl, item.Status, item.DownloadedBytes)));
+            Assert.Equal(conflict == "recovered", actual.RequiresRecoveredPathConfirmation);
+            Assert.Empty(Directory.GetFileSystemEntries(target));
+            Assert.False(Directory.Exists(Path.Combine(_root, "Renamed")));
+            Assert.Empty(Directory.GetDirectories(_root, ".download-move-*"));
+        }
+    }
+
     [Fact]
     public async Task OccupiedDestination_PreservesOriginalNameOptionsDataAndForeignTarget()
     {
@@ -144,13 +210,19 @@ public sealed class PackageEditingPathTests : IDisposable
     public async Task LockedPartialFile_LeavesTheEditUnappliedAndCanBeRetriedAfterUnlocking()
     {
         var package = CreatePackage(shared: true);
+        using var client = new HttpClient(new TestMockHttpMessageHandler((_, _) =>
+            Task.FromResult(new HttpResponseMessage { Content = new ByteArrayContent([1, 2, 3]) })));
+        _model.MetadataResolver = new LinkMetadataResolverService(client);
+        string links = string.Join("\n", package.Items.Select(item => item.OriginalUrl)) +
+            "\nhttps://example.invalid/neu/partial.bin\nhttps://example.invalid/extra.zip";
         string source = package.SaveDirectory;
         var files = SnapshotFiles(source);
         string target = Path.Combine(_root, "ChosenDestination");
         using (var locked = new FileStream(package.Items[1].SaveFilePath + ".part", FileMode.Open,
             FileAccess.ReadWrite, FileShare.None))
         {
-            await EditAsync(package, "Renamed", target);
+            await _model.EditPackageAsync(package, links, "Renamed", target, true, true, true, true);
+            Assert.Equal(2, package.Items.Count);
             Assert.Equal("SourceFolder", package.Name);
             Assert.Equal(source, package.SaveDirectory);
             Assert.False(package.AutoExtractArchives);
@@ -162,8 +234,12 @@ public sealed class PackageEditingPathTests : IDisposable
         }
         AssertUnchanged(package, source, files);
 
-        await EditAsync(package, "Renamed", target);
+        await _model.EditPackageAsync(package, links, "Renamed", target, true, true, true, true);
+        await _model.ResolvePackageSizesAsync([package]).WaitAsync(TimeSpan.FromSeconds(10));
 
+        Assert.Equal(4, package.Items.Count);
+        Assert.Equal(Path.Combine(target, "partial_1.bin"), package.Items[2].SaveFilePath);
+        Assert.Equal(Path.Combine(target, "extra.zip"), package.Items[3].SaveFilePath);
         Assert.Equal("Renamed", package.Name);
         Assert.Equal(target, package.SaveDirectory);
         foreach (var file in files.Where(file => file.Key != "foreign.bin"))
@@ -327,7 +403,7 @@ public sealed class PackageEditingPathTests : IDisposable
         Assert.False(File.Exists(resumed.SaveFilePath + ".part.segments"));
     }
 
-    private DownloadPackage CreatePackage(bool shared)
+    private DownloadPackage CreatePackage(bool shared, string partialName = "partial.bin")
     {
         string source = Directory.CreateDirectory(Path.Combine(_root, "SourceFolder")).FullName;
         byte[] completed = new byte[] { 2, 3, 5, 7 };
@@ -339,8 +415,8 @@ public sealed class PackageEditingPathTests : IDisposable
                 DownloadedBytes = completed.Length, TotalBytes = completed.Length,
                 ExpectedChecksum = Convert.ToHexString(SHA256.HashData(completed)),
                 CalculatedChecksum = Convert.ToHexString(SHA256.HashData(completed)) },
-            new DownloadItem { FileName = "partial.bin", SaveFilePath = Path.Combine(source, "partial.bin"),
-                OriginalUrl = "https://example.invalid/partial.bin", Status = DownloadStatus.Paused,
+            new DownloadItem { FileName = partialName, SaveFilePath = Path.Combine(source, partialName),
+                OriginalUrl = "https://example.invalid/" + partialName, Status = DownloadStatus.Paused,
                 DownloadedBytes = 3, TotalBytes = 10 }
         });
         File.WriteAllBytes(package.Items[0].SaveFilePath!, completed);
