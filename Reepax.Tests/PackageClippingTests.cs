@@ -242,6 +242,26 @@ public class PackageClippingTests
     }
 
     [Fact]
+    public async Task RemovePackage_DropsSelectedFileReferenceWhenItsWholePackageIsRemoved()
+    {
+        var vm = new MainViewModel();
+        var package = new DownloadPackage { Name = "Example" };
+        var file = new DownloadItem { FileName = "example.bin", PackageId = package.Id };
+        package.Items.Add(file);
+        vm.Packages.Add(package);
+        try
+        {
+            vm.SelectItemFromPointer(file, controlPressed: false, wasSelected: false);
+            vm.SelectPackageFromPointer(package, controlPressed: true, wasSelected: false);
+            await vm.RemovePackage(package, deleteFilesFromDisk: false);
+            Assert.DoesNotContain(package, vm.Packages);
+            Assert.Null(vm.SelectedPackage);
+            Assert.Null(vm.SelectedItem);
+        }
+        finally { vm.Packages.Remove(package); }
+    }
+
+    [Fact]
     public async Task RemovePackage_UnclipsChildrenSafelyToRoot()
     {
         var vm = new MainViewModel();

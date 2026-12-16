@@ -182,6 +182,124 @@ public partial class DownloadListVirtualizationTests
     }
 
     [Theory]
+    [InlineData("parent")]
+    [InlineData("child")]
+    [InlineData("mixed")]
+    [InlineData("completed")]
+    public void Removal_ClippedRowsMatchReloadWithoutPromotingDeletedChildren(string mode)
+    {
+        RunInSta(() =>
+        {
+            var model = new MainViewModel();
+            var previous = model.Packages.ToArray();
+            var filter = model.SelectedStatusFilter;
+            var directory = Directory.CreateTempSubdirectory("ClippedRemoval_");
+            var view = new DownloadListView();
+            var promoted = new List<DownloadPackage>();
+            void TrackRoots(object? sender, NotifyCollectionChangedEventArgs args)
+            {
+                if (args.NewItems != null) promoted.AddRange(args.NewItems.Cast<DownloadPackage>());
+            }
+            try
+            {
+                model.Packages.Clear();
+                model.SelectedStatusFilter = DownloadStatusFilter.All;
+                var parent = Add("Visible parent", "parent.bin", true);
+                var child = Add("Visible Z", "child.bin", true);
+                var hidden = Add("Other", "other.bin", false);
+                var kept = Add("Visible A", "kept.bin", false);
+                foreach (var package in new[] { child, hidden, kept }) model.ClipPackage(package, parent);
+                model.SearchFilterText = "Visible";
+                model.ToggleColumnSort("Name");
+                model.ExpandAll();
+                view.Packages = model.RootPackages;
+                Assert.Equal(new[] { parent, hidden, kept, child }.SelectMany(p => new[] { p.Id, p.Items[0].Id }), Rows());
+                var parentFile = parent.Items[0];
+                var childFile = child.Items[0];
+                model.RootPackages.CollectionChanged += TrackRoots;
+                model.CleanupConfirmationOverride = _ => (true, mode != "parent", false);
+                model.DiskCleanupRunner = scan => { scan(); return Task.CompletedTask; };
+                if (mode == "mixed")
+                {
+                    model.SelectItemFromPointer(parentFile, controlPressed: false, wasSelected: false);
+                    model.SelectPackageFromPointer(child, controlPressed: true, wasSelected: false);
+                    model.DeleteSelected().GetAwaiter().GetResult();
+                    Assert.Null(model.SelectedItem);
+                    Assert.Null(model.SelectedPackage);
+                }
+                else
+                {
+                    model.SelectItemFromPointer(kept.Items[0], controlPressed: false, wasSelected: false);
+                    if (mode == "completed") model.ClearCompleted();
+                    else model.DeleteFromDownloadListAsync(contextItem: mode == "parent" ? parentFile : childFile)
+                        .GetAwaiter().GetResult();
+                    Assert.Same(kept.Items[0], model.SelectedItem);
+                    Assert.True(kept.Items[0].IsSelected);
+                }
+
+                DownloadPackage[] expected = mode switch
+                {
+                    "parent" => [kept, child],
+                    "child" => [parent, hidden, kept],
+                    _ => [kept]
+                };
+                var expectedRows = expected.SelectMany(package => new[] { package.Id, package.Items.Single().Id }).ToArray();
+                Assert.Equal(expectedRows, Rows());
+                if (mode != "parent") Assert.DoesNotContain(child, promoted);
+                Assert.Equal(mode == "child" ? new[] { hidden, kept } : [], parent.ClippedPackages);
+                Assert.Equal(mode == "child" ? parent.Id : (Guid?)null, hidden.ParentPackageId);
+                Assert.Equal(mode == "child" ? parent.Name : null, hidden.ParentPackageName);
+                Assert.Contains(hidden, model.Packages);
+                Assert.Equal(mode != "mixed", File.Exists(parentFile.SaveFilePath));
+                Assert.Equal(mode is "parent" or "completed", File.Exists(childFile.SaveFilePath));
+                using var storage = new DownloadPersistenceService(Path.Combine(directory.FullName, "downloads.json"));
+                storage.SaveDownloads(model.Packages, sync: true);
+                model.Packages.Clear();
+                foreach (var package in storage.LoadDownloads()) model.Packages.Add(package);
+                Assert.Equal(expectedRows, Rows());
+                foreach (var item in new[] { hidden.Items[0], kept.Items[0] })
+                    Assert.Equal(new byte[] { 5, 6, 7 }, File.ReadAllBytes(item.SaveFilePath + ".part"));
+                if (File.Exists(parentFile.SaveFilePath))
+                    Assert.Equal(new byte[] { 1, 2, 3 }, File.ReadAllBytes(parentFile.SaveFilePath));
+                if (File.Exists(childFile.SaveFilePath))
+                    Assert.Equal(new byte[] { 1, 2, 3 }, File.ReadAllBytes(childFile.SaveFilePath));
+            }
+            finally
+            {
+                view.Packages = null;
+                model.RootPackages.CollectionChanged -= TrackRoots;
+                model.SortColumn = null;
+                model.SortDirection = null;
+                model.ClearSearchFilter();
+                model.Packages.Clear();
+                model.SelectedStatusFilter = filter;
+                foreach (var package in previous) model.Packages.Add(package);
+                directory.Delete(true);
+            }
+
+            Guid[] Rows()
+            {
+                Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                return view.Items.Cast<DownloadListRow>().Select(row =>
+                    row.Model is DownloadItem item ? item.Id : row.Package.Id).ToArray();
+            }
+
+            DownloadPackage Add(string name, string file, bool completed)
+            {
+                var package = new DownloadPackage { Name = name, SaveDirectory = directory.FullName, AutoPar2Repair = false,
+                    HasCompletedNotified = completed };
+                string path = Path.Combine(directory.FullName, file);
+                File.WriteAllBytes(completed ? path : path + ".part", completed ? [1, 2, 3] : [5, 6, 7]);
+                package.Items.Add(new DownloadItem { PackageId = package.Id, FileName = file, SaveFilePath = path,
+                    Status = completed ? DownloadStatus.Completed : DownloadStatus.Paused,
+                    DownloadedBytes = 3, TotalBytes = completed ? 3 : 10 });
+                model.Packages.Add(package);
+                return package;
+            }
+        });
+    }
+
+    [Theory]
     [InlineData(5000)]
     [InlineData(10000)]
     public void Projection_LargePackageMovesBoundNotificationsAndRetainRows(int filesPerPackage)

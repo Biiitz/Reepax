@@ -361,6 +361,7 @@ public partial class MainViewModel
 
     private void RemoveSelectionFromUi(IReadOnlyCollection<DownloadPackage> packages, IReadOnlyCollection<DownloadItem> items)
     {
+        var removedPackages = packages.ToList();
         foreach (var item in items)
         {
             var parent = Packages.FirstOrDefault(package => package.Items.Contains(item));
@@ -368,20 +369,33 @@ public partial class MainViewModel
                 continue;
             parent.Items.Remove(item);
             if (parent.Items.Count == 0)
-            {
-                Packages.Remove(parent);
-                if (SelectedPackage == parent)
-                    SelectedPackage = null;
-            }
+                removedPackages.Add(parent);
             else
                 parent.RecalculateAggregates();
             if (SelectedItem == item)
                 SelectedItem = null;
         }
-        foreach (var package in packages)
-            RemovePackageFromUi(package);
+        RemovePackagesFromUi(removedPackages);
         RecalculateGlobalStats();
         DownloadPersistenceService.Instance.RequestSave();
+    }
+
+    private void RemovePackagesFromUi(List<DownloadPackage> packages)
+    {
+        if (packages.Count == 0) return;
+
+        // A released child may itself be part of the same removal.
+        _isReorderingPackages = true;
+        try
+        {
+            foreach (var package in packages)
+                RemovePackageFromUi(package);
+        }
+        finally
+        {
+            _isReorderingPackages = false;
+            RefreshRootPackages();
+        }
     }
 
     private void RemovePackageFromUi(DownloadPackage package)
@@ -393,7 +407,13 @@ public partial class MainViewModel
             package.ClippedPackages.Remove(child);
         }
         if (package.ParentPackageId.HasValue)
+        {
             Packages.FirstOrDefault(parent => parent.Id == package.ParentPackageId.Value)?.ClippedPackages.Remove(package);
+            package.ParentPackageId = null;
+            package.ParentPackageName = null;
+        }
+        if (SelectedItem != null && package.Items.Contains(SelectedItem))
+            SelectedItem = null;
         Packages.Remove(package);
         if (SelectedPackage == package)
             SelectedPackage = null;

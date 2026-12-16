@@ -1434,17 +1434,18 @@ public partial class MainViewModel : ObservableObject
 
         // The modal dialog can dispatch completion, verification and extraction updates.
         if (SelectedMainTab != AppMainTab.Downloads || IsRemovalInProgress) return;
+        var removedPackages = new List<DownloadPackage>();
         bool changed = false;
         foreach (var package in Packages.ToArray())
         {
             var completed = GetClearableItems(package).ToArray();
             if (completed.Length == 0) continue;
             changed = true;
-            if (SelectedItem != null && completed.Contains(SelectedItem)) SelectedItem = null;
             if (completed.Length == package.Items.Count)
-                RemovePackageFromUi(package);
+                removedPackages.Add(package);
             else
             {
+                if (SelectedItem != null && completed.Contains(SelectedItem)) SelectedItem = null;
                 package.UpdateItems(() =>
                 {
                     foreach (var item in completed) package.Items.Remove(item);
@@ -1453,6 +1454,7 @@ public partial class MainViewModel : ObservableObject
         }
 
         if (!changed) return;
+        RemovePackagesFromUi(removedPackages);
         DownloadPersistenceService.Instance.SaveDownloads(Packages);
         RecalculateGlobalStats();
     }
