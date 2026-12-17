@@ -1,5 +1,6 @@
 using System;
 using System.Threading.Tasks;
+using Reepax.Models;
 
 namespace Reepax.Services.Browser;
 
@@ -53,6 +54,12 @@ internal sealed class NativeDownloadSession
             attempt.TrySetException(ex);
         }
         return attempt.Task;
+    }
+
+    internal void ReportProgress(DownloadItem item, long received, long total, double speed)
+    {
+        if (!IsActive || StopRequested || item.IsUnavailableForProcessing) return;
+        item.UpdateProgress(received, item.TotalBytes > 0 ? item.TotalBytes : total, speed);
     }
 
     internal bool Complete() => _finished.TrySetResult(true);

@@ -1515,7 +1515,7 @@ public partial class QueueManager
     }
 
     internal async Task OnBrowserNativeDownloadCompletedAsync(int windowId, bool success, string? error, string? filePath,
-        DownloadFailure? failure = null)
+        DownloadFailure? failure = null, (long Received, long Total)? finalProgress = null)
     {
         DownloadItem? item;
         TaskCompletionSource<bool>? pathOperation;
@@ -1540,7 +1540,18 @@ public partial class QueueManager
         {
             try
             {
-                item.PendingVerification = PendingDownloadVerification.Capture(filePath ?? item.SaveFilePath, item);
+                var path = filePath ?? item.SaveFilePath;
+                item.PendingVerification = PendingDownloadVerification.Capture(path, item);
+                long? received = finalProgress?.Received;
+                if (received == null)
+                {
+                    var identity = item.PendingVerification?.FileIdentity ?? RejectedDownloadFiles.CaptureIdentity(path);
+                    received = (long?)identity?.Length;
+                }
+                // A progress sample is never an expected length.
+                long expected = item.TotalBytes > 0 ? item.TotalBytes : finalProgress?.Total ?? 0;
+                if (expected <= 0) expected = received ?? 0;
+                item.UpdateProgress(received ?? item.DownloadedBytes, expected, 0);
                 item.IsVerifyingIntegrity = true;
                 item.Status = DownloadStatus.Completed;
                 using (await PackagePathOperationGate.Instance.EnterAsync())
@@ -1558,10 +1569,6 @@ public partial class QueueManager
                                 Extractor.LinkMetadataResolverService.TryUpdatePackageNameUnderLease(pkg);
                         }
                         item.ProgressPercentage = 100;
-                        if (item.TotalBytes <= 0)
-                            item.TotalBytes = item.DownloadedBytes;
-                        item.SpeedBytesPerSecond = 0;
-                        item.RemainingSeconds = 0;
                         item.RecordSessionDuration();
                         item.CompletedAt = DateTime.Now;
                         if (item.ElapsedDurationMs <= 0 && item.StartedAt.HasValue && item.CompletedAt.Value >= item.StartedAt.Value)

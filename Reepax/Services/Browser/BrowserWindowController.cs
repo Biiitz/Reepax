@@ -604,6 +604,11 @@ public partial class BrowserWindowController : IDisposable
         e.ResultFilePath = targetPath;
 
         var op = e.DownloadOperation;
+        var nativeSession = RegisterNativeTransfer(item, op.Cancel);
+        if (nativeSession == null)
+            return;
+
+        (long Received, long Total) ReadProgress() => (op.BytesReceived, (long)(op.TotalBytesToReceive ?? 0));
         var lastBytes = 0L;
         var lastTime = DateTime.Now;
 
@@ -617,25 +622,20 @@ public partial class BrowserWindowController : IDisposable
         {
             try
             {
-                if (item.IsUnavailableForProcessing)
-                    return;
                 var now = DateTime.Now;
                 var dt = (now - lastTime).TotalSeconds;
                 if (dt >= 0.3)
                 {
-                    var speed = (op.BytesReceived - lastBytes) / dt;
-                    lastBytes = op.BytesReceived;
+                    var progress = ReadProgress();
+                    var speed = (progress.Received - lastBytes) / dt;
+                    lastBytes = progress.Received;
                     lastTime = now;
-                    long totalBytes = op.TotalBytesToReceive.HasValue ? (long)op.TotalBytesToReceive.Value : 0;
-                    item.UpdateProgress(op.BytesReceived, totalBytes, speed);
+                    nativeSession.ReportProgress(item, progress.Received, progress.Total, speed);
                 }
             }
             catch { }
         };
 
-        var nativeSession = RegisterNativeTransfer(item, op.Cancel);
-        if (nativeSession == null)
-            return;
         void HandleNativeState()
         {
             try
@@ -647,7 +647,15 @@ public partial class BrowserWindowController : IDisposable
 
                 if (state == CoreWebView2DownloadState.Completed)
                 {
-                    _queue.OnBrowserNativeDownloadCompleted(_windowId, true, null, targetPath);
+                    // The last progress event may have been throttled or never delivered.
+                    (long Received, long Total)? finalProgress = null;
+                    try { finalProgress = ReadProgress(); }
+                    catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException)
+                    {
+                        AppLogger.Warn("[Browser] Final byte counters unavailable, using the saved file length.");
+                    }
+                    _ = _queue.OnBrowserNativeDownloadCompletedAsync(_windowId, true, null, targetPath,
+                        finalProgress: finalProgress);
                 }
                 else if (nativeSession.StopRequested)
                 {

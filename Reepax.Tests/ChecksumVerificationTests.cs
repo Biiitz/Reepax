@@ -238,6 +238,7 @@ public class ChecksumVerificationTests : IDisposable
     [InlineData(false, false, 0, false)]
     [InlineData(true, true, 0, true)]
     [InlineData(true, false, 1, true)]
+    [InlineData(false, true, 0, true)]
     public async Task DownloadCompletion_BlocksExtractionUntilAllIntegrityChecksFinish(
         bool enableVerification, bool checksumMatches, int maxRetries, bool browserNative)
     {
@@ -258,9 +259,9 @@ public class ChecksumVerificationTests : IDisposable
         {
             FileName = "data.bin",
             SaveFilePath = filePath,
-            TotalBytes = data.Length,
-            DownloadedBytes = data.Length,
-            Status = DownloadStatus.Completed,
+            TotalBytes = browserNative ? 0 : data.Length,
+            DownloadedBytes = browserNative ? 1 : data.Length,
+            Status = browserNative ? DownloadStatus.InBrowser : DownloadStatus.Completed,
             ExpectedChecksum = checksumMatches ? Convert.ToHexString(SHA256.HashData(data)) : new string('0', 64)
         };
         package.Items.Add(item);
@@ -291,7 +292,7 @@ public class ChecksumVerificationTests : IDisposable
             settings.MaxAutoRetryOnCorruption = maxRetries;
             if (browserNative)
             {
-                item.Status = DownloadStatus.InBrowser;
+                Assert.Equal(0, item.TotalBytes);
                 var windows = (Dictionary<int, DownloadItem>)typeof(QueueManager).GetField("_windowItems",
                     System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(queue)!;
                 windows.Add(1, item);
@@ -333,6 +334,8 @@ public class ChecksumVerificationTests : IDisposable
             {
                 await extractionFinished.Task.WaitAsync(TimeSpan.FromSeconds(10));
                 Assert.Equal(DownloadStatus.Completed, item.Status);
+                Assert.Equal(data.Length, item.DownloadedBytes);
+                Assert.Equal(data.Length, item.TotalBytes);
                 Assert.Equal(enableVerification ? Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant() : null, item.CalculatedChecksum);
                 Assert.Equal("Archive content", File.ReadAllText(Path.Combine(_testDir, "payload.txt")));
             }

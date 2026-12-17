@@ -14,6 +14,23 @@ namespace Reepax.Tests;
 public class RemovalGuardTests
 {
     [Fact]
+    public void NativeTransfer_ProtectsExpectedSizeAndIgnoresLateSamples()
+    {
+        var item = new DownloadItem { TotalBytes = 5000 };
+        var session = new NativeDownloadSession(() => { });
+        session.ReportProgress(item, 1024, 4000, 512);
+        Assert.Equal(1024, item.DownloadedBytes);
+        Assert.Equal(5000, item.TotalBytes);
+        Assert.True(session.Complete());
+        item.UpdateProgress(5000, 5000, 0);
+        session.ReportProgress(item, 2048, 4000, 1024);
+        Assert.Equal(5000, item.DownloadedBytes);
+        Assert.Equal(5000, item.TotalBytes);
+        Assert.Equal(100, item.ProgressPercentage);
+        Assert.Equal(0, item.SpeedBytesPerSecond);
+    }
+
+    [Fact]
     public async Task NativeTransfer_CancelsOnlyOnceAndWaitsForTerminalState()
     {
         int cancellations = 0;
@@ -24,6 +41,9 @@ public class RemovalGuardTests
         Assert.True(session.StopRequested);
         Assert.False(first.IsCompleted);
         Assert.False(second.IsCompleted);
+        var item = new DownloadItem { DownloadedBytes = 32 };
+        session.ReportProgress(item, 64, 128, 16);
+        Assert.Equal(32, item.DownloadedBytes);
 
         Assert.True(session.Complete());
         await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(10));

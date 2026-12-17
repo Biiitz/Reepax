@@ -11,12 +11,14 @@ using System.Windows;
 using System.Windows.Threading;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
+using Reepax.Converters;
 using Reepax.Models;
 using Reepax.Services.Browser;
 using Reepax.Services.Download;
 using Reepax.Services.Localization;
 using Reepax.Services.Storage;
 using Reepax.Services.SystemIntegration;
+using Reepax.ViewModels;
 
 namespace Reepax.Tests;
 
@@ -184,9 +186,11 @@ public sealed partial class BrowserDownloadHandoffTests
     });
 
     [Theory]
-    [InlineData(false, "queued.bin.part")]
-    [InlineData(true, "new-name.bin")]
-    public Task NativeDownloadUsesReservedItemPathInsteadOfConflictingOrCustomNameHint(bool custom, string suggestedName)
+    [InlineData(false, "queued.bin.part", 8192, 0)]
+    [InlineData(true, "new-name.bin", 8192, 0)]
+    [InlineData(true, "new-name.bin", 262144, 4096)]
+    public Task NativeDownloadUsesReservedItemPathInsteadOfConflictingOrCustomNameHint(
+        bool custom, string suggestedName, int payloadLength, int lastSample)
         => RunAsync(async fixture =>
         {
             await fixture.LoadAsync("/start");
@@ -201,21 +205,78 @@ public sealed partial class BrowserDownloadHandoffTests
             };
             fixture.Package.Items.Add(other);
 
-            string encoded = JsonSerializer.Serialize(Convert.ToBase64String(fixture.Source.Bytes));
-            await fixture.WebView.ExecuteScriptAsync("(()=>{const a=document.createElement('a');" +
-                "const bytes=Uint8Array.from(atob(" + encoded + "),c=>c.charCodeAt(0));" +
-                "a.href=URL.createObjectURL(new Blob([bytes],{type:'application/zip'}));" +
-                "a.download=" + JsonSerializer.Serialize(suggestedName) + ";document.body.append(a);a.click();a.remove()})()");
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-            while (!item.IsReadyForPostProcessing && item.Status != DownloadStatus.Failed)
-                await Task.Delay(25, timeout.Token);
+            // Seed an incomplete sample without depending on WebView2's event cadence.
+            if (lastSample > 0) item.UpdateProgress(lastSample, 0, 1024);
+            var verifying = new List<(long Received, long Total)>();
+            item.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(item.IsVerifyingIntegrity) && item.IsVerifyingIntegrity)
+                    verifying.Add((item.DownloadedBytes, item.TotalBytes));
+            };
+            await DownloadBlobAsync(fixture, suggestedName);
 
             Assert.True(item.IsReadyForPostProcessing, item.StatusMessage);
             Assert.Equal(destination, item.SaveFilePath);
             Assert.Equal(fixture.Source.Bytes, File.ReadAllBytes(destination));
             Assert.False(File.Exists(Path.Combine(directory, suggestedName)));
             Assert.False(File.Exists(other.SaveFilePath));
+            long length = new FileInfo(destination).Length;
+            Assert.Equal((length, length), Assert.Single(verifying));
+            Assert.Equal(0, item.SpeedBytesPerSecond);
+            Assert.Equal(0, item.RemainingSeconds);
+            AssertCounts(fixture.Package);
+            using var storage = new DownloadPersistenceService(Path.Combine(directory, "downloads.json"));
+            storage.SaveDownloads([fixture.Package], sync: true);
+            AssertCounts(Assert.Single(storage.LoadDownloads()));
+
+            void AssertCounts(DownloadPackage package)
+            {
+                var file = package.Items.Single(entry => entry.Id == item.Id);
+                Assert.Equal(length, file.DownloadedBytes);
+                Assert.Equal(length, file.TotalBytes);
+                Assert.Equal(100, file.ProgressPercentage);
+                var overview = DownloadOverviewSnapshot.Capture([package], [], DownloadOverviewScope.All, includeDisabled: false);
+                Assert.Equal(BytesToHumanReadableConverter.FormatBytes(length), overview.Format("Downloaded", 1));
+                Assert.Equal(BytesToHumanReadableConverter.FormatBytes(length), overview.Format("Size", 1));
+            }
+        }, payloadLength);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task NativeBlob_RejectsWrongExpectedSizeOrOccupiedDestination(bool occupied)
+        => RunAsync(async fixture =>
+        {
+            await fixture.LoadAsync("/start");
+            var item = fixture.Item;
+            string path = item.SaveFilePath!;
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            byte[] foreign = [11, 13, 17];
+            if (occupied) File.WriteAllBytes(path, foreign);
+            long expected = fixture.Source.Bytes.LongLength + 1;
+            item.TotalBytes = expected;
+            await DownloadBlobAsync(fixture, "payload.zip");
+
+            Assert.Equal(DownloadStatus.Failed, item.Status);
+            Assert.Equal(occupied ? DownloadFailureKind.DestinationExists : DownloadFailureKind.SizeMismatch, item.FailureDetails?.Kind);
+            Assert.Equal(expected, item.TotalBytes);
+            Assert.Equal(occupied ? 0 : fixture.Source.Bytes.LongLength, item.DownloadedBytes);
+            Assert.Equal(occupied ? foreign : fixture.Source.Bytes, File.ReadAllBytes(path));
+            Assert.Equal(0, fixture.CompletedPackages);
         });
+
+    private static async Task DownloadBlobAsync(BrowserHandoffFixture fixture, string suggestedName)
+    {
+        string encoded = JsonSerializer.Serialize(Convert.ToBase64String(fixture.Source.Bytes));
+        await fixture.WebView.ExecuteScriptAsync("(()=>{const a=document.createElement('a');" +
+            "const bytes=Uint8Array.from(atob(" + encoded + "),c=>c.charCodeAt(0));" +
+            "a.href=URL.createObjectURL(new Blob([bytes],{type:'application/zip'}));" +
+            "a.download=" + JsonSerializer.Serialize(suggestedName) + ";document.body.append(a);a.click();a.remove()})()");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var item = fixture.Item;
+        while (!item.IsReadyForPostProcessing && (item.Status != DownloadStatus.Failed || item.IsVerifyingIntegrity))
+            await Task.Delay(25, timeout.Token);
+    }
 
     private static async Task RunAsync(Func<BrowserHandoffFixture, Task> action, int payloadLength = 8192)
     {
