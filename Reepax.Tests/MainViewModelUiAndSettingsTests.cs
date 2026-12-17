@@ -517,7 +517,7 @@ public class MainViewModelUiAndSettingsTests
     [Fact]
     public void KeyboardShortcut_RecordAndFinish_WithConflictResolution()
     {
-        var vm = new MainViewModel();
+        var vm = new MainViewModel { SelectedMainTab = AppMainTab.Settings, SelectedSettingsCategory = SettingsCategory.Shortcuts };
         var shortcuts = vm.Shortcuts;
         Assert.NotEmpty(shortcuts);
 

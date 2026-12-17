@@ -21,6 +21,7 @@ public partial class SettingsView : UserControl
         Unloaded += SettingsView_Unloaded;
         DataContextChanged += SettingsView_DataContextChanged;
         IsVisibleChanged += SettingsView_IsVisibleChanged;
+        SettingsSearchBox.GotKeyboardFocus += (_, _) => ViewModel?.CancelRecordingShortcut();
 
         foreach (var button in new[] { GeneralCategoryButton, DownloadsCategoryButton, ShortcutsCategoryButton, AboutCategoryButton })
             button.SizeChanged += (_, _) => UpdateCategoryBranches(animate: false);
@@ -35,10 +36,26 @@ public partial class SettingsView : UserControl
 
     private MainViewModel? ViewModel => DataContext as MainViewModel;
 
+    private void ShortcutButton_IsVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (sender is Button { IsVisible: false } button && ViewModel is { RecordingShortcut: { } shortcut } model &&
+            ReferenceEquals(button.DataContext, shortcut))
+            model.CancelRecordingShortcut();
+    }
+
     private void SettingsContentScrollChanged(object sender, ScrollChangedEventArgs args)
     {
         if (ReferenceEquals(args.OriginalSource, SettingsContentScrollViewer) &&
             (args.VerticalChange != 0 || args.HorizontalChange != 0)) CloseSettingsDropdowns();
+
+        // Scrolling can clip a row without changing its WPF visibility.
+        if (ViewModel is { RecordingShortcut: { } shortcut } model &&
+            ShortcutsItems.ItemContainerGenerator.ContainerFromItem(shortcut) is FrameworkElement row)
+        {
+            double top = row.TranslatePoint(new Point(), SettingsContentScrollViewer).Y;
+            if (top + row.ActualHeight <= 0 || top >= SettingsContentScrollViewer.ViewportHeight)
+                model.CancelRecordingShortcut();
+        }
     }
 
     private void SettingsView_Loaded(object sender, RoutedEventArgs e)
@@ -57,6 +74,7 @@ public partial class SettingsView : UserControl
 
     private void SettingsView_Unloaded(object sender, RoutedEventArgs e)
     {
+        ViewModel?.CancelRecordingShortcut();
         CancelSettingsSearchNavigation();
         Reepax.Services.Localization.LocalizationService.Instance.LanguageChanged -= SettingsSearchLanguageChanged;
         CloseSettingsDropdowns();
@@ -65,6 +83,7 @@ public partial class SettingsView : UserControl
 
     private void SettingsView_DataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
+        if (e.OldValue is MainViewModel previous) previous.CancelRecordingShortcut();
         CancelSettingsSearchNavigation();
         CloseSettingsDropdowns();
         HookViewModel();

@@ -1658,6 +1658,7 @@
                                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                                             <!-- Key Binding Button -->
                                             <Button Command="{Binding DataContext.StartRecordingShortcutCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                IsVisibleChanged="ShortcutButton_IsVisibleChanged"
                                                 CommandParameter="{Binding}"
                                                 Cursor="Hand"
                                                 Padding="12,5"

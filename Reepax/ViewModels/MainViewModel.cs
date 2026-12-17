@@ -151,6 +151,7 @@ public partial class MainViewModel : ObservableObject
 
     partial void OnSelectedMainTabChanged(AppMainTab value)
     {
+        CancelRecordingShortcut();
         DeleteSelectedCommand.NotifyCanExecuteChanged();
         ToggleExpandCollapseAllCommand.NotifyCanExecuteChanged();
         ExpandAllCommand.NotifyCanExecuteChanged();
@@ -172,6 +173,7 @@ public partial class MainViewModel : ObservableObject
 
     partial void OnSelectedSettingsCategoryChanged(SettingsCategory value)
     {
+        CancelRecordingShortcut();
         if (!_isApplyingNavigation && SelectedMainTab == AppMainTab.Settings)
         {
             _navManager.Record(new NavigationState(SelectedMainTab, value));

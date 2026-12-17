@@ -55,6 +55,7 @@ internal static partial class WindowDownloadFlowWorker
             Assert.Equal(1, confirmations);
             Assert.Equal(2, package.Items.Count);
 
+            model.SelectedSettingsCategory = SettingsCategory.Shortcuts;
             model.SelectedMainTab = AppMainTab.Settings;
             Assert.False(Press(window, Key.F2));
             Assert.False(Press(window, Key.Delete));
@@ -100,10 +101,8 @@ internal static partial class WindowDownloadFlowWorker
             second.IsEditing = false;
             await IdleAsync();
 
-            model.StartRecordingShortcut(model.Shortcuts.Single(shortcut => shortcut.Id == "ToggleExpandCollapse"));
-            Assert.True(Press(list, Key.F6));
-            model.StartRecordingShortcut(model.Shortcuts.Single(shortcut => shortcut.Id == "ClearCompleted"));
-            Assert.True(Press(list, Key.F7));
+            Record("ToggleExpandCollapse", Key.F6);
+            Record("ClearCompleted", Key.F7);
             storage.Settings.CustomShortcuts = new Dictionary<string, string>(model.ShortcutManager.ExportCustomShortcuts());
             storage.SaveSettings();
             reopened = new SettingsService(path);
@@ -117,8 +116,7 @@ internal static partial class WindowDownloadFlowWorker
             Assert.Equal(2, confirmations);
 
             var collapse = model.Shortcuts.Single(shortcut => shortcut.Id == "ToggleExpandCollapse");
-            model.StartRecordingShortcut(collapse);
-            Assert.True(Press(list, Key.F2));
+            Record(collapse.Id, Key.F2);
             Assert.Same(collapse, model.ShortcutManager.FindMatch(Key.F2, ModifierKeys.None));
             model.ResetShortcutCommand.Execute(rename);
             Assert.Equal(Key.None, collapse.Key);
@@ -142,8 +140,7 @@ internal static partial class WindowDownloadFlowWorker
             await model.WaitForRemovalAsync();
 
             Assert.False(model.CanGoBack);
-            model.StartRecordingShortcut(delete);
-            Assert.True(Press(list, Key.Back));
+            Record(delete.Id, Key.Back);
             Assert.True(Press(list, Key.Back));
             await model.WaitForRemovalAsync();
             Assert.Equal(4, confirmations);
@@ -174,10 +171,63 @@ internal static partial class WindowDownloadFlowWorker
             Assert.Equal(DownloadStatus.Failed, second.Status);
             Assert.Equal(contents, File.ReadAllBytes(part));
             Assert.Equal(contents, File.ReadAllBytes(second.SaveFilePath!));
+
+            model.SelectedSettingsCategory = SettingsCategory.Shortcuts;
+            model.SelectedMainTab = AppMainTab.Settings;
+            await IdleAsync();
+            var settings = Assert.IsType<SettingsView>(window.FindName("SettingsTabContent"));
+            var add = model.Shortcuts.Single(s => s.Id == "AddLinks");
+            var button = Descendants<Button>(settings).Single(b => b.Command == model.StartRecordingShortcutCommand &&
+                ReferenceEquals(b.CommandParameter, add));
+            Assert.True(button.IsVisible);
+            Invoke(button);
+            await UntilAsync(() => add.IsRecording);
+            Assert.True(Press(button, Key.Escape));
+            Assert.False(add.IsRecording);
+
+            Invoke(button);
+            await UntilAsync(() => add.IsRecording);
+            var query = Assert.IsType<TextBox>(settings.FindName("SettingsSearchBox"));
+            query.Text = "test";
+            Assert.False(button.IsVisible);
+            Assert.Null(model.RecordingShortcut);
+            Assert.False(Press(query, Key.Delete));
+            query.Clear();
+            await IdleAsync();
+            var scroll = Assert.IsType<ScrollViewer>(settings.FindName("SettingsContentScrollViewer"));
+            Invoke(button);
+            await UntilAsync(() => add.IsRecording);
+            scroll.ScrollToEnd();
+            await IdleAsync();
+            Assert.True(button.TranslatePoint(new Point(), scroll).Y + button.ActualHeight <= 0);
+            Assert.Null(model.RecordingShortcut);
+            scroll.ScrollToTop();
+            await IdleAsync();
+            Invoke(button);
+            await UntilAsync(() => add.IsRecording);
+            Invoke(Assert.IsType<Button>(window.FindName("DownloadsTabButton")));
+            await UntilAsync(() => model.SelectedMainTab == AppMainTab.Downloads);
+            Assert.Null(model.RecordingShortcut);
+            Assert.False(Press(search, Key.A));
+            Assert.False(Press(search, Key.Delete));
+            Assert.Same(add, model.ShortcutManager.FindMatch(Key.N, ModifierKeys.Control));
+            Assert.Equal("SelectAll", model.ShortcutManager.FindMatch(Key.A, ModifierKeys.Control)?.Id);
+            model.StartRecordingShortcut(add);
+            Assert.Null(model.RecordingShortcut);
         }
         finally
         {
             ConfirmDialog.ShowDialogOverrideForTesting = null;
+        }
+
+        void Record(string id, Key key)
+        {
+            model.SelectedSettingsCategory = SettingsCategory.Shortcuts;
+            model.SelectedMainTab = AppMainTab.Settings;
+            model.StartRecordingShortcut(model.Shortcuts.Single(shortcut => shortcut.Id == id));
+            Assert.True(Press(window, key));
+            model.GoBack();
+            Assert.Equal(AppMainTab.Downloads, model.SelectedMainTab);
         }
     }
 

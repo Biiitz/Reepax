@@ -1502,15 +1502,26 @@ public partial class MainViewModel
     [ObservableProperty]
     private KeyboardShortcut? _recordingShortcut;
 
+    private bool IsShortcutPageActive => SelectedMainTab == AppMainTab.Settings &&
+        SelectedSettingsCategory == SettingsCategory.Shortcuts;
+
+    internal KeyboardShortcut? GetActiveRecordingShortcut()
+    {
+        if (RecordingShortcut == null) return null;
+        if (IsShortcutPageActive && RecordingShortcut.IsRecording && Shortcuts.Contains(RecordingShortcut))
+            return RecordingShortcut;
+        CancelRecordingShortcut();
+        return null;
+    }
+
     [RelayCommand]
     public void StartRecordingShortcut(KeyboardShortcut? shortcut)
     {
+        CancelRecordingShortcut();
+        if (!IsShortcutPageActive || shortcut == null || !Shortcuts.Contains(shortcut)) return;
         foreach (var s in Shortcuts) s.IsRecording = false;
-        if (shortcut != null)
-        {
-            shortcut.IsRecording = true;
-            RecordingShortcut = shortcut;
-        }
+        shortcut.IsRecording = true;
+        RecordingShortcut = shortcut;
     }
 
     [RelayCommand]
@@ -1525,7 +1536,7 @@ public partial class MainViewModel
 
     public void FinishRecordingShortcut(Key key, ModifierKeys modifiers)
     {
-        if (RecordingShortcut is not { } shortcut) return;
+        if (GetActiveRecordingShortcut() is not { } shortcut) return;
         ShortcutManager.AssignGesture(shortcut, key, modifiers);
         CancelRecordingShortcut();
         SaveCustomShortcuts();

@@ -204,6 +204,56 @@ public class KeyboardShortcutTests
     }
 
     [Theory]
+    [InlineData("tab")]
+    [InlineData("category")]
+    [InlineData("back")]
+    [InlineData("inactive")]
+    public void AbandonedRecording_PreservesBindingsAfterReload(string exit)
+    {
+        var root = Directory.CreateTempSubdirectory("ShortcutCancel_");
+        var settings = SettingsService.Instance.Settings;
+        var previous = settings.CustomShortcuts;
+        var bindings = KeyboardShortcutManager.Instance.ExportCustomShortcuts();
+        var vm = new MainViewModel { SelectedMainTab = AppMainTab.Settings, SelectedSettingsCategory = SettingsCategory.Shortcuts };
+        try
+        {
+            vm.ResetAllShortcuts();
+            var add = vm.Shortcuts.Single(s => s.Id == "AddLinks");
+            vm.StartRecordingShortcut(add);
+            Assert.True(add.IsRecording);
+            switch (exit)
+            {
+                case "tab": vm.SelectedMainTab = AppMainTab.Downloads; break;
+                case "category": vm.SelectedSettingsCategory = SettingsCategory.General; break;
+                case "back": vm.GoBack(); break;
+                case "inactive": add.IsRecording = false; break;
+            }
+            if (exit != "inactive") Assert.Null(vm.RecordingShortcut);
+            vm.FinishRecordingShortcut(Key.A, ModifierKeys.Control);
+            Assert.False(add.IsRecording);
+            Assert.Null(vm.RecordingShortcut);
+            Assert.Equal("SelectAll", vm.ShortcutManager.FindMatch(Key.A, ModifierKeys.Control)?.Id);
+            string path = Path.Combine(root.FullName, "settings.json");
+            var storage = new SettingsService(path);
+            storage.Settings.CustomShortcuts = new(settings.CustomShortcuts);
+            storage.SaveSettings();
+            var reopened = new SettingsService(path);
+            Assert.False(reopened.HasSettingsLoadFailed);
+            var loaded = new KeyboardShortcutManager();
+            loaded.LoadCustomShortcuts(reopened.Settings.CustomShortcuts);
+            Assert.Equal("AddLinks", loaded.FindMatch(Key.N, ModifierKeys.Control)?.Id);
+            Assert.Equal("SelectAll", loaded.FindMatch(Key.A, ModifierKeys.Control)?.Id);
+        }
+        finally
+        {
+            vm.CancelRecordingShortcut();
+            vm.ShortcutManager.LoadCustomShortcuts(bindings);
+            settings.CustomShortcuts = previous;
+            root.Delete(true);
+        }
+    }
+
+    [Theory]
     [InlineData("en")]
     [InlineData("de")]
     public void MainViewModel_FinishRecordingShortcut_ReassignsConflictingShortcuts(string language)
@@ -216,7 +266,7 @@ public class KeyboardShortcutTests
         try
         {
             LocalizationService.Instance.CurrentLanguage = language;
-            var vm = new MainViewModel();
+            var vm = new MainViewModel { SelectedMainTab = AppMainTab.Settings, SelectedSettingsCategory = SettingsCategory.Shortcuts };
             vm.ResetAllShortcutsCommand.Execute(null);
             var pauseResume = vm.Shortcuts.Single(shortcut => shortcut.Id == "TogglePauseResume");
             var addLinks = vm.Shortcuts.Single(shortcut => shortcut.Id == "AddLinks");
@@ -290,7 +340,7 @@ public class KeyboardShortcutTests
         var previousBindings = KeyboardShortcutManager.Instance.ExportCustomShortcuts();
         try
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel { SelectedMainTab = AppMainTab.Settings, SelectedSettingsCategory = SettingsCategory.Shortcuts };
             vm.ResetAllShortcutsCommand.Execute(null);
             var start = vm.Shortcuts.Single(shortcut => shortcut.Id == "StartAll");
             var import = vm.Shortcuts.Single(shortcut => shortcut.Id == "ImportPackage");

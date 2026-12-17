@@ -2868,8 +2868,8 @@ public partial class MainWindow : Window
 
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        // 1. If currently recording a shortcut in Settings
-        if (ViewModel.RecordingShortcut != null)
+        // A stale recording must not consume the next key.
+        if (ViewModel.GetActiveRecordingShortcut() != null)
         {
             var rawKey = e.Key == Key.System ? e.SystemKey : e.Key;
             var mods = Keyboard.Modifiers;
