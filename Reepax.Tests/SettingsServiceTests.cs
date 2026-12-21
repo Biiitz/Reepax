@@ -42,6 +42,31 @@ public class SettingsServiceTests : IDisposable
     }
 
     [Fact]
+    public void SpeedLimit_InvalidNumbersCannotBlockLaterSettingsSaves()
+    {
+        string path = Path.Combine(_tempDirectory, "limit.json");
+        File.WriteAllText(path, SecureAppDataStorage.EncryptString(
+            """{"SpeedLimitMBps":1e309,"SpeedLimitBytesPerSecond":2621440,"Language":"en"}"""));
+        var storage = new SettingsService(path);
+        Assert.False(storage.HasSettingsLoadFailed);
+        Assert.Equal(0, storage.Settings.SpeedLimitMBps);
+        Assert.Equal(2621440, storage.Settings.SpeedLimitBytesPerSecond);
+        storage.Settings.SpeedLimitMBps = 2.5;
+        foreach (double invalid in new[] { double.PositiveInfinity, double.NaN, double.MaxValue })
+        {
+            storage.Settings.SpeedLimitMBps = invalid;
+            Assert.Equal(2.5, storage.Settings.SpeedLimitMBps);
+        }
+        storage.Settings.Language = "de";
+        storage.SaveSettings();
+        var reopened = new SettingsService(path);
+        Assert.False(reopened.HasSettingsLoadFailed);
+        Assert.Equal("de", reopened.Settings.Language);
+        Assert.Equal(2.5, reopened.Settings.SpeedLimitMBps);
+        Assert.Equal(2621440, reopened.Settings.SpeedLimitBytesPerSecond);
+    }
+
+    [Fact]
     public void AppearancePreferences_RoundTripThroughProtectedSettings()
     {
         var path = Path.Combine(_tempDirectory, "appearance.json");

@@ -29,7 +29,28 @@ public class AppSettings
     public bool ShowPixelProgressBars { get; set; } = false;
     public DownloadOverviewSettings DownloadOverview { get; set; } = new();
     public bool EnableAdBlocker { get; set; } = true;
-    public double SpeedLimitMBps { get; set; } = 0; // 0 = unlimited
+    internal const int BytesPerMegabyte = 1024 * 1024;
+    // As a double, long.MaxValue rounds up to 2^63. Stay one display step below it.
+    internal const double MaxSpeedLimitMBps = (double)long.MaxValue / BytesPerMegabyte - 0.01;
+
+    internal static bool TryNormalizeSpeedLimit(double input, out double value)
+    {
+        value = 0;
+        if (!double.IsFinite(input)) return false;
+        double rounded = Math.Round(Math.Max(0, input), 2);
+        if (rounded > MaxSpeedLimitMBps) return false;
+        value = rounded;
+        return true;
+    }
+
+    public double SpeedLimitMBps
+    {
+        get;
+        set
+        {
+            if (TryNormalizeSpeedLimit(value, out var normalized)) field = normalized;
+        }
+    }
     public long SpeedLimitBytesPerSecond { get; set; } = 0; // 0 = unlimited
     public bool AutoStartDownloads { get; set; } = false;
     public bool EnableAutoHostResolver { get; set; } = false;

@@ -70,6 +70,7 @@ public partial class QuickSettingsPopupView : UserControl
     public QuickSettingsPopupView()
     {
         InitializeComponent();
+        QuickSpeedLimitBox.LostKeyboardFocus += (_, _) => ViewModel?.RestoreInvalidSpeedLimit();
 
         DataContextChanged += (s, e) =>
         {
@@ -199,6 +200,7 @@ public partial class QuickSettingsPopupView : UserControl
 
     private void PopupRoot_Closed(object? sender, EventArgs e)
     {
+        ViewModel?.RestoreInvalidSpeedLimit();
         _closedTimestamp = Environment.TickCount64;
         IsOpen = false;
         ResetQuickSettingsNumericAnimations();

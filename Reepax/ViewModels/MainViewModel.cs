@@ -593,13 +593,9 @@ public partial class MainViewModel : ObservableObject
             });
         };
         
-        SpeedLimitMBps = settings.SpeedLimitMBps;
-        if (SpeedLimitMBps <= 0 && settings.SpeedLimitBytesPerSecond > 0)
-        {
-            SpeedLimitMBps = Math.Round((double)settings.SpeedLimitBytesPerSecond / (1024 * 1024), 2);
-        }
-        SpeedLimitText = SpeedLimitMBps > 0 ? SpeedLimitMBps.ToString("0.##", CultureInfo.CurrentCulture) : "0";
-        DownloadEngine.Instance.SetSpeedLimit(SpeedLimitMBps > 0 ? (long)(SpeedLimitMBps * 1024 * 1024) : 0);
+        SpeedLimitMBps = settings.SpeedLimitMBps == 0 && settings.SpeedLimitBytesPerSecond > 0
+            ? Math.Min(AppSettings.MaxSpeedLimitMBps, (double)settings.SpeedLimitBytesPerSecond / AppSettings.BytesPerMegabyte)
+            : settings.SpeedLimitMBps;
 
         ThemeService.Instance.ThemeChanged += dark =>
         {

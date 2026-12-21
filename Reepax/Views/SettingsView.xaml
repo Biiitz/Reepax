@@ -1083,6 +1083,9 @@
                                 </Border>
                             </Grid>
 
+                            <TextBlock x:Name="SpeedLimitError" Text="{loc:Loc Settings_SpeedLimit_Invalid}"
+                                       Visibility="{Binding HasSpeedLimitError, Converter={StaticResource BoolToVisConverter}}"
+                                       Foreground="{DynamicResource DangerBrush}" FontSize="12" TextWrapping="Wrap" />
                             <Separator Background="{DynamicResource BorderDarkBrush}" Margin="0,14,0,14" />
 
                             <!-- Maximum concurrent downloads -->

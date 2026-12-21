@@ -170,6 +170,7 @@ public static class Strings_de
         ["QuickSettings_Downloads_Hint"] = "Dateien zur selben Zeit",
         ["QuickSettings_Connections_Hint"] = "Verbindungen je Datei",
         ["Settings_SpeedLimit_Title"] = "Geschwindigkeitsbegrenzung",
+        ["Settings_SpeedLimit_Invalid"] = "Ungültiges Limit. Bitte eine Zahl in MB/s eingeben.",
         ["Settings_SpeedLimit_Subtitle"] = "Begrenzt die gesamte Downloadgeschwindigkeit. 0 bedeutet unbegrenzt.",
         ["Settings_ConcurrentDownloads_Title"] = "Gleichzeitige Downloads",
         ["Settings_ConcurrentDownloads_Subtitle"] = "Legt fest, wie viele Dateien gleichzeitig heruntergeladen werden.",

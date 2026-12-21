@@ -43,6 +43,9 @@
                         <TextBlock Text="{loc:Loc Settings_SpeedLimit_Title}" FontWeight="SemiBold" FontSize="11.5" Foreground="{DynamicResource TextPrimaryBrush}" />
                         <TextBlock x:Name="QuickSpeedHint" Text="{loc:Loc QuickSettings_SpeedLimit_Hint}" ToolTip="{loc:Loc Settings_SpeedLimit_Subtitle}"
                                    TextWrapping="Wrap" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,1,0,0" />
+                        <TextBlock x:Name="SpeedLimitError" Text="{loc:Loc Settings_SpeedLimit_Invalid}"
+                                   Visibility="{Binding HasSpeedLimitError, Converter={StaticResource BoolToVisConverter}}"
+                                   Foreground="{DynamicResource DangerBrush}" FontSize="11" TextWrapping="Wrap" />
                     </StackPanel>
                     <Border Grid.Column="1" Background="{DynamicResource BgInputBrush}" BorderBrush="{DynamicResource BorderDarkBrush}" BorderThickness="1" CornerRadius="{DynamicResource CompactCornerRadius}" Height="24">
                         <Grid>

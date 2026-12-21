@@ -170,6 +170,7 @@ public static class Strings_en
         ["QuickSettings_Downloads_Hint"] = "Files downloading at once",
         ["QuickSettings_Connections_Hint"] = "Connections per file",
         ["Settings_SpeedLimit_Title"] = "Speed limit",
+        ["Settings_SpeedLimit_Invalid"] = "Invalid limit. Enter a number in MB/s.",
         ["Settings_SpeedLimit_Subtitle"] = "Limit the total download speed. 0 means unlimited.",
         ["Settings_ConcurrentDownloads_Title"] = "Concurrent downloads",
         ["Settings_ConcurrentDownloads_Subtitle"] = "Set how many files can download at the same time.",

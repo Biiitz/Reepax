@@ -176,84 +176,73 @@ public partial class MainViewModel
         }
     }
 
-    [ObservableProperty]
-    private double _speedLimitMBps = 0;
+    private double _speedLimitMBps;
+    public double SpeedLimitMBps
+    {
+        get => _speedLimitMBps;
+        set
+        {
+            if (!AppSettings.TryNormalizeSpeedLimit(value, out var normalized)) return;
+            ApplySpeedLimit(normalized);
+            SpeedLimitText = FormatSpeedLimit();
+        }
+    }
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasSpeedLimitError))]
     private string _speedLimitText = "0";
 
-    partial void OnSpeedLimitMBpsChanged(double value)
-    {
-        long bytesPerSec = value > 0 ? (long)(value * 1024 * 1024) : 0;
-        _settingsService.Settings.SpeedLimitMBps = value;
-        _settingsService.Settings.SpeedLimitBytesPerSecond = bytesPerSec;
-        _settingsService.SaveSettings();
-        DownloadEngine.Instance.SetSpeedLimit(bytesPerSec);
+    public bool HasSpeedLimitError => !TryParseSpeedLimit(SpeedLimitText, out _);
 
-        if (!TryParseSpeedLimit(_speedLimitText, out double currentTextVal) || Math.Abs(currentTextVal - value) > 0.0001)
-        {
-            _speedLimitText = value > 0 ? value.ToString("0.##", CultureInfo.CurrentCulture) : "0";
-            OnPropertyChanged(nameof(SpeedLimitText));
-        }
+    private string FormatSpeedLimit() => SpeedLimitMBps.ToString("0.##", CultureInfo.CurrentCulture);
+
+    internal void RestoreInvalidSpeedLimit()
+    {
+        if (HasSpeedLimitError) SpeedLimitText = FormatSpeedLimit();
     }
 
     partial void OnSpeedLimitTextChanged(string value)
     {
-        if (TryParseSpeedLimit(value, out double parsed))
+        // Keep the user's decimal separator and unfinished input while typing.
+        if (TryParseSpeedLimit(value, out var parsed) && parsed != SpeedLimitMBps)
+            ApplySpeedLimit(parsed);
+    }
+
+    private void ApplySpeedLimit(double value)
+    {
+        long bytes = checked((long)(value * AppSettings.BytesPerMegabyte));
+        SetProperty(ref _speedLimitMBps, value, nameof(SpeedLimitMBps));
+        var settings = _settingsService.Settings;
+        if (settings.SpeedLimitMBps != value || settings.SpeedLimitBytesPerSecond != bytes)
         {
-            if (Math.Abs(_speedLimitMBps - parsed) > 0.0001)
-            {
-                _speedLimitMBps = parsed;
-                OnPropertyChanged(nameof(SpeedLimitMBps));
-                long bytesPerSec = parsed > 0 ? (long)(parsed * 1024 * 1024) : 0;
-                _settingsService.Settings.SpeedLimitMBps = parsed;
-                _settingsService.Settings.SpeedLimitBytesPerSecond = bytesPerSec;
-                _settingsService.SaveSettings();
-                DownloadEngine.Instance.SetSpeedLimit(bytesPerSec);
-            }
-            else
-            {
-                long bytesPerSec = parsed > 0 ? (long)(parsed * 1024 * 1024) : 0;
-                DownloadEngine.Instance.SetSpeedLimit(bytesPerSec);
-            }
+            settings.SpeedLimitMBps = value;
+            settings.SpeedLimitBytesPerSecond = bytes;
+            _settingsService.SaveSettings();
         }
+        if (DownloadEngine.Instance.CurrentSpeedLimit != bytes)
+            DownloadEngine.Instance.SetSpeedLimit(bytes);
     }
 
     [RelayCommand]
     public void IncrementSpeedLimit()
     {
-        double current = SpeedLimitMBps;
-        double next = Math.Floor(current) + 1;
-        if (next < 0) next = 0;
-        SpeedLimitMBps = next;
-        SpeedLimitText = next > 0 ? next.ToString("0.##", CultureInfo.CurrentCulture) : "0";
+        SpeedLimitMBps = Math.Floor(SpeedLimitMBps) + 1;
     }
 
     [RelayCommand]
     public void DecrementSpeedLimit()
     {
-        double current = SpeedLimitMBps;
-        double next = Math.Ceiling(current) - 1;
-        if (next < 0) next = 0;
-        SpeedLimitMBps = next;
-        SpeedLimitText = next > 0 ? next.ToString("0.##", CultureInfo.CurrentCulture) : "0";
+        SpeedLimitMBps = Math.Ceiling(SpeedLimitMBps) - 1;
     }
 
     public static bool TryParseSpeedLimit(string text, out double value)
     {
         value = 0;
-        if (string.IsNullOrWhiteSpace(text))
-            return true;
+        if (string.IsNullOrWhiteSpace(text)) return true;
 
         string normalized = text.Trim().Replace(',', '.');
-        if (double.TryParse(normalized, NumberStyles.Float, CultureInfo.InvariantCulture, out double result))
-        {
-            if (result < 0) result = 0;
-            value = Math.Round(result, 2);
-            return true;
-        }
-
-        return false;
+        return double.TryParse(normalized, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) &&
+            AppSettings.TryNormalizeSpeedLimit(parsed, out value);
     }
 
     // =========================================================================

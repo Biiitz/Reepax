@@ -181,6 +181,20 @@ public class MainViewModelUiAndSettingsTests
         Assert.Equal(expected, parsed);
     }
 
+    [Theory]
+    [InlineData("Infinity")]
+    [InlineData("-Infinity")]
+    [InlineData("NaN")]
+    [InlineData("1e309")]
+    [InlineData("1e100")]
+    [InlineData("8796093022208")]
+    [InlineData("8796093022207.999")]
+    public void TryParseSpeedLimit_RejectsUnrepresentableRates(string input)
+    {
+        Assert.False(MainViewModel.TryParseSpeedLimit(input, out var value));
+        Assert.Equal(0, value);
+    }
+
     [Fact]
     public void SpeedLimitStepper_IncrementAndDecrement_StepsAccurately()
     {

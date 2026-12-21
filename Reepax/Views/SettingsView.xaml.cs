@@ -17,6 +17,11 @@ public partial class SettingsView : UserControl
     public SettingsView()
     {
         InitializeComponent();
+        SpeedLimitBox.LostKeyboardFocus += (_, _) => ViewModel?.RestoreInvalidSpeedLimit();
+        SpeedLimitBox.IsVisibleChanged += (_, _) =>
+        {
+            if (!SpeedLimitBox.IsVisible) ViewModel?.RestoreInvalidSpeedLimit();
+        };
         Loaded += SettingsView_Loaded;
         Unloaded += SettingsView_Unloaded;
         DataContextChanged += SettingsView_DataContextChanged;
