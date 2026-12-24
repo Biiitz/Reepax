@@ -639,6 +639,8 @@ public partial class DownloadPackage : ObservableObject
     }
 
     public ObservableCollection<DownloadItem> Items { get; } = new();
+    private long _itemSearchRevision;
+    internal long ItemSearchRevision => Interlocked.Read(ref _itemSearchRevision);
     private readonly HashSet<DownloadItem> _hookedItems = new();
     private long _nextAddedOrderIndex;
 
@@ -658,6 +660,7 @@ public partial class DownloadPackage : ObservableObject
         Interlocked.Exchange(ref _hosterNotificationsDirty, 1);
         if (e.Action != NotifyCollectionChangedAction.Move)
         {
+            Interlocked.Increment(ref _itemSearchRevision);
             RefreshArchivePasswordSelection();
             InvalidatePar2Availability();
         }
@@ -742,6 +745,10 @@ public partial class DownloadPackage : ObservableObject
         _isAggregatesDirty = true;
 
         bool allPropertiesChanged = string.IsNullOrEmpty(e.PropertyName);
+        if (allPropertiesChanged || e.PropertyName is nameof(DownloadItem.FileName) or nameof(DownloadItem.HosterName)
+            or nameof(DownloadItem.OriginalUrl) or nameof(DownloadItem.DirectDownloadUrl))
+            Interlocked.Increment(ref _itemSearchRevision);
+
         if (allPropertiesChanged || e.PropertyName is nameof(DownloadItem.FileName) or nameof(DownloadItem.SaveFilePath) or
             nameof(DownloadItem.IsEnabled) or nameof(DownloadItem.IsUnavailableForProcessing) ||
             (e.PropertyName is nameof(DownloadItem.Status) or nameof(DownloadItem.IsVerifyingIntegrity) &&

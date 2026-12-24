@@ -62,6 +62,130 @@ public class DownloadFilterTests : IDisposable
     }
 
     [Fact]
+    public void LiveSearch_RenamesRemoveLastMatchFromListAndFilteredOverview()
+    {
+        var package = new DownloadPackage { Name = "Sample marker", IsCustomName = true, IsSelected = true };
+        var item = new DownloadItem { FileName = "data.bin" };
+        package.Items.Add(item);
+        _viewModel.Packages.Add(package);
+        _viewModel.SearchFilterText = "marker";
+        var overview = _viewModel.Overview;
+        var previousScope = overview.Scope;
+        bool wasShown = overview.IsShown;
+        try
+        {
+            overview.IsShown = true;
+            overview.Scope = DownloadOverviewScope.Filtered;
+            overview.SetPresentationActive(true);
+            var files = overview.Metrics.Single(metric => metric.Id == "Files");
+            Assert.Same(package, Assert.Single(_viewModel.RootPackages));
+            Assert.Equal("1", files.Value);
+
+            _viewModel.RenamePackageWhenAvailable(package, "Renamed");
+            Assert.Equal("Renamed", package.Name);
+            _viewModel.RecalculateGlobalStats();
+            Assert.Empty(_viewModel.RootPackages);
+            Assert.Equal("0", files.Value);
+
+            _viewModel.RenameItemWhenAvailable(item, "marker.bin");
+            _viewModel.RecalculateGlobalStats();
+            Assert.Same(package, Assert.Single(_viewModel.RootPackages));
+            Assert.Equal("1", files.Value);
+
+            _viewModel.RenameItemWhenAvailable(item, "other.bin");
+            Assert.Equal("other.bin", item.FileName);
+            _viewModel.RecalculateGlobalStats();
+            Assert.Empty(_viewModel.RootPackages);
+            Assert.Equal("0", files.Value);
+            Assert.True(package.IsSelected);
+            Assert.Same(package, Assert.Single(_viewModel.Packages));
+        }
+        finally
+        {
+            overview.SetPresentationActive(false);
+            overview.Scope = previousScope;
+            overview.IsShown = wasShown;
+        }
+    }
+
+    [Theory]
+    [InlineData(DownloadStatusFilter.All)]
+    [InlineData(DownloadStatusFilter.Paused)]
+    public void LiveSearch_TracksClippedMetadataAndMembership(DownloadStatusFilter filter)
+    {
+        var parent = new DownloadPackage { Name = "Parent" };
+        var child = new DownloadPackage { Name = "Child", IsCustomName = true };
+        var item = new DownloadItem { FileName = "data.bin", Status = DownloadStatus.Paused };
+        child.Items.Add(item);
+        _viewModel.Packages.Add(parent);
+        _viewModel.Packages.Add(child);
+        _viewModel.ClipPackage(child, parent);
+        _viewModel.SelectedStatusFilter = filter;
+        _viewModel.SearchFilterText = "marker";
+        Assert.Empty(_viewModel.RootPackages);
+
+        item.HosterName = "Marker";
+        _viewModel.RecalculateGlobalStats();
+        Assert.Same(parent, Assert.Single(_viewModel.RootPackages));
+        item.HosterName = "Other";
+        _viewModel.RecalculateGlobalStats();
+        Assert.Empty(_viewModel.RootPackages);
+
+        item.DirectDownloadUrl = "https://example.test/marker";
+        _viewModel.RecalculateGlobalStats();
+        Assert.Same(parent, Assert.Single(_viewModel.RootPackages));
+        item.DirectDownloadUrl = null;
+        _viewModel.RecalculateGlobalStats();
+        Assert.Empty(_viewModel.RootPackages);
+
+        var added = new DownloadItem { FileName = "marker.bin", Status = DownloadStatus.Paused };
+        child.Items.Add(added);
+        _viewModel.RecalculateGlobalStats();
+        Assert.Same(parent, Assert.Single(_viewModel.RootPackages));
+        child.Items.Remove(added);
+        _viewModel.RecalculateGlobalStats();
+        Assert.Empty(_viewModel.RootPackages);
+
+        item.OriginalUrl = "https://example.test/marker";
+        _viewModel.RecalculateGlobalStats();
+        Assert.Same(parent, Assert.Single(_viewModel.RootPackages));
+        _viewModel.UnclipPackage(child);
+        _viewModel.RecalculateGlobalStats();
+        Assert.Same(child, Assert.Single(_viewModel.RootPackages));
+        _viewModel.ClipPackage(child, parent);
+        _viewModel.RecalculateGlobalStats();
+        Assert.Same(parent, Assert.Single(_viewModel.RootPackages));
+
+        _viewModel.SearchFilterText = "absent";
+        Assert.Empty(_viewModel.RootPackages);
+        _viewModel.SearchFilterText = "data.bin";
+        Assert.Same(parent, Assert.Single(_viewModel.RootPackages));
+        child.Items.Clear();
+        _viewModel.RecalculateGlobalStats();
+        Assert.Empty(_viewModel.RootPackages);
+    }
+
+    [Fact]
+    public void LiveSearch_DefersReplacementUntilDragEnds()
+    {
+        var leaving = new DownloadPackage { Name = "Marker A", IsSelected = true };
+        var entering = new DownloadPackage { Name = "Other" };
+        _viewModel.Packages.Add(leaving);
+        _viewModel.Packages.Add(entering);
+        _viewModel.SearchFilterText = "marker";
+        _viewModel.IsDownloadDragInProgress = true;
+        leaving.Name = "Renamed";
+        entering.Name = "Marker B";
+        _viewModel.RecalculateGlobalStats();
+        Assert.Same(leaving, Assert.Single(_viewModel.RootPackages));
+
+        _viewModel.IsDownloadDragInProgress = false;
+        _viewModel.RecalculateGlobalStats();
+        Assert.Same(entering, Assert.Single(_viewModel.RootPackages));
+        Assert.True(leaving.IsSelected);
+    }
+
+    [Fact]
     public void SearchFilter_ByItemFileName_MatchesParentPackage()
     {
         // Arrange
@@ -475,27 +599,32 @@ public class DownloadFilterTests : IDisposable
         Assert.Empty(_viewModel.RootPackages);
     }
 
-    [Fact]
-    public void ActiveStatusFilter_DoesNotResortWhenOnlyProgressChanges()
+    [Theory]
+    [InlineData(DownloadStatusFilter.Running, "")]
+    [InlineData(DownloadStatusFilter.All, "bin")]
+    public void ActiveFilter_DoesNotResortWhenOnlyProgressChanges(DownloadStatusFilter filter, string search)
     {
         var first = new DownloadPackage { Name = "First" };
-        var firstItem = new DownloadItem { Status = DownloadStatus.Downloading, TotalBytes = 100, DownloadedBytes = 50 };
+        var firstItem = new DownloadItem { FileName = "first.bin", Status = DownloadStatus.Downloading, TotalBytes = 100, DownloadedBytes = 50 };
         first.Items.Add(firstItem);
         var second = new DownloadPackage { Name = "Second", IsSelected = true };
-        var secondItem = new DownloadItem { Status = DownloadStatus.Downloading, TotalBytes = 100, DownloadedBytes = 10 };
+        var secondItem = new DownloadItem { FileName = "second.bin", Status = DownloadStatus.Downloading, TotalBytes = 100, DownloadedBytes = 10 };
         second.Items.Add(secondItem);
         _viewModel.Packages.Add(second);
         _viewModel.Packages.Add(first);
-        _viewModel.SelectedStatusFilter = DownloadStatusFilter.Running;
+        _viewModel.SelectedStatusFilter = filter;
+        _viewModel.SearchFilterText = search;
         _viewModel.ToggleColumnSort("Progress");
         Assert.Equal(new[] { first, second }, _viewModel.RootPackages);
 
         int changes = 0;
         _viewModel.RootPackages.CollectionChanged += (_, _) => changes++;
+        long revision = second.ItemSearchRevision;
         secondItem.DownloadedBytes = 80;
         _viewModel.RecalculateGlobalStats();
 
         Assert.True(second.ProgressPercentage > first.ProgressPercentage);
+        Assert.Equal(revision, second.ItemSearchRevision);
         Assert.Equal(new[] { first, second }, _viewModel.RootPackages);
         Assert.Equal(0, changes);
         Assert.True(second.IsSelected);

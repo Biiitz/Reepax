@@ -1459,8 +1459,13 @@ public partial class MainViewModel : ObservableObject
 
     #region Package Clipping / Docking
 
+    // Reuse file matches between UI ticks for the current query and queue.
+    private readonly Dictionary<DownloadPackage, (long Revision, bool Matches)> _itemSearchMatches =
+        new(ReferenceEqualityComparer.Instance);
+
     public void RefreshRootPackages()
     {
+        _itemSearchMatches.Clear();
         var roots = Packages.Where(p => !p.IsClipped && MatchesFilter(p)).ToList();
         SynchronizeRootPackages(roots);
 
@@ -1477,9 +1482,9 @@ public partial class MainViewModel : ObservableObject
         OnPropertyChanged(nameof(IsDownloadsEmpty));
     }
 
-    private bool RefreshStatusFilteredRoots(DownloadPackage[] packages)
+    private bool RefreshFilteredRoots(DownloadPackage[] packages)
     {
-        if (!IsStatusFilterActive || _isReorderingPackages || IsDownloadDragInProgress)
+        if ((!IsStatusFilterActive && !HasSearchFilterText) || _isReorderingPackages || IsDownloadDragInProgress)
             return false;
 
         var matches = packages.Where(p => !p.IsClipped && MatchesFilter(p)).ToList();
@@ -1545,10 +1550,7 @@ public partial class MainViewModel : ObservableObject
             return false;
 
         // 2. Search Text Filter
-        if (!MatchesSearchFilter(pkg, SearchFilterText))
-            return false;
-
-        return true;
+        return MatchesSearchFilter(pkg, SearchFilterText, _itemSearchMatches);
     }
 
     /// <summary>
@@ -1556,6 +1558,10 @@ public partial class MainViewModel : ObservableObject
     /// Matches case-insensitively against package name, item file name, and item hoster/URL.
     /// </summary>
     public static bool MatchesSearchFilter(DownloadPackage pkg, string? searchText)
+        => MatchesSearchFilter(pkg, searchText, null);
+
+    private static bool MatchesSearchFilter(DownloadPackage pkg, string? searchText,
+        Dictionary<DownloadPackage, (long Revision, bool Matches)>? itemMatches)
     {
         if (string.IsNullOrWhiteSpace(searchText))
             return true;
@@ -1567,34 +1573,39 @@ public partial class MainViewModel : ObservableObject
             return true;
 
         // 2. Package Items: file name, hoster, or URL
-        if (pkg.Items != null)
+        long revision = pkg.ItemSearchRevision;
+        if (itemMatches == null || !itemMatches.TryGetValue(pkg, out var cached) || cached.Revision != revision)
         {
-            foreach (var item in pkg.Items)
-            {
-                if (!string.IsNullOrEmpty(item.FileName) && item.FileName.Contains(term, StringComparison.OrdinalIgnoreCase))
-                    return true;
-
-                if (!string.IsNullOrEmpty(item.HosterName) && item.HosterName.Contains(term, StringComparison.OrdinalIgnoreCase))
-                    return true;
-
-                if (!string.IsNullOrEmpty(item.OriginalUrl) && item.OriginalUrl.Contains(term, StringComparison.OrdinalIgnoreCase))
-                    return true;
-
-                if (!string.IsNullOrEmpty(item.DirectDownloadUrl) && item.DirectDownloadUrl.Contains(term, StringComparison.OrdinalIgnoreCase))
-                    return true;
-            }
+            cached = (revision, MatchesItemSearch(pkg, term));
+            if (itemMatches != null)
+                itemMatches[pkg] = cached;
         }
+        if (cached.Matches)
+            return true;
 
         // 3. Clipped Sub-packages
         if (pkg.ClippedPackages != null)
         {
             foreach (var clipped in pkg.ClippedPackages)
             {
-                if (MatchesSearchFilter(clipped, term))
+                if (MatchesSearchFilter(clipped, term, itemMatches))
                     return true;
             }
         }
 
+        return false;
+    }
+
+    private static bool MatchesItemSearch(DownloadPackage package, string term)
+    {
+        foreach (var item in package.Items)
+        {
+            if (item.FileName?.Contains(term, StringComparison.OrdinalIgnoreCase) == true ||
+                item.HosterName?.Contains(term, StringComparison.OrdinalIgnoreCase) == true ||
+                item.OriginalUrl?.Contains(term, StringComparison.OrdinalIgnoreCase) == true ||
+                item.DirectDownloadUrl?.Contains(term, StringComparison.OrdinalIgnoreCase) == true)
+                return true;
+        }
         return false;
     }
 
@@ -3267,7 +3278,7 @@ public partial class MainViewModel : ObservableObject
         OverallSpeedText = FormatSpeed(stats.Speed);
         OverallActiveDownloadsText = Loc.Format("StatusBar_OverallActiveDownloads", stats.ActiveDownloads, stats.TotalDownloads);
         OverallProgressText = Loc.Format("StatusBar_OverallProgress", (int)Math.Round(OverallProgressPercentage));
-        bool filterMembershipChanged = RefreshStatusFilteredRoots(packageSnapshot);
+        bool filterMembershipChanged = RefreshFilteredRoots(packageSnapshot);
         Overview.Refresh(force: filterMembershipChanged && Overview.Scope == DownloadOverviewScope.Filtered);
 
         UpdateDriveSpace();
