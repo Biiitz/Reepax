@@ -18,6 +18,7 @@ internal static partial class WindowDownloadFlowWorker
     {
         await CheckClearCompletedAsync(window, model);
         await CheckFilteredDeletionAsync(window, model, root);
+        await CheckRenameVisibilityAsync(window, model, root);
         string directory = Directory.CreateDirectory(Path.Combine(root, "example")).FullName;
         byte[] contents = [2, 4, 6, 8];
         var package = new DownloadPackage { Name = "Example package", SaveDirectory = directory, IsCustomName = true };
@@ -331,6 +332,107 @@ internal static partial class WindowDownloadFlowWorker
             shortcut.Key = Key.C;
             shortcut.Modifiers = ModifierKeys.Control | ModifierKeys.Shift;
             model.Packages.Remove(package);
+        }
+    }
+
+    private static async Task CheckRenameVisibilityAsync(MainWindow window, MainViewModel model, string root)
+    {
+        var list = Assert.IsAssignableFrom<ItemsControl>(window.FindName("DownloadRowsList"));
+        var hidden = new DownloadPackage { Name = "Hidden", SaveDirectory = root };
+        var shown = new DownloadPackage { Name = "Visible", SaveDirectory = root };
+        string original = Path.Combine(root, "original.bin");
+        string source = Path.Combine(root, "source.bin");
+        byte[] contents = [1, 3, 5];
+        File.WriteAllBytes(original, contents);
+        File.WriteAllBytes(source, [2, 4]);
+        var file = new DownloadItem { FileName = "original.bin", SaveFilePath = original, Status = DownloadStatus.Paused };
+        var target = new DownloadItem { FileName = "source.bin", SaveFilePath = source, Status = DownloadStatus.Paused };
+        hidden.Items.Add(file);
+        shown.Items.Add(target);
+        model.Packages.Add(hidden);
+        try
+        {
+            model.SelectItemFromPointer(file, controlPressed: false, wasSelected: false);
+            await IdleAsync();
+            Assert.True(Press(list, Key.L));
+            await IdleAsync();
+            Assert.False(hidden.IsExpanded);
+            Assert.True(Press(list, Key.F2));
+            Assert.False(file.IsEditing);
+            Assert.True(Press(list, Key.L));
+            await IdleAsync();
+            Assert.True(hidden.IsExpanded);
+            Assert.False(file.IsEditing);
+            Assert.DoesNotContain(Descendants<TextBox>(list), box => box.IsVisible);
+            Assert.Same(file, model.SelectedItem);
+            Assert.True(file.IsSelected);
+
+            model.Packages.Add(shown);
+            model.SelectPackageFromPointer(hidden, controlPressed: true, wasSelected: false);
+            model.SearchFilterText = "Visible";
+            await IdleAsync();
+            Assert.Same(shown, Assert.Single(model.RootPackages));
+            Assert.True(Press(list, Key.F2));
+            Assert.False(hidden.IsEditing);
+            Assert.False(file.IsEditing);
+            Assert.Same(hidden, model.SelectedPackage);
+            Assert.Same(file, model.SelectedItem);
+
+            // Both current selections are filtered out. Fall back only to a visible marked row.
+            target.IsSelected = true;
+            Assert.True(Press(list, Key.F2));
+            Assert.Same(target, model.SelectedItem);
+            Assert.True(target.IsEditing);
+            await FinishEditAsync(target, "renamed.bin", Key.Enter);
+            string renamed = Path.Combine(root, "renamed.bin");
+            Assert.False(target.IsEditing);
+            Assert.Equal("renamed.bin", target.FileName);
+            Assert.Equal(renamed, target.SaveFilePath);
+            Assert.False(File.Exists(source));
+            Assert.Equal(new byte[] { 2, 4 }, File.ReadAllBytes(renamed));
+
+            shown.IsExpanded = false;
+            shown.IsSelected = true;
+            await IdleAsync();
+            Assert.True(Press(list, Key.F2));
+            Assert.Same(shown, model.SelectedPackage);
+            Assert.True(shown.IsEditing);
+            await FinishEditAsync(shown, "Cancelled", Key.Escape);
+            Assert.False(shown.IsEditing);
+            Assert.Equal("Visible", shown.Name);
+
+            model.SearchFilterText = string.Empty;
+            shown.IsExpanded = true;
+            await IdleAsync();
+            Assert.True(hidden.IsSelected && file.IsSelected);
+            Assert.False(hidden.IsEditing || file.IsEditing || target.IsEditing);
+            Assert.Equal("Hidden", hidden.Name);
+            Assert.Equal("original.bin", file.FileName);
+            Assert.Equal(original, file.SaveFilePath);
+            Assert.Equal(contents, File.ReadAllBytes(original));
+            Assert.Equal(new byte[] { 2, 4 }, File.ReadAllBytes(renamed));
+        }
+        finally
+        {
+            model.SearchFilterText = string.Empty;
+            model.DeselectAll();
+            model.Packages.Remove(hidden);
+            model.Packages.Remove(shown);
+        }
+
+        async Task FinishEditAsync(object row, string name, Key key)
+        {
+            await IdleAsync();
+            var editor = Assert.Single(Descendants<TextBox>(list), box => box.IsVisible);
+            Assert.Same(row, editor.DataContext);
+            editor.Text = name;
+            var args = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(editor), Environment.TickCount, key)
+            {
+                RoutedEvent = Keyboard.KeyDownEvent
+            };
+            editor.RaiseEvent(args);
+            Assert.True(args.Handled);
+            await IdleAsync();
         }
     }
 

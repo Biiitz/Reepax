@@ -3098,38 +3098,30 @@ public partial class MainWindow : Window
         if (ViewModel.SelectedMainTab != AppMainTab.Downloads || ViewModel.IsRemovalInProgress)
             return;
 
-        // 1. Check if an item is selected
-        if (ViewModel.SelectedItem != null && ViewModel.SelectedItem.IsSelected)
+        var packages = DownloadListProjection.EnumeratePackages(ViewModel.RootPackages).ToArray();
+        var items = packages.Where(package => package.IsExpanded).SelectMany(package => package.Items);
+
+        if (ViewModel.SelectedItem is { IsSelected: true } selectedItem && items.Contains(selectedItem))
         {
-            ViewModel.SelectedItem.IsEditing = true;
+            ViewModel.StartRenameItem(selectedItem);
             return;
         }
 
-        // 2. Check if a package is selected
-        if (ViewModel.SelectedPackage != null && ViewModel.SelectedPackage.IsSelected)
+        if (ViewModel.SelectedPackage is { IsSelected: true } selectedPackage && packages.Contains(selectedPackage))
         {
-            ViewModel.SelectedPackage.IsEditing = true;
+            ViewModel.StartRenamePackage(selectedPackage);
             return;
         }
 
-        // 3. Fallback: search items across root and clipped packages
-        var item = ViewModel.Packages.SelectMany(p => p.Items).FirstOrDefault(i => i.IsSelected)
-                   ?? ViewModel.Packages.SelectMany(p => p.ClippedPackages).SelectMany(cp => cp.Items).FirstOrDefault(i => i.IsSelected);
-        if (item != null)
+        if (items.FirstOrDefault(item => item.IsSelected) is { } item)
         {
             ViewModel.SelectedItem = item;
-            item.IsEditing = true;
-            return;
+            ViewModel.StartRenameItem(item);
         }
-
-        // 4. Fallback: search packages across root and clipped packages
-        var pkg = ViewModel.Packages.FirstOrDefault(p => p.IsSelected)
-                  ?? ViewModel.Packages.SelectMany(p => p.ClippedPackages).FirstOrDefault(cp => cp.IsSelected);
-        if (pkg != null)
+        else if (packages.FirstOrDefault(package => package.IsSelected) is { } package)
         {
-            ViewModel.SelectedPackage = pkg;
-            pkg.IsEditing = true;
-            return;
+            ViewModel.SelectedPackage = package;
+            ViewModel.StartRenamePackage(package);
         }
     }
 
