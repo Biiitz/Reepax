@@ -279,6 +279,31 @@ public class DownloadPersistenceService : IDisposable
         }
     }
 
+    internal static bool RestorePartialFileProgress(DownloadItem item)
+    {
+        if (string.IsNullOrWhiteSpace(item.SaveFilePath)) return false;
+        try
+        {
+            var part = new FileInfo(item.SaveFilePath + ".part");
+            if (!part.Exists)
+            {
+                item.PartFileLength = 0;
+                return false;
+            }
+
+            // The sidecar records transferred bytes, while the file length includes reserved segments.
+            long length = part.Length;
+            long downloaded = GetSegmentedDownloadedBytes(item.SaveFilePath) ?? Math.Max(length, item.DownloadedBytes);
+            item.PartFileLength = length == downloaded ? null : length;
+            item.DownloadedBytes = downloaded;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return false;
+        }
+    }
+
     public DownloadPersistenceService(string? customFilePath = null) : this(customFilePath, null)
     {
     }
@@ -1875,33 +1900,8 @@ public class DownloadPersistenceService : IDisposable
                         }
 
                         // Published files never resume from orphaned sidecars.
-                        if (itemDto.Status != DownloadStatus.Completed && item.PendingVerification == null &&
-                            !string.IsNullOrWhiteSpace(item.SaveFilePath))
-                        {
-                            var partFile = item.SaveFilePath + ".part";
-                            if (File.Exists(partFile))
-                            {
-                                try
-                                {
-                                    // For chunked downloads, the .part file is pre-allocated to full size;
-                                    // actual progress resides in the .segments sidecar (sum of Done values).
-                                    var segmentedBytes = GetSegmentedDownloadedBytes(item.SaveFilePath);
-                                    if (segmentedBytes.HasValue)
-                                    {
-                                        item.DownloadedBytes = segmentedBytes.Value;
-                                    }
-                                    else
-                                    {
-                                        var info = new FileInfo(partFile);
-                                        if (info.Length > item.DownloadedBytes)
-                                        {
-                                            item.DownloadedBytes = info.Length;
-                                        }
-                                    }
-                                }
-                                catch { }
-                            }
-                        }
+                        if (itemDto.Status != DownloadStatus.Completed && item.PendingVerification == null)
+                            RestorePartialFileProgress(item);
 
                         if (itemDto.Status == DownloadStatus.Completed)
                         {

@@ -325,6 +325,8 @@ public partial class DownloadEngine
                 existingBytes = new FileInfo(tempFilePath).Length;
             }
 
+            item.PartFileLength = existingBytes;
+
             // === Multi-Connection Download (Chunking) ===
             var segMetaPath = tempFilePath + ".segments";
 
@@ -369,6 +371,7 @@ public partial class DownloadEngine
                     Extractor.ArchiveExtractionService.DeleteOrMoveToTemp(tempFilePath);
                 }
                 existingBytes = 0;
+                item.PartFileLength = 0;
             }
 
             if (MaxConnectionsPerDownload > 1)
@@ -621,6 +624,7 @@ public partial class DownloadEngine
         }
 
         UiState(item).Clear(cancellationToken);
+        item.PartFileLength = null;
         item.DownloadedBytes = 0;
         item.ProgressPercentage = 0;
         PublishDownloadState(item, cancellationToken, () =>
@@ -871,6 +875,7 @@ public partial class DownloadEngine
             }
             fs.SetLength(totalBytes);
         }
+        item.PartFileLength = totalBytes;
 
         foreach (var segment in segments)
         {
@@ -1293,6 +1298,7 @@ public partial class DownloadEngine
             if (fileStream.Length < initialDownloadedBytes)
                 throw new IOException("Partial file was shortened before resuming.");
             fileStream.SetLength(initialDownloadedBytes);
+            item.PartFileLength = null;
             fileStream.Position = initialDownloadedBytes;
             if (checkpoint == null && File.Exists(checkpointPath)) File.Delete(checkpointPath);
 
@@ -1524,6 +1530,7 @@ public partial class DownloadEngine
                 : null;
             // Publication must never replace a file created by another download or application.
             File.Move(tempFilePath, actualFinalPath, overwrite: false);
+            item.PartFileLength = null;
             item.PendingVerification = source == null ? null
                 : new PendingDownloadVerification(RejectedDownloadFiles.ReadIdentity(source), item.RetryCount);
         }

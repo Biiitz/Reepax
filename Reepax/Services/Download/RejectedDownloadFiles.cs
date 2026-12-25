@@ -61,6 +61,7 @@ public sealed class RejectedDownloadFiles
             foreach (var lease in leases) lease.Dispose();
         }
         item.RejectedFiles = null;
+        item.PartFileLength = null;
         item.DownloadedBytes = 0;
         item.ProgressPercentage = 0;
         item.CalculatedChecksum = null;

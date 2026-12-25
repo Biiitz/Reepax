@@ -1,3 +1,4 @@
+using System.IO;
 using Reepax.Models;
 
 namespace Reepax.ViewModels;
@@ -13,6 +14,37 @@ public partial class MainViewModel
         int IncludedPackages,
         bool AllCompleted,
         double ProgressSum);
+
+    private static long PendingDownloadBytes(DownloadPackage[] packages, string driveRoot)
+    {
+        long needed = 0;
+        foreach (var package in packages)
+        {
+            if (!package.IsEnabled) continue;
+            var items = package.ItemsSnapshot;
+            for (int i = 0; i < items.Count; i++)
+            {
+                var item = items[i];
+                if (!item.IsEnabled || item.Status == DownloadStatus.Completed || item.PendingVerification != null)
+                    continue;
+
+                long occupied = Math.Max(0, item.PartFileLength ?? item.DownloadedBytes);
+                long total = item.TotalBytes;
+                if (total <= occupied) continue;
+
+                // Relative file names inherit the package directory, then the displayed default.
+                var root = Path.GetPathRoot(item.SaveFilePath.AsSpan());
+                if (root.IsEmpty) root = Path.GetPathRoot(package.SaveDirectory.AsSpan());
+                if (!root.IsEmpty && !root.TrimEnd("\\/").Equals(driveRoot, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                long remaining = total - occupied;
+                if (remaining > long.MaxValue - needed) return long.MaxValue;
+                needed += remaining;
+            }
+        }
+        return needed;
+    }
 
     private static GlobalStats CollectGlobalStats(DownloadPackage[] packages)
     {

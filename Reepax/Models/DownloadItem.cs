@@ -41,6 +41,10 @@ public partial class DownloadItem : ObservableObject
     [NotifyPropertyChangedFor(nameof(AverageSpeedFormatted))]
     private long _downloadedBytes;
 
+    // Runtime only. A preallocated or restored .part can differ from transfer progress.
+    // Sequential writers use DownloadedBytes while the file grows.
+    internal long? PartFileLength { get; set; }
+
     [ObservableProperty]
     private double _progressPercentage;
 

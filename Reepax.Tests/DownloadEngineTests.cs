@@ -1913,6 +1913,8 @@ public class DownloadEngineTests
             int probeCount = 0;
             int segmentAttempts = 0;
             int fallbackRequests = 0;
+            long? reservedDuringTransfer = null;
+            long? reservedAfterFallback = null;
 
             item.ExpectedChecksum = WholeFileChecksum(testData);
             var handler = new TestMockHttpMessageHandler((req, ct) =>
@@ -1932,7 +1934,8 @@ public class DownloadEngineTests
                 // Subsequent segment request with Range: server refuses and returns 200 OK
                 if (req.Headers.Range != null)
                 {
-                    Interlocked.Increment(ref segmentAttempts);
+                    if (Interlocked.Increment(ref segmentAttempts) == 1)
+                        reservedDuringTransfer = item.PartFileLength;
                     var okRes = new HttpResponseMessage(HttpStatusCode.OK)
                     {
                         Content = new ByteArrayContent(testData)
@@ -1943,6 +1946,7 @@ public class DownloadEngineTests
 
                 // Single connection fallback request (no Range header)
                 Interlocked.Increment(ref fallbackRequests);
+                reservedAfterFallback = item.PartFileLength;
                 var fullRes = new HttpResponseMessage(HttpStatusCode.OK)
                 {
                     Content = new ByteArrayContent(testData)
@@ -1971,6 +1975,8 @@ public class DownloadEngineTests
             Assert.True(probeCount > 0);
             Assert.True(segmentAttempts > 0);
             Assert.True(fallbackRequests > 0);
+            Assert.Equal(testData.LongLength, reservedDuringTransfer);
+            Assert.Null(reservedAfterFallback);
             Assert.Equal(testData, File.ReadAllBytes(destinationFile));
         }
         finally

@@ -648,6 +648,7 @@ https://rapidgator.net/file/182937105
         string previousDirectory = settings.DefaultDownloadDirectory;
         string root = Path.GetPathRoot(Path.GetTempPath())!;
         string name = root.TrimEnd('\\');
+        var previousPackages = QueueManager.Instance.Packages.ToArray();
         var queriedRoots = new List<string>();
         var startupQuerySites = new System.Collections.Concurrent.ConcurrentQueue<string>();
         bool starting = true;
@@ -657,6 +658,7 @@ https://rapidgator.net/file/182937105
 
         try
         {
+            QueueManager.Instance.Packages.Clear();
             localization.CurrentLanguage = "de";
             settings.Language = "en";
             settings.DefaultDownloadDirectory = Path.Combine(root, "Example downloads");
@@ -671,7 +673,11 @@ https://rapidgator.net/file/182937105
             int startupReads = queriedRoots.Count;
             string startupText = vm.FreeDiskSpaceText;
             string expectedStartupText = ExpectedText();
-            vm.TotalBytes = 3 * gibibyte;
+            var package = new DownloadPackage { SaveDirectory = settings.DefaultDownloadDirectory, AutoPar2Repair = false };
+            package.Items.Add(new DownloadItem { TotalBytes = 4 * gibibyte, DownloadedBytes = gibibyte });
+            vm.Packages.Add(package);
+            vm.RecalculateGlobalStats();
+            Assert.Equal(4 * gibibyte, vm.TotalBytes);
 
             vm.SetLanguage("de");
 
@@ -693,6 +699,8 @@ https://rapidgator.net/file/182937105
             Assert.Equal(ExpectedText(), vm.FreeDiskSpaceText);
 
             queriedRoots.Clear();
+            Assert.Equal(isReady ? Loc.Format("DiskSpace_WarningInsufficient", name, "3 GB", "2 GB") : "",
+                vm.DiskSpaceWarningMessage);
             vm.SetLanguage("en");
             Assert.Empty(queriedRoots);
             string movedDirectory = Path.Combine(root, "Example moved downloads");
@@ -703,6 +711,8 @@ https://rapidgator.net/file/182937105
         }
         finally
         {
+            QueueManager.Instance.Packages.Clear();
+            foreach (var package in previousPackages) QueueManager.Instance.Packages.Add(package);
             settings.Language = previousPreference;
             settings.DefaultDownloadDirectory = previousDirectory;
             localization.CurrentLanguage = previousLanguage;

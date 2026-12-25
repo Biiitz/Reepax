@@ -3200,11 +3200,9 @@ public partial class MainViewModel : ObservableObject
                 BusyMessage = Loc.Format("Busy_AnalyzingMetadata", completed, MetadataAnalysisTotal);
                 job.Package.RecalculateAggregates();
                 RecalculateGlobalStats();
-                UpdateDriveSpace();
             }
 
             RecalculateGlobalStats();
-            UpdateDriveSpace();
 
             DownloadPersistenceService.Instance.SaveDownloads(Packages);
         }
@@ -3222,7 +3220,6 @@ public partial class MainViewModel : ObservableObject
                     IsBusy = false;
                     BusyMessage = string.Empty;
                     RecalculateGlobalStats();
-                    UpdateDriveSpace();
                 }
             }
             finally { _metadataAnalysisGate.Release(); }
@@ -3294,7 +3291,7 @@ public partial class MainViewModel : ObservableObject
         bool filterMembershipChanged = RefreshFilteredRoots(packageSnapshot);
         Overview.Refresh(force: filterMembershipChanged && Overview.Scope == DownloadOverviewScope.Filtered);
 
-        UpdateDriveSpace();
+        UpdateDriveSpace(packageSnapshot, force: false);
         PostDownloadActionService.Instance.Evaluate(Packages);
 
         // Update Command CanExecute only on genuine state changes
@@ -3322,6 +3319,7 @@ public partial class MainViewModel : ObservableObject
     // DriveInfo query (Win32) at most every 5 seconds; 0 = not queried yet
     private const long DriveSpaceQueryIntervalMs = 5000;
     private long _lastDriveSpaceQueryTicks;
+    private string? _measuredDriveRoot;
 
     private static (string Name, long FreeBytes, long TotalBytes)? ReadDriveSpace(string root)
     {
@@ -3329,14 +3327,16 @@ public partial class MainViewModel : ObservableObject
         return drive.IsReady ? (drive.Name.TrimEnd('\\'), drive.AvailableFreeSpace, drive.TotalSize) : null;
     }
 
-    public void UpdateDriveSpace(bool force = false)
+    public void UpdateDriveSpace(bool force = false) => UpdateDriveSpace(Packages.ToArray(), force);
+
+    private void UpdateDriveSpace(DownloadPackage[] packages, bool force)
     {
-        // DriveInfo query (Win32) at most every 5 s; retain last drive values between queries.
-        // Required space and warnings below are always recalculated (based on TotalBytes).
+        // Cache capacity only. Download targets and their remaining space can change between queries.
         var nowTicks = Environment.TickCount64;
         if (force || _lastDriveSpaceQueryTicks == 0 || nowTicks - _lastDriveSpaceQueryTicks >= DriveSpaceQueryIntervalMs)
         {
             _lastDriveSpaceQueryTicks = nowTicks;
+            _measuredDriveRoot = null;
             try
             {
                 var targetDir = !string.IsNullOrWhiteSpace(CurrentDownloadDirectory)
@@ -3363,6 +3363,7 @@ public partial class MainViewModel : ObservableObject
                     {
                         if (_readDriveSpace(root) is { } driveSpace)
                         {
+                            _measuredDriveRoot = root.TrimEnd('\\', '/');
                             DriveName = driveSpace.Name;
                             FreeDiskSpaceBytes = driveSpace.FreeBytes;
                             TotalDiskSpaceBytes = driveSpace.TotalBytes;
@@ -3390,6 +3391,7 @@ public partial class MainViewModel : ObservableObject
             }
             catch
             {
+                _measuredDriveRoot = null;
                 DriveName = "C:";
                 FreeDiskSpaceBytes = 0;
                 TotalDiskSpaceBytes = 0;
@@ -3400,13 +3402,13 @@ public partial class MainViewModel : ObservableObject
         TotalRequiredDiskSpaceBytes = TotalBytes * 3;
         TotalRequiredDiskSpaceText = FormatBytes(TotalRequiredDiskSpaceBytes);
 
-        // Warning trigger: If required space > free disk space OR free disk space < 5 GB with active downloads
-        if (TotalBytes > 0 && FreeDiskSpaceBytes > 0 && TotalBytes > FreeDiskSpaceBytes)
+        long needed = _measuredDriveRoot == null ? 0 : PendingDownloadBytes(packages, _measuredDriveRoot);
+        if (needed > FreeDiskSpaceBytes)
         {
             IsDiskSpaceWarning = true;
-            DiskSpaceWarningMessage = Loc.Format("DiskSpace_WarningInsufficient", DriveName, FormatBytes(TotalBytes), FormatBytes(FreeDiskSpaceBytes));
+            DiskSpaceWarningMessage = Loc.Format("DiskSpace_WarningInsufficient", DriveName, FormatBytes(needed), FormatBytes(FreeDiskSpaceBytes));
         }
-        else if (TotalBytes > 0 && FreeDiskSpaceBytes > 0 && FreeDiskSpaceBytes < 5L * 1024 * 1024 * 1024)
+        else if (needed > 0 && FreeDiskSpaceBytes < 5L * 1024 * 1024 * 1024)
         {
             IsDiskSpaceWarning = true;
             DiskSpaceWarningMessage = Loc.Format("DiskSpace_WarningLowSpace", DriveName, FormatBytes(FreeDiskSpaceBytes));

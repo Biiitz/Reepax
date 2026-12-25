@@ -344,36 +344,9 @@ public partial class QueueManager
                     item.RemainingSeconds = 0;
                     item.CurrentSlot = null;
 
-                    if (!string.IsNullOrWhiteSpace(item.SaveFilePath))
+                    if (Storage.DownloadPersistenceService.RestorePartialFileProgress(item) && item.TotalBytes > 0)
                     {
-                        var partFile = item.SaveFilePath + ".part";
-                        if (File.Exists(partFile))
-                        {
-                            try
-                            {
-                                // For chunked downloads, the .part file is pre-allocated to full size;
-                                // actual progress resides in the .segments sidecar (sum of Done values).
-                                var segmentedBytes = Storage.DownloadPersistenceService.GetSegmentedDownloadedBytes(item.SaveFilePath);
-                                if (segmentedBytes.HasValue)
-                                {
-                                    item.DownloadedBytes = segmentedBytes.Value;
-                                }
-                                else
-                                {
-                                    var len = new FileInfo(partFile).Length;
-                                    if (len > item.DownloadedBytes)
-                                    {
-                                        item.DownloadedBytes = len;
-                                    }
-                                }
-
-                                if (item.TotalBytes > 0)
-                                {
-                                    item.ProgressPercentage = Math.Clamp((double)item.DownloadedBytes / item.TotalBytes * 100.0, 0, 100);
-                                }
-                            }
-                            catch { }
-                        }
+                        item.ProgressPercentage = Math.Clamp((double)item.DownloadedBytes / item.TotalBytes * 100.0, 0, 100);
                     }
                 }
             }
