@@ -37,6 +37,14 @@ try {
         $contents.Add($entry.FullName, @{ Size = $entry.Length; SHA256 = $hash })
     }
 } finally { $zip.Dispose() }
+foreach ($file in @('LICENSE', 'legal/THIRD_PARTY_LICENSES.md', 'legal/THIRD_PARTY_NOTICES.txt', 'legal/SHARPCOMPRESS_NOTICES.txt')) {
+    $expected = (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot "../../$file") -Algorithm SHA256).Hash
+    if ($contents["lib/app/$file"].SHA256 -ne $expected -or
+        (Get-FileHash -LiteralPath (Join-Path $payload $file) -Algorithm SHA256).Hash -ne $expected -or
+        (Get-FileHash -LiteralPath (Join-Path $InstallerDirectory "current/$file") -Algorithm SHA256).Hash -ne $expected) {
+        throw "Missing or outdated license file in release payload: $file"
+    }
+}
 $contents | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $OutputDirectory "$packageId-$Version-files.json") -Encoding utf8NoBOM
 $cache = Join-Path $InstallerDirectory 'packages'
 New-Item -ItemType Directory -Path $cache | Out-Null

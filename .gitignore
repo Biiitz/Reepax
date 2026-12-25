@@ -26,7 +26,7 @@
 
 # NuGet Packages & Cache
 *.nupkg
-!vendor/packages/SharpCompress.0.50.4-reepax.2.nupkg
+!vendor/packages/SharpCompress.0.50.4-reepax.3.nupkg
 *.snupkg
 *.nuget.props
 *.nuget.targets

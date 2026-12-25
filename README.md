@@ -74,7 +74,7 @@ The release workflow runs the full test suite and installer checks before publis
 
   <h2>License</h2>
 
-  <p>Reepax's original code is licensed under the <a href="LICENSE">MIT License</a>.<br />Third-party components retain their respective licenses.</p>
+  <p>Reepax's original code is licensed under the <a href="LICENSE">MIT License</a>.<br />Biiitz created the Reepax logo. The MIT license does not cover the <a href="legal/THIRD_PARTY_LICENSES.md#audio-files">audio files</a>.<br />Third-party components retain their respective licenses.</p>
 
   <p>
     <a href="legal/DISCLAIMER.md">Disclaimer</a>

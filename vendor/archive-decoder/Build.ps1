@@ -6,7 +6,11 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$packageVersion = '0.50.4-reepax.2'
+$packageVersion = '0.50.4-reepax.3'
+# MSBuild skips equal-sized DLLs with identical timestamps on incremental builds.
+$entryTime = [DateTimeOffset]::new(2000, 1, 1, 0, 0, 0, [TimeSpan]::Zero).AddDays([int]$packageVersion.Split('.')[-1])
+$licenseName = 'SHARPCOMPRESS_NOTICES.txt'
+$licensePath = Join-Path $PSScriptRoot "../../legal/$licenseName"
 $sourceVersion = '0.50.4'
 $packageHash = '045ac4886eaad54fcb0e9785cda312178e7140579fa4bebd3e5238456ce2970b'
 $sourceHash = '1b190735922358dfaa27acfe6562ee0513b4f0e363db32cb128a6b17e40ba801'
@@ -76,6 +80,11 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Building the corrected decoder failed.' }
 
     $manifest.SelectSingleNode("//*[local-name()='version']").InnerText = $packageVersion
+    $license = $manifest.SelectSingleNode("//*[local-name()='license']")
+    $license.SetAttribute('type', 'file')
+    $license.InnerText = $licenseName
+    $licenseUrl = $manifest.SelectSingleNode("//*[local-name()='licenseUrl']")
+    [void]$licenseUrl.ParentNode.RemoveChild($licenseUrl)
     foreach ($group in @($manifest.SelectNodes("//*[local-name()='dependencies']/*[local-name()='group']"))) {
         if ($group.targetFramework -ne 'net8.0') { $group.ParentNode.RemoveChild($group) | Out-Null }
     }
@@ -88,10 +97,19 @@ try {
             if ($name -eq '.signature.p7s' -or ($name.StartsWith('lib/') -and -not $name.StartsWith('lib/net8.0/'))) { continue }
             if ($name.EndsWith('.pdb')) { continue }
             $destination = $outputPackage.CreateEntry($name, [IO.Compression.CompressionLevel]::Optimal)
-            $destination.LastWriteTime = [DateTimeOffset]::new(2000, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
+            $destination.LastWriteTime = $entryTime
             $stream = $destination.Open()
             try {
-                if ($name.EndsWith('.nuspec')) {
+                if ($name -eq '[Content_Types].xml') {
+                    $original = $entry.Open()
+                    $types = [xml]::new()
+                    try { $types.Load($original) } finally { $original.Dispose() }
+                    $text = $types.CreateElement('Default', $types.DocumentElement.NamespaceURI)
+                    $text.SetAttribute('Extension', 'txt')
+                    $text.SetAttribute('ContentType', 'text/plain')
+                    [void]$types.DocumentElement.AppendChild($text)
+                    $types.Save($stream)
+                } elseif ($name.EndsWith('.nuspec')) {
                     $manifest.Save($stream)
                 } elseif ($name -eq 'lib/net8.0/SharpCompress.dll') {
                     $binary = [IO.File]::OpenRead((Join-Path $buildDirectory 'bin/Release/net8.0/SharpCompress.dll'))
@@ -102,6 +120,13 @@ try {
                 }
             } finally { $stream.Dispose() }
         }
+        $notice = $outputPackage.CreateEntry($licenseName, [IO.Compression.CompressionLevel]::Optimal)
+        $notice.LastWriteTime = $entryTime
+        $stream = $notice.Open()
+        try {
+            $source = [IO.File]::OpenRead($licensePath)
+            try { $source.CopyTo($stream) } finally { $source.Dispose() }
+        } finally { $stream.Dispose() }
     } finally {
         $outputPackage.Dispose()
         $inputPackage.Dispose()

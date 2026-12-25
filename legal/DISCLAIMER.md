@@ -1,6 +1,6 @@
 <h1 align="center">Disclaimer</h1>
 
-Reepax is distributed under the [MIT License](../LICENSE), which sets out the warranty disclaimer and limitation of liability. This notice explains those provisions and practical risks without changing the license.
+Reepax's original code is distributed under the [MIT License](../LICENSE), which sets out the warranty disclaimer and limitation of liability. The [audio files](THIRD_PARTY_LICENSES.md#audio-files) are outside its scope. This notice explains those provisions and practical risks without changing the license.
 
 <h2 align="center">Development status, installation, and use</h2>
 
