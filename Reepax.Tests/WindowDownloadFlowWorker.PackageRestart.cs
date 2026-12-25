@@ -39,6 +39,13 @@ internal static partial class WindowDownloadFlowWorker
         var model = (MainViewModel)main.DataContext;
         try
         {
+            if (stage == "imports")
+            {
+                await CheckPackageImportFeedbackAsync(root, main, model);
+                Console.WriteLine("Package import feedback passed");
+                return;
+            }
+
             if (stage.StartsWith("verify-", StringComparison.Ordinal))
             {
                 string[] arguments = Environment.GetCommandLineArgs()[5..];
@@ -100,6 +107,107 @@ internal static partial class WindowDownloadFlowWorker
             Console.WriteLine("Package state saved");
         }
         finally { main.Close(); }
+    }
+
+    private static async Task CheckPackageImportFeedbackAsync(string root, MainWindow main, MainViewModel model)
+    {
+        string Package(string name) => JsonSerializer.Serialize(new ReepaxPackageDto
+        {
+            Name = "Example", AutoResolveHostLinks = false,
+            Items = [new() { FileName = name, OriginalUrl = "https://example.invalid/private", TotalBytes = 16 }]
+        });
+        var reserved = PackageExportImportService.ImportFromJson(Package("reserved.zip"));
+        model.Packages.Add(reserved);
+        string locked = Path.Combine(root, "locked.sdlr");
+        string valid = Path.Combine(root, "valid.repx");
+        File.WriteAllText(Path.Combine(root, "conflict.repx"), Package("reserved.zip"));
+        File.WriteAllText(Path.Combine(root, "disk.repx"), Package("existing.zip"));
+        File.WriteAllText(Path.Combine(root, "broken.repx"), """{"https://example.invalid/private": }""");
+        File.WriteAllText(valid, Package("valid.zip"));
+        File.WriteAllBytes(locked, [7, 8, 9]);
+        using var held = File.Open(locked, FileMode.Open, FileAccess.Read, FileShare.None);
+        string directory = Directory.CreateDirectory(reserved.SaveDirectory).FullName;
+        string existing = Path.Combine(directory, "existing.zip.part");
+        File.WriteAllBytes(existing, [1, 2, 3]);
+        string[] files = Environment.GetCommandLineArgs()[5..];
+        var reports = new List<string>();
+        var ready = new List<bool>();
+        model.PackageImportFailureNotification = message =>
+        {
+            bool available = PackagePathOperationGate.Instance.TryEnter(out var lease);
+            lease?.Dispose();
+            ready.Add(main.IsLoaded && main.Dispatcher.CheckAccess() && available);
+            reports.Add(message);
+        };
+
+        // Startup uses the actual command line. Reuse the same inputs for each entry point.
+        main.Show();
+        await UntilAsync(() => reports.Count > 0);
+        CheckBatch();
+
+        model.PickPackageFiles = dialog =>
+        {
+            Assert.True(dialog.Multiselect);
+            return files;
+        };
+        await model.ImportPackage();
+        CheckBatch();
+
+        string text = Path.Combine(root, "links.txt");
+        File.WriteAllText(text, "https://example.invalid/link");
+        Assert.Equal("https://example.invalid/link" + Environment.NewLine,
+            await main.ProcessDroppedFilesAsync([.. files, text]));
+        CheckBatch();
+
+        var pending = new PendingInstanceArguments();
+        pending.Enqueue(["--activate", .. files]);
+        await pending.DrainAsync(model.ImportPackageArgumentsAsync);
+        CheckBatch();
+
+        model.PickPackageFiles = _ => [];
+        await model.ImportPackage();
+        Assert.Same(reserved, Assert.Single(model.Packages));
+        Assert.Empty(reports);
+        await model.ImportPackageArgumentsAsync([valid]);
+        Assert.Equal(2, model.Packages.Count);
+        Assert.Empty(reports);
+        await model.ImportPackageArgumentsAsync([valid]);
+        Assert.Contains("valid.repx", Assert.Single(reports));
+        Assert.Contains(Loc.Get("Import_OccupiedTargets"), reports[0]);
+        Assert.Equal(2, model.Packages.Count);
+        Assert.All(ready, value => Assert.True(value));
+
+        void CheckBatch()
+        {
+            Assert.Equal(2, model.Packages.Count);
+            Assert.Same(reserved, model.Packages[0]);
+            Assert.Equal(Path.Combine(directory, "reserved.zip"), Assert.Single(reserved.Items).SaveFilePath);
+            Assert.Equal("valid.zip", Assert.Single(model.Packages[1].Items).FileName);
+            Assert.Equal(new byte[] { 1, 2, 3 }, File.ReadAllBytes(existing));
+            var report = Assert.Single(reports);
+            Assert.DoesNotContain(root, report);
+            Assert.DoesNotContain("https://", report);
+            Assert.DoesNotContain("valid.repx", report);
+            var lines = report.Split(Environment.NewLine);
+            Assert.Equal(6, lines.Length);
+            Assert.Equal(Loc.Get("Import_RejectedFiles"), lines[0]);
+            var expected = new Dictionary<string, string>
+            {
+                ["conflict.repx"] = "Import_OccupiedTargets",
+                ["locked.sdlr"] = "Import_ReadFailed",
+                ["missing.repx"] = "Import_ReadFailed",
+                ["disk.repx"] = "Import_OccupiedTargets",
+                ["broken.repx"] = "Import_InvalidPackage"
+            };
+            foreach (var (name, key) in expected)
+            {
+                string reason = Loc.Get(key);
+                Assert.NotEqual(key, reason);
+                Assert.Contains(lines, line => line.Contains(name) && line.Contains(reason));
+            }
+            reports.Clear();
+            model.Packages.RemoveAt(1);
+        }
     }
 
     private static async Task CheckVerificationExitAsync()

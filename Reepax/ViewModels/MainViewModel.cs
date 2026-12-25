@@ -1329,6 +1329,22 @@ public partial class MainViewModel : ObservableObject
         PackageExportImportService.ExportWithDialog(package);
     }
 
+    internal Func<Microsoft.Win32.OpenFileDialog, string[]> PickPackageFiles { get; set; } =
+        dialog => dialog.ShowDialog() == true ? dialog.FileNames : [];
+
+    internal Action<string> PackageImportFailureNotification { get; set; } = message =>
+    {
+        if (DownloadPersistenceService.IsTestEnvironment) return;
+        SafeInvoke(() =>
+        {
+            string title = Loc.Get("Shortcut_ImportPackage_Title");
+            if (Application.Current?.MainWindow is { IsVisible: true } owner)
+                MessageBox.Show(owner, message, title, MessageBoxButton.OK, MessageBoxImage.Warning);
+            else
+                MessageBox.Show(message, title, MessageBoxButton.OK, MessageBoxImage.Warning);
+        });
+    };
+
     [RelayCommand]
     public async Task ImportPackage()
     {
@@ -1341,13 +1357,34 @@ public partial class MainViewModel : ObservableObject
             Multiselect = true
         };
 
-        if (openDialog.ShowDialog() == true)
+        await ImportPackageFilesAsync(PickPackageFiles(openDialog));
+    }
+
+    internal Task ImportPackageArgumentsAsync(IEnumerable<string> arguments) =>
+        ImportPackageFilesAsync(arguments.Where(PackageExportImportService.IsSupportedPackageFile));
+
+    private async Task ImportPackageFilesAsync(IEnumerable<string> files)
+    {
+        var failures = new List<(string Name, string Key)>();
+        int index = 0;
+        foreach (string file in files)
         {
-            foreach (var file in openDialog.FileNames)
-            {
-                await PackageExportImportService.ImportAndAddAsync(file, this);
-            }
+            index++;
+            var result = await PackageExportImportService.ImportWithResultAsync(file, this);
+            if (result.ErrorKey == null) continue;
+
+            string name = Path.GetFileName(file);
+            string label = $"#{index}";
+            if (!string.IsNullOrWhiteSpace(name) && name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 &&
+                !file.Contains("://", StringComparison.Ordinal))
+                label += $" {name}";
+            failures.Add((label, result.ErrorKey));
         }
+
+        if (failures.Count == 0) return;
+        var lines = failures.Select(failure => $"{failure.Name} — {Loc.Get(failure.Key)}");
+        PackageImportFailureNotification(Loc.Get("Import_RejectedFiles") + Environment.NewLine +
+            string.Join(Environment.NewLine, lines));
     }
 
     internal Action<string> ClipboardTextWriter { get; set; } = Clipboard.SetText;

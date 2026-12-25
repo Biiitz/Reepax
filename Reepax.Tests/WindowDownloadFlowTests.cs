@@ -46,6 +46,24 @@ public sealed class WindowDownloadFlowTests
         => await RunWindowWorkerAsync(language, "--item-menu-window-worker", "Item extraction menu passed", extraArguments: [input]);
 
     [Theory]
+    [InlineData("de", false)]
+    [InlineData("de", true)]
+    [InlineData("en", false)]
+    [InlineData("en", true)]
+    public async Task MainWindow_PackageImportReportsEachRejectionAndKeepsValidFiles(string language, bool validFirst)
+    {
+        var root = Directory.CreateTempSubdirectory("WindowFlow_");
+        try
+        {
+            string[] names = ["conflict.repx", "locked.sdlr", "missing.repx", "disk.repx", "broken.repx", "valid.repx"];
+            if (validFirst) Array.Reverse(names);
+            await RunWindowWorkerAsync(root.FullName, language, "--package-restart-window-worker",
+                "Package import feedback passed", ["imports", .. names.Select(name => Path.Combine(root.FullName, name))]);
+        }
+        finally { await DeleteWorkerDirectoryAsync(root.FullName); }
+    }
+
+    [Theory]
     [InlineData("keep", ".repx")]
     [InlineData("remove", ".sdlr")]
     [InlineData("move", ".repx")]

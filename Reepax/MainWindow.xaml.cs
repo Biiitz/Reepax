@@ -156,13 +156,13 @@ public partial class MainWindow : Window
             Hide();
         }
 
-        // Check for package file (.repx/.sdlr) arguments passed at startup
-        foreach (var arg in args.Skip(1))
+        if (args.Skip(1).Any(PackageExportImportService.IsSupportedPackageFile))
+            Loaded += ImportStartupPackages;
+
+        async void ImportStartupPackages(object sender, RoutedEventArgs e)
         {
-            if (PackageExportImportService.IsSupportedPackageFile(arg) && File.Exists(arg))
-            {
-                _ = PackageExportImportService.ImportAndAddAsync(arg, ViewModel);
-            }
+            Loaded -= ImportStartupPackages;
+            await ViewModel.ImportPackageArgumentsAsync(args.Skip(1));
         }
 
         try
@@ -1068,23 +1068,7 @@ public partial class MainWindow : Window
                 if (!ViewModel.CanOpenAddLinks) return;
                 if (droppedFiles != null && droppedFiles.Length > 0)
                 {
-                    var pkgFiles = droppedFiles.Where(f => PackageExportImportService.IsSupportedPackageFile(f) && File.Exists(f)).ToList();
-                    var otherFiles = droppedFiles.Where(f => !PackageExportImportService.IsSupportedPackageFile(f)).ToArray();
-
-                    foreach (var pkg in pkgFiles)
-                    {
-                        await PackageExportImportService.ImportAndAddAsync(pkg, ViewModel);
-                    }
-
-                    if (otherFiles.Length > 0)
-                    {
-                        // Read text from dropped text/URL files asynchronously (max 5 MB per file to prevent UI freeze/OOM)
-                        droppedText = await Task.Run(() => ReadDroppedFiles(otherFiles));
-                    }
-                    else
-                    {
-                        droppedText = null;
-                    }
+                    droppedText = await ProcessDroppedFilesAsync(droppedFiles);
                 }
 
                 if (ViewModel.CanOpenAddLinks && !string.IsNullOrWhiteSpace(droppedText))
@@ -1132,6 +1116,13 @@ public partial class MainWindow : Window
         {
             ProcessExternalDrop(e);
         }
+    }
+
+    internal async Task<string?> ProcessDroppedFilesAsync(string[] files)
+    {
+        await ViewModel.ImportPackageArgumentsAsync(files);
+        var otherFiles = files.Where(file => !PackageExportImportService.IsSupportedPackageFile(file)).ToArray();
+        return otherFiles.Length == 0 ? null : await Task.Run(() => ReadDroppedFiles(otherFiles));
     }
 
     internal static string ReadDroppedFiles(string[] files)

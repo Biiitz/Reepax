@@ -70,11 +70,7 @@ public partial class App
         await _pendingInstanceArguments.DrainAsync(async args =>
         {
             SingleInstanceService.BringWindowToForeground(mainWindow);
-            foreach (var arg in args)
-            {
-                if (PackageExportImportService.IsSupportedPackageFile(arg) && File.Exists(arg))
-                    await PackageExportImportService.ImportAndAddAsync(arg, viewModel);
-            }
+            await viewModel.ImportPackageArgumentsAsync(args);
         });
     }
 }

@@ -306,15 +306,16 @@ public static class PackageExportImportService
     /// Imports a package asynchronously and adds it to MainViewModel (including UI thread handling).
     /// </summary>
     public static async Task<DownloadPackage?> ImportAndAddAsync(string filePath, MainViewModel viewModel)
+        => (await ImportWithResultAsync(filePath, viewModel)).Package;
+
+    internal static async Task<(DownloadPackage? Package, string? ErrorKey)> ImportWithResultAsync(
+        string filePath, MainViewModel viewModel)
     {
         ArgumentNullException.ThrowIfNull(viewModel);
-        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
-            return null;
-
+        DownloadPackage? pkg = null;
         try
         {
-            var pkg = await Task.Run(() => ImportFromFile(filePath));
-            if (pkg == null) return null;
+            pkg = await Task.Run(() => ImportFromFile(filePath));
 
             using var pathLease = await PackagePathOperationGate.Instance.EnterAsync();
             var paths = PackageImportTargets.GetValidatedPaths(pkg.ItemsSnapshot);
@@ -342,14 +343,28 @@ public static class PackageExportImportService
                 AddToUi();
             }
 
-            return pkg;
+            return (pkg, null);
         }
         catch (Exception ex)
         {
-            AppLogger.Error($"Failed to import package from {filePath}", ex);
-            viewModel.StatusSummary = Loc.Format("Dialog_ImportErrorMessage", ex.Message);
-            return null;
+            AppLogger.Error("Failed to import package", ex);
+            string key = ImportErrorKey(ex, checkingTargets: pkg != null);
+            viewModel.StatusSummary = Loc.Format("Dialog_ImportErrorMessage", Loc.Get(key));
+            return (null, key);
         }
+    }
+
+    private static string ImportErrorKey(Exception error, bool checkingTargets)
+    {
+        // Only known target errors are safe to show. Parser and IO messages can contain private data.
+        if (error is InvalidDataException)
+        {
+            foreach (string key in new[] { "Import_OverlappingTargets", "Import_OccupiedTargets", "Import_UnsafeDirectory" })
+                if (LocalizationService.Instance.IsKnownText(error.Message, key)) return key;
+        }
+        if (error is IOException or UnauthorizedAccessException)
+            return checkingTargets ? "Status_DownloadTargetCannotBeReserved" : "Import_ReadFailed";
+        return error is JsonException or InvalidDataException ? "Import_InvalidPackage" : "Import_Failed";
     }
 
     /// <summary>
