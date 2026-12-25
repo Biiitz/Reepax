@@ -1895,35 +1895,9 @@ public partial class MainViewModel : ObservableObject
         int oldIndex = RootPackages.IndexOf(packageToMove);
         bool wasClipped = packageToMove.ParentPackageId.HasValue;
 
-        // If target is clipped and source is also clipped to the same parent, reorder within the parent
-        if (packageToMove.ParentPackageId.HasValue && targetPackage.ParentPackageId.HasValue &&
-            packageToMove.ParentPackageId.Value == targetPackage.ParentPackageId.Value)
+        if (wasClipped && packageToMove.ParentPackageId == targetPackage.ParentPackageId)
         {
-            var parent = Packages.FirstOrDefault(p => p.Id == packageToMove.ParentPackageId.Value);
-            int oldClippedIdx = -1;
-            if (parent != null)
-            {
-                oldClippedIdx = parent.ClippedPackages.IndexOf(packageToMove);
-                if (oldClippedIdx >= 0)
-                {
-                    parent.ClippedPackages.RemoveAt(oldClippedIdx);
-                    int targetClippedIdx = parent.ClippedPackages.IndexOf(targetPackage);
-                    if (targetClippedIdx < 0) targetClippedIdx = 0;
-                    parent.ClippedPackages.Insert(targetClippedIdx, packageToMove);
-                }
-            }
-            _isReorderingPackages = true;
-            try
-            {
-                MoveInPackagesList(packageToMove, targetPackage, insertBefore: true);
-            }
-            finally
-            {
-                _isReorderingPackages = false;
-            }
-            DownloadPersistenceService.Instance.RequestSave();
-            int newClippedIdx = parent?.ClippedPackages.IndexOf(packageToMove) ?? -1;
-            TriggerPackageMoveAnimation(packageToMove, movedUp: newClippedIdx <= oldClippedIdx);
+            MoveClippedSiblings([packageToMove], targetPackage, insertBefore: true);
             return;
         }
 
@@ -2012,35 +1986,9 @@ public partial class MainViewModel : ObservableObject
         int oldIndex = RootPackages.IndexOf(packageToMove);
         bool wasClipped = packageToMove.ParentPackageId.HasValue;
 
-        // If target is clipped and source is also clipped to the same parent, reorder within the parent
-        if (packageToMove.ParentPackageId.HasValue && targetPackage.ParentPackageId.HasValue &&
-            packageToMove.ParentPackageId.Value == targetPackage.ParentPackageId.Value)
+        if (wasClipped && packageToMove.ParentPackageId == targetPackage.ParentPackageId)
         {
-            var parent = Packages.FirstOrDefault(p => p.Id == packageToMove.ParentPackageId.Value);
-            int oldClippedIdx = -1;
-            if (parent != null)
-            {
-                oldClippedIdx = parent.ClippedPackages.IndexOf(packageToMove);
-                if (oldClippedIdx >= 0)
-                {
-                    parent.ClippedPackages.RemoveAt(oldClippedIdx);
-                    int targetClippedIdx = parent.ClippedPackages.IndexOf(targetPackage);
-                    if (targetClippedIdx < 0) targetClippedIdx = parent.ClippedPackages.Count - 1;
-                    parent.ClippedPackages.Insert(targetClippedIdx + 1, packageToMove);
-                }
-            }
-            _isReorderingPackages = true;
-            try
-            {
-                MoveInPackagesList(packageToMove, targetPackage, insertBefore: false);
-            }
-            finally
-            {
-                _isReorderingPackages = false;
-            }
-            DownloadPersistenceService.Instance.RequestSave();
-            int newClippedIdx = parent?.ClippedPackages.IndexOf(packageToMove) ?? -1;
-            TriggerPackageMoveAnimation(packageToMove, movedUp: newClippedIdx <= oldClippedIdx);
+            MoveClippedSiblings([packageToMove], targetPackage, insertBefore: false);
             return;
         }
 
@@ -2176,84 +2124,112 @@ public partial class MainViewModel : ObservableObject
         }
     }
 
-    /// <summary>
-    /// Moves multiple packages immediately before the specified target package.
-    /// Preserves the relative order of the moved packages.
-    /// </summary>
     public void MovePackagesBefore(IList<DownloadPackage> packagesToMove, DownloadPackage targetPackage)
     {
-        if (packagesToMove == null || packagesToMove.Count == 0 || targetPackage == null)
-            return;
-
-        if (packagesToMove.Count == 1)
-        {
-            MovePackageBefore(packagesToMove[0], targetPackage);
-            return;
-        }
-
-        if (packagesToMove.Contains(targetPackage))
-            return;
-
-        var validPkgs = packagesToMove.Where(p => p != null && RootPackages.Contains(p)).OrderBy(p => RootPackages.IndexOf(p)).ToList();
-        if (validPkgs.Count == 0)
-            return;
-
-        foreach (var pkg in validPkgs)
-        {
-            MovePackageBefore(pkg, targetPackage);
-        }
+        if (targetPackage != null)
+            MovePackageGroup(packagesToMove, targetPackage, insertBefore: true);
     }
 
-    /// <summary>
-    /// Moves multiple packages immediately after the specified target package.
-    /// Preserves the relative order of the moved packages.
-    /// </summary>
     public void MovePackagesAfter(IList<DownloadPackage> packagesToMove, DownloadPackage targetPackage)
     {
-        if (packagesToMove == null || packagesToMove.Count == 0 || targetPackage == null)
+        if (targetPackage != null)
+            MovePackageGroup(packagesToMove, targetPackage, insertBefore: false);
+    }
+
+    public void MovePackagesToEnd(IList<DownloadPackage> packagesToMove)
+    {
+        MovePackageGroup(packagesToMove, null, insertBefore: false);
+    }
+
+    private void MovePackageGroup(IList<DownloadPackage> group, DownloadPackage? target, bool insertBefore)
+    {
+        if (group == null || group.Count == 0 || (target != null && group.Contains(target)))
             return;
 
-        if (packagesToMove.Count == 1)
+        if (group.Count == 1)
         {
-            MovePackageAfter(packagesToMove[0], targetPackage);
+            MoveOne(group[0]);
             return;
         }
 
-        if (packagesToMove.Contains(targetPackage))
-            return;
-
-        var validPkgs = packagesToMove.Where(p => p != null && RootPackages.Contains(p)).OrderBy(p => RootPackages.IndexOf(p)).ToList();
-        if (validPkgs.Count == 0)
-            return;
-
-        for (int i = validPkgs.Count - 1; i >= 0; i--)
+        if (group.Any(p => p.IsClipped))
         {
-            MovePackageAfter(validPkgs[i], targetPackage);
+            MoveClippedSiblings(group, target, insertBefore);
+            return;
+        }
+
+        var selected = group.ToHashSet();
+        var roots = RootPackages.Where(selected.Contains).ToList();
+        if (target != null && !insertBefore)
+            roots.Reverse();
+        foreach (var root in roots)
+            MoveOne(root);
+
+        void MoveOne(DownloadPackage package)
+        {
+            if (target == null) MovePackageToEnd(package);
+            else if (insertBefore) MovePackageBefore(package, target);
+            else MovePackageAfter(package, target);
         }
     }
 
-    /// <summary>
-    /// Moves multiple packages to the end of the download queue.
-    /// Preserves the relative order of the moved packages.
-    /// </summary>
-    public void MovePackagesToEnd(IList<DownloadPackage> packagesToMove)
+    internal DownloadPackage? GetSiblingMoveParent(IList<DownloadPackage> group, DownloadPackage? target)
     {
-        if (packagesToMove == null || packagesToMove.Count == 0)
-            return;
+        if (group.Count == 0 || group[0].ParentPackageId is not { } parentId ||
+            group.Any(p => p.ParentPackageId != parentId) ||
+            (target != null && target.ParentPackageId != parentId))
+            return null;
 
-        if (packagesToMove.Count == 1)
+        return RootPackages.FirstOrDefault(p => p.Id == parentId);
+    }
+
+    private void MoveClippedSiblings(IList<DownloadPackage> group, DownloadPackage? target, bool insertBefore)
+    {
+        var parent = GetSiblingMoveParent(group, target);
+        if (parent == null) return;
+
+        var original = parent.ClippedPackages.ToList();
+        var selected = group.ToHashSet();
+        var block = original.Where(selected.Contains).ToList();
+        var desired = original.Where(p => !selected.Contains(p)).ToList();
+        int index = target == null ? desired.Count : desired.IndexOf(target);
+        if (block.Count != selected.Count || index < 0) return;
+        if (target != null && !insertBefore) index++;
+
+        desired.InsertRange(index, block);
+        if (original.SequenceEqual(desired)) return;
+
+        // A column sort can make the visible order differ from the saved queue.
+        // Only replace this parent's child slots, even if they are not contiguous.
+        var order = Packages.ToList();
+        var pending = original.ToHashSet();
+        int childIndex = 0;
+        for (int i = 0; i < order.Count; i++)
         {
-            MovePackageToEnd(packagesToMove[0]);
-            return;
+            if (order[i].ParentPackageId != parent.Id) continue;
+            if (!pending.Remove(order[i])) return;
+            order[i] = desired[childIndex++];
         }
+        if (pending.Count != 0) return;
 
-        var validPkgs = packagesToMove.Where(p => p != null && RootPackages.Contains(p)).OrderBy(p => RootPackages.IndexOf(p)).ToList();
-        if (validPkgs.Count == 0)
-            return;
-
-        foreach (var pkg in validPkgs)
+        SortColumn = null;
+        SortDirection = null;
+        _isReorderingPackages = true;
+        try
         {
-            MovePackageToEnd(pkg);
+            SyncOrder(parent.ClippedPackages, desired);
+            SyncOrder(Packages, order);
+        }
+        finally
+        {
+            _isReorderingPackages = false;
+        }
+        DownloadPersistenceService.Instance.RequestSave();
+        for (int i = 0; i < block.Count; i++)
+        {
+            int oldIndex = original.IndexOf(block[i]);
+            if (oldIndex != index + i)
+                TriggerPackageMoveAnimation(block[i], movedUp: index + i < oldIndex);
         }
     }
 

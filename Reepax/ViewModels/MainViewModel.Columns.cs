@@ -828,6 +828,7 @@ public partial class MainViewModel
             // Restore natural queue order
             var naturalRoots = Packages.Where(p => !p.IsClipped && MatchesFilter(p)).ToList();
             SyncOrder(RootPackages, naturalRoots);
+            var children = Packages.Where(p => p.IsClipped).ToLookup(p => p.ParentPackageId);
 
             foreach (var pkg in Packages)
             {
@@ -835,7 +836,7 @@ public partial class MainViewModel
                 SyncItemOrder(pkg, naturalItems);
                 if (pkg.ClippedPackages.Count > 1)
                 {
-                    var naturalClipped = pkg.ClippedPackages.OrderBy(c => c.CreatedAt).ToList();
+                    var naturalClipped = children[pkg.Id].ToList();
                     SyncOrder(pkg.ClippedPackages, naturalClipped);
                 }
             }

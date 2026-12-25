@@ -1374,6 +1374,37 @@ public partial class MainWindow : Window
         }
     }
 
+    private bool TryShowSiblingDrop(DragEventArgs e, List<DownloadPackage>? group,
+        DownloadPackage? target, PackageDropAction action)
+    {
+        if (group is not { Count: > 1 } || action == PackageDropAction.Clip || !group.Any(p => p.IsClipped))
+            return false;
+
+        var parent = ViewModel.GetSiblingMoveParent(group, target);
+        var anchor = target ?? parent?.ClippedPackages.LastOrDefault();
+        if (parent == null || anchor == null)
+        {
+            SetPackageDropTarget(null, PackageDropAction.None);
+            e.Effects = DragDropEffects.None;
+        }
+        else
+        {
+            var siblings = parent.ClippedPackages;
+            int boundary = siblings.IndexOf(anchor) + (action == PackageDropAction.InsertAfter ? 1 : 0);
+            int start = action == PackageDropAction.InsertBefore ? boundary - group.Count : boundary;
+            if (target == null) start = siblings.Count - group.Count;
+            bool unchanged = start >= 0 && start + group.Count <= siblings.Count &&
+                siblings.Skip(start).Take(group.Count).All(group.Contains);
+            if (unchanged)
+                SetPackageDropTarget(null, PackageDropAction.None);
+            else
+                SetPackageDropTarget(anchor, action);
+            e.Effects = DragDropEffects.Move;
+        }
+        e.Handled = true;
+        return true;
+    }
+
     private void SetItemDropTarget(DownloadItem? target, ItemDropAction action)
     {
         if (_currentDropTargetItem != null && _currentDropTargetItem != target)
@@ -1631,6 +1662,8 @@ public partial class MainWindow : Window
 
                 if (action != PackageDropAction.None)
                 {
+                    if (TryShowSiblingDrop(e, sourcePkgs, targetPkg, action)) return;
+
                     // Check for intra-parent clipped package reordering
                     if (sourcePkg.ParentPackageId.HasValue && targetPkg.ParentPackageId.HasValue &&
                         sourcePkg.ParentPackageId.Value == targetPkg.ParentPackageId.Value)
@@ -1864,6 +1897,8 @@ public partial class MainWindow : Window
                         return;
                     }
                 }
+
+                if (TryShowSiblingDrop(e, pkgs, null, PackageDropAction.InsertAfter)) return;
 
                 // Highlight bottom of the last root package as drop target (drop at end)
                 var lastPkg = ViewModel.RootPackages.LastOrDefault();
@@ -2173,6 +2208,8 @@ public partial class MainWindow : Window
                         e.Handled = true;
                         return;
                     }
+
+                    if (TryShowSiblingDrop(e, sourcePkgs, parentPkg, PackageDropAction.InsertAfter)) return;
 
                     var roots = ViewModel.RootPackages;
                     int oldIdx = roots.IndexOf(sourcePkg);

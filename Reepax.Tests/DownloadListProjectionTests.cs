@@ -174,6 +174,137 @@ public partial class DownloadListVirtualizationTests
         });
     }
 
+    [Theory]
+    [InlineData("ABC", "AB", "C", PackageDropAction.InsertAfter, "CAB", false)]
+    [InlineData("CAB", "BA", "C", PackageDropAction.InsertBefore, "ABC", false)]
+    [InlineData("ABCD", "AC", null, PackageDropAction.None, "BDAC", false)]
+    [InlineData("DCBA", "AC", "D", PackageDropAction.InsertBefore, "BACD", true)]
+    [InlineData("DCBA", "A", "C", PackageDropAction.InsertAfter, "BCAD", true)]
+    public void PackageDrag_ReordersClippedSiblingsInVisibleOrderAcrossReload(string initial, string selection,
+        string? targetName, PackageDropAction action, string expected, bool sorted)
+    {
+        RunInSta(() =>
+        {
+            var model = new MainViewModel();
+            var previous = model.Packages.ToArray();
+            var filter = model.SelectedStatusFilter;
+            var directory = Directory.CreateTempSubdirectory("SiblingDrop_");
+            var view = new DownloadListView();
+            try
+            {
+                model.Packages.Clear();
+                model.SelectedStatusFilter = DownloadStatusFilter.All;
+                var parent = CreateDragPackage("Visible parent");
+                var other = CreateDragPackage("Other");
+                var children = initial.ToDictionary(key => key, key => CreateDragPackage(key.ToString()));
+                model.Packages.Add(parent);
+                foreach (var child in children.Values)
+                {
+                    model.Packages.Add(child);
+                    model.ClipPackage(child, parent);
+                }
+                model.Packages.Add(other);
+                if (sorted) model.ToggleColumnSort("Name");
+                view.Packages = model.RootPackages;
+
+                var source = children[selection[0]];
+                foreach (char key in selection)
+                    model.SelectPackageFromPointer(children[key], controlPressed: key != selection[0], wasSelected: false);
+                other.IsSelected = sorted;
+                model.SelectPackageFromPointer(source, controlPressed: false, wasSelected: true);
+                var dragged = MainWindow.GetPackageDragSelection(model, source);
+                Assert.Equal(sorted, dragged.Contains(other));
+                Assert.Equal(selection.Length, dragged.Count(p => p.IsClipped));
+                var target = targetName == null ? null : children[targetName[0]];
+                var drop = MainWindow.CalculatePackageDropAction(source, target,
+                    action == PackageDropAction.InsertBefore ? 5 : 25, 30);
+                Assert.Equal(action, drop);
+                var dispatcher = Dispatcher.CurrentDispatcher;
+                MainWindow.QueuePackageDrop(dispatcher, model, source, dragged, target, drop);
+                model.SearchFilterText = "Visible parent";
+                Assert.DoesNotContain(other, model.RootPackages);
+                dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+
+                var ordered = expected.Select(key => children[key]).ToArray();
+                Assert.Equal(ordered, parent.ClippedPackages);
+                Assert.Equal(ordered.Prepend(parent), view.Items.Cast<DownloadListRow>()
+                    .Select(row => row.Model).OfType<DownloadPackage>());
+                Assert.Equal(ordered.Prepend(parent).Append(other), model.Packages);
+                Assert.All(children, pair => Assert.Equal(selection.Contains(pair.Key), pair.Value.IsSelected));
+                Assert.Equal(sorted, other.IsSelected);
+                Assert.All(ordered, child => Assert.Equal(parent.Id, child.ParentPackageId));
+                Assert.Null(model.SortColumn);
+                Assert.Null(model.SortDirection);
+
+                model.ToggleColumnSort("Name");
+                model.ClearColumnSort();
+                Assert.Equal(ordered, parent.ClippedPackages);
+
+                using var storage = new DownloadPersistenceService(Path.Combine(directory.FullName, "downloads.json"));
+                storage.SaveDownloads(model.Packages, sync: true);
+                var restored = storage.LoadDownloads();
+                Assert.Equal(model.Packages.Select(p => p.Id), restored.Select(p => p.Id));
+                Assert.Equal(ordered.Select(p => p.Id), restored[0].ClippedPackages.Select(p => p.Id));
+                Assert.All(restored[0].ClippedPackages, child => Assert.Equal(parent.Id, child.ParentPackageId));
+                Assert.Null(restored[^1].ParentPackageId);
+            }
+            finally
+            {
+                view.Packages = null;
+                model.ClearSearchFilter();
+                model.Packages.Clear();
+                model.SelectedStatusFilter = filter;
+                foreach (var package in previous) model.Packages.Add(package);
+                directory.Delete(true);
+            }
+        });
+    }
+
+    [Theory]
+    [InlineData(PackageDropAction.InsertBefore, true)]
+    [InlineData(PackageDropAction.InsertAfter, true)]
+    [InlineData(PackageDropAction.None, true)]
+    [InlineData(PackageDropAction.InsertAfter, false)]
+    public void PackageDrag_MovesWholeParentsButRejectsMixedRootAndChildMoves(PackageDropAction action, bool mixed)
+    {
+        RunInSta(() =>
+        {
+            var model = new MainViewModel();
+            var previous = model.Packages.ToArray();
+            var filter = model.SelectedStatusFilter;
+            try
+            {
+                model.Packages.Clear();
+                model.SelectedStatusFilter = DownloadStatusFilter.All;
+                var parent = CreateDragPackage("Parent");
+                var child = CreateDragPackage("Child");
+                var root = CreateDragPackage("Root");
+                var target = CreateDragPackage("Target");
+                var original = new[] { root, parent, child, target };
+                foreach (var package in original) model.Packages.Add(package);
+                model.ClipPackage(child, parent);
+                var source = mixed ? child : parent;
+                root.IsSelected = source.IsSelected = true;
+                var dispatcher = Dispatcher.CurrentDispatcher;
+                MainWindow.QueuePackageDrop(dispatcher, model, source, MainWindow.GetPackageDragSelection(model, source),
+                    action == PackageDropAction.None ? null : target, action);
+                dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+
+                Assert.Equal(mixed ? original : [target, root, parent, child], model.Packages);
+                Assert.Equal(mixed ? new[] { root, parent, target } : [target, root, parent], model.RootPackages);
+                Assert.Same(child, Assert.Single(parent.ClippedPackages));
+                Assert.Equal(parent.Id, child.ParentPackageId);
+                Assert.True(root.IsSelected && source.IsSelected);
+            }
+            finally
+            {
+                model.Packages.Clear();
+                model.SelectedStatusFilter = filter;
+                foreach (var package in previous) model.Packages.Add(package);
+            }
+        });
+    }
+
     private static DownloadPackage CreateDragPackage(string name, DownloadStatus status = DownloadStatus.Paused)
     {
         var package = new DownloadPackage { Name = name, AutoPar2Repair = false };
