@@ -41,6 +41,13 @@ public partial class SettingsView : UserControl
 
     private MainViewModel? ViewModel => DataContext as MainViewModel;
 
+    private void OpenLegalDialog(object sender, RoutedEventArgs e)
+    {
+        var page = sender == LicenseButton ? LegalPage.License :
+            sender == ThirdPartyButton ? LegalPage.ThirdParty : LegalPage.Disclaimer;
+        new LegalDialog(page) { Owner = Window.GetWindow(this) }.ShowDialog();
+    }
+
     private void ShortcutButton_IsVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
         if (sender is Button { IsVisible: false } button && ViewModel is { RecordingShortcut: { } shortcut } model &&

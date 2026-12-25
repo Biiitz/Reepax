@@ -9,6 +9,23 @@ namespace Reepax.Tests;
 public sealed class LicensePackagingTests
 {
     [Fact]
+    public void GermanOverview_TracksOriginalComponentVersionsAndSources()
+    {
+        var legal = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "legal"));
+        var original = File.ReadAllText(Path.Combine(legal, "THIRD_PARTY_LICENSES.md"));
+        var german = File.ReadAllText(Path.Combine(legal, "de", "THIRD_PARTY_LICENSES.md"));
+
+        static string[] Versions(string text) => text.Split('\n').Where(line => line.StartsWith('|'))
+            .Skip(2).Select(line => line.Split('|')[2].Trim()).ToArray();
+        static string[] Links(string text) => System.Text.RegularExpressions.Regex.Matches(text, @"https://[^)]+")
+            .Select(match => match.Value).Order().ToArray();
+
+        Assert.NotEmpty(Versions(original));
+        Assert.Equal(Versions(original), Versions(german));
+        Assert.Equal(Links(original), Links(german));
+    }
+
+    [Fact]
     public void BundledDecoder_ShipsTheSameNoticesAsTheApplication()
     {
         var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", ".."));

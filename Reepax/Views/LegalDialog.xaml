@@ -1,0 +1,78 @@
+<Window x:Class="Reepax.Views.LegalDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:loc="clr-namespace:Reepax.Converters"
+        Icon="pack://application:,,,/Reepax;component/Assets/app.ico"
+        Width="800" Height="620" MinWidth="460" MinHeight="350"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" ResizeMode="CanResizeWithGrip"
+        Background="{DynamicResource BgDarkBrush}" Foreground="{DynamicResource TextPrimaryBrush}"
+        FontFamily="Segoe UI" UseLayoutRounding="True" PreviewKeyDown="OnPreviewKey">
+    <Window.Resources>
+        <Style x:Key="LegalTab" TargetType="RadioButton" BasedOn="{StaticResource BrowserTabRadioStyle}">
+            <Setter Property="Margin" Value="0,0,6,0" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Style.Triggers>
+                <Trigger Property="IsChecked" Value="True">
+                    <Setter Property="FontWeight" Value="SemiBold" />
+                    <Setter Property="Foreground" Value="{DynamicResource AccentBlueBrush}" />
+                </Trigger>
+                <Trigger Property="IsKeyboardFocused" Value="True">
+                    <Setter Property="BorderBrush" Value="{DynamicResource AccentBlueBrush}" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="FindButton" TargetType="Button" BasedOn="{StaticResource ModernButtonStyle}">
+            <Setter Property="Width" Value="32" />
+            <Setter Property="Padding" Value="6" />
+            <Setter Property="Margin" Value="4,0,0,0" />
+            <Setter Property="AutomationProperties.Name" Value="{Binding ToolTip, RelativeSource={RelativeSource Self}}" />
+        </Style>
+    </Window.Resources>
+    <Grid Margin="18,16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <WrapPanel x:Name="Sections" Margin="0,0,0,12" />
+        <Border Grid.Row="1" Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource BorderDarkBrush}"
+                BorderThickness="1" CornerRadius="{DynamicResource ControlCornerRadius}" Padding="4">
+            <Grid>
+                <FlowDocumentScrollViewer x:Name="Overview" IsToolBarVisible="False"
+                                          HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" />
+                <TextBox x:Name="DocumentText" Background="Transparent" BorderThickness="0" Padding="14,10"
+                         IsReadOnly="True" IsInactiveSelectionHighlightEnabled="True" IsReadOnlyCaretVisible="True"
+                         TextWrapping="Wrap" AcceptsReturn="True" VerticalScrollBarVisibility="Auto"
+                         HorizontalScrollBarVisibility="Disabled" TextBlock.LineHeight="20"
+                         SelectionBrush="{DynamicResource AccentBlueBrush}" SelectionOpacity="0.45">
+                    <TextBox.Resources>
+                        <SolidColorBrush x:Key="{x:Static SystemColors.InactiveSelectionHighlightBrushKey}"
+                                         Color="{DynamicResource AccentBlueColor}" />
+                    </TextBox.Resources>
+                </TextBox>
+            </Grid>
+        </Border>
+        <DockPanel Grid.Row="2" Margin="0,14,0,0" Height="34">
+            <Button DockPanel.Dock="Right" Content="{loc:Loc Legal_Close}" Style="{StaticResource AccentButtonStyle}"
+                    IsCancel="True" MinWidth="100" Padding="14,5" Margin="14,0,0,0" />
+            <DockPanel x:Name="SearchPanel" FocusManager.IsFocusScope="True">
+                <Button x:Name="Next" DockPanel.Dock="Right" Style="{StaticResource FindButton}"
+                        ToolTip="{loc:Loc Legal_Next}" Click="FindNext">
+                    <Path Data="{StaticResource IconChevronDown}" Fill="{DynamicResource TextPrimaryBrush}" Stretch="Uniform" Width="12" />
+                </Button>
+                <Button x:Name="Previous" DockPanel.Dock="Right" Style="{StaticResource FindButton}"
+                        ToolTip="{loc:Loc Legal_Previous}" Click="FindPrevious">
+                    <Path Data="{StaticResource IconChevronUp}" Fill="{DynamicResource TextPrimaryBrush}" Stretch="Uniform" Width="12" />
+                </Button>
+                <TextBlock x:Name="MatchCount" DockPanel.Dock="Right" VerticalAlignment="Center"
+                           Margin="8,0,4,0" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <Grid>
+                    <TextBox x:Name="Search" VerticalContentAlignment="Center" AutomationProperties.Name="{loc:Loc Legal_Search}"
+                             Padding="10,4" TextChanged="SearchChanged" />
+                    <TextBlock x:Name="Placeholder" Text="{loc:Loc Legal_Search}" IsHitTestVisible="False"
+                               Foreground="{DynamicResource TextSecondaryBrush}" Margin="11,0" VerticalAlignment="Center" />
+                </Grid>
+            </DockPanel>
+        </DockPanel>
+    </Grid>
+</Window>

@@ -398,10 +398,15 @@ public partial class DialogUiTests
         view.Arrange(new Rect(0, 0, width, 680));
         view.UpdateLayout();
         WaitForSettingsLayout(view);
+        SaveSettingsPreview(view, name, width, 680);
+    }
+
+    private static void SaveSettingsPreview(FrameworkElement view, string name, int width, int height)
+    {
         string? directory = Environment.GetEnvironmentVariable("REEPAX_UI_PREVIEW_DIRECTORY");
         if (string.IsNullOrWhiteSpace(directory)) return;
         Directory.CreateDirectory(directory);
-        var image = new RenderTargetBitmap(width, 680, 96, 96, PixelFormats.Pbgra32);
+        var image = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
         image.Render(view);
         var encoder = new PngBitmapEncoder();
         encoder.Frames.Add(BitmapFrame.Create(image));

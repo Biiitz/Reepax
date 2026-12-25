@@ -92,6 +92,9 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Reepax.Tests" />
     <EmbeddedResource Include="Services\Update\*.ps1" />
+    <EmbeddedResource Include="..\LICENSE;..\legal\DISCLAIMER.md;..\legal\THIRD_PARTY_LICENSES.md;..\legal\THIRD_PARTY_NOTICES.txt;..\legal\SHARPCOMPRESS_NOTICES.txt"
+                      LogicalName="Reepax.Legal.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="..\legal\de\*" LogicalName="Reepax.Legal.de.%(Filename)%(Extension)" />
   </ItemGroup>
 
 </Project>

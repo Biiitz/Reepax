@@ -2074,7 +2074,45 @@
                         </StackPanel>
                     </Border>
 
-                    <!-- Section 4: Developer & Links -->
+                    <Border Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource BorderDarkBrush}"
+                            BorderThickness="1" CornerRadius="{DynamicResource ControlCornerRadius}"
+                            Padding="20,16,12,10" Margin="0,0,0,16">
+                        <StackPanel>
+                            <TextBlock Text="{loc:Loc About_Legal_Title}" FontWeight="SemiBold" FontSize="13"
+                                       Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,12" />
+                            <WrapPanel>
+                                <Button x:Name="LicenseButton" Click="OpenLegalDialog"
+                                        Style="{StaticResource SettingsActionButtonStyle}" Margin="0,0,8,6"
+                                        AutomationProperties.Name="{loc:Loc About_Links_License}">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Path Data="{StaticResource IconFile}" Fill="{DynamicResource TextPrimaryBrush}"
+                                              Width="12" Height="12" Stretch="Uniform" Margin="0,0,6,0" />
+                                        <TextBlock Text="{loc:Loc About_Links_License}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="ThirdPartyButton" Click="OpenLegalDialog"
+                                        Style="{StaticResource SettingsActionButtonStyle}" Margin="0,0,8,6"
+                                        AutomationProperties.Name="{loc:Loc About_Links_ThirdParty}">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Path Data="{StaticResource IconCopy}" Fill="{DynamicResource TextPrimaryBrush}"
+                                              Width="12" Height="12" Stretch="Uniform" Margin="0,0,6,0" />
+                                        <TextBlock Text="{loc:Loc About_Links_ThirdParty}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="DisclaimerButton" Click="OpenLegalDialog"
+                                        Style="{StaticResource SettingsActionButtonStyle}" Margin="0,0,8,6"
+                                        AutomationProperties.Name="{loc:Loc About_Links_Disclaimer}">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Path Data="{StaticResource IconShield}" Fill="{DynamicResource TextPrimaryBrush}"
+                                              Width="12" Height="12" Stretch="Uniform" Margin="0,0,6,0" />
+                                        <TextBlock Text="{loc:Loc About_Links_Disclaimer}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+                            </WrapPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Developer & Links -->
                     <Border Background="{DynamicResource BgCardBrush}"
                         BorderBrush="{DynamicResource BorderDarkBrush}"
                         BorderThickness="1"
