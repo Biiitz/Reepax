@@ -118,6 +118,7 @@ public class MainViewModelUiAndSettingsTests
     [Fact]
     public void MaxConcurrentDownloads_IncrementAndDecrement_RespectsBoundaries()
     {
+        using var limit = new DownloadLimitTestScope();
         var vm = new MainViewModel();
 
         vm.MaxConcurrentDownloads = 3;
@@ -155,6 +156,7 @@ public class MainViewModelUiAndSettingsTests
     [InlineData("100", 10)]  // snaps down to max 10
     public void MaxConcurrentDownloadsText_TwoWayInput_ClampsAndSnapsCorrectly(string input, int expectedValue)
     {
+        using var limit = new DownloadLimitTestScope();
         var vm = new MainViewModel();
         vm.MaxConcurrentDownloadsText = input;
 

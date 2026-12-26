@@ -1053,6 +1053,7 @@ public class DownloadEngineTests
     [Fact]
     public void MainViewModel_MaxConcurrentDownloadsText_UpdatesValue()
     {
+        using var limit = new DownloadLimitTestScope();
         var vm = new Reepax.ViewModels.MainViewModel();
         vm.MaxConcurrentDownloadsText = "5";
         Assert.Equal(5, vm.MaxConcurrentDownloads);

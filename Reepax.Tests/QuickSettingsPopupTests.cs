@@ -173,6 +173,7 @@ public partial class DialogUiTests
         RunInSta(() =>
         {
             EnsureSettingsTheme();
+            using var limit = new DownloadLimitTestScope();
             var vm = new MainViewModel();
             var popup = new QuickSettingsPopupView
             {

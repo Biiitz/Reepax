@@ -152,6 +152,7 @@ public sealed class PackagePipelineTests
         Assert.True(package.IsFullyCompleted);
         QueueManager.Instance.NotifyPackageCompletionIfEligible(package);
         fixture.EvaluateCompletion();
+        await fixture.CountdownStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(2, fixture.NotificationCount);
         Assert.Equal(2, fixture.PackageSounds);
         Assert.Equal(1, fixture.CountdownCount);
