@@ -374,9 +374,6 @@ public partial class MainViewModel : ObservableObject
         NotifyColumnOrderChanges();
         NotifyDividerChanges();
 
-        MaxConcurrentDownloads = Math.Clamp(settings.MaxConcurrentBackgroundDownloads > 0 ? settings.MaxConcurrentBackgroundDownloads : 2, 1, 10);
-        MaxConcurrentDownloadsText = MaxConcurrentDownloads.ToString();
-        _queueManager.MaxConcurrentDownloads = MaxConcurrentDownloads;
         ConnectionsPerDownload = Math.Clamp(settings.ConnectionsPerDownload > 0 ? settings.ConnectionsPerDownload : 1, 1, 20);
         ConnectionsPerDownloadText = ConnectionsPerDownload.ToString();
         DownloadEngine.Instance.MaxConnectionsPerDownload = ConnectionsPerDownload;
@@ -435,6 +432,11 @@ public partial class MainViewModel : ObservableObject
         SelectedLanguage = settings.Language ?? "en";
         LocalizationService.Instance.CurrentLanguage = SelectedLanguage;
         CurrentDownloadDirectory = settings.DefaultDownloadDirectory;
+
+        // A non-default limit refreshes statistics. Reuse the directory's initial capacity reading.
+        MaxConcurrentDownloads = Math.Clamp(settings.MaxConcurrentBackgroundDownloads > 0 ? settings.MaxConcurrentBackgroundDownloads : 2, 1, 10);
+        MaxConcurrentDownloadsText = MaxConcurrentDownloads.ToString();
+        _queueManager.MaxConcurrentDownloads = MaxConcurrentDownloads;
         StatusSummary = Loc.Get("Status_ReadyDragDrop");
 
         var shortcutConflicts = ShortcutManager.LoadCustomShortcuts(settings.CustomShortcuts);

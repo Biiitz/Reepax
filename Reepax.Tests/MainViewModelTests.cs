@@ -636,9 +636,12 @@ https://rapidgator.net/file/182937105
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void DriveSpace_LanguageSwitchReadsLocalDriveOnceAndRelocalizesStatus(bool isReady)
+    [InlineData(true, 2)]
+    [InlineData(false, 2)]
+    [InlineData(true, 1)]
+    [InlineData(false, 1)]
+    [InlineData(true, 10)]
+    public void DriveSpace_LanguageSwitchReadsLocalDriveOnceAndRelocalizesStatus(bool isReady, int savedLimit)
     {
         const long gibibyte = 1024L * 1024 * 1024;
         var localization = LocalizationService.Instance;
@@ -659,6 +662,9 @@ https://rapidgator.net/file/182937105
         try
         {
             QueueManager.Instance.Packages.Clear();
+            using var limit = new DownloadLimitTestScope();
+            settings.MaxConcurrentBackgroundDownloads = savedLimit;
+            QueueManager.Instance.MaxConcurrentDownloads = savedLimit == 1 ? 2 : 1;
             localization.CurrentLanguage = "de";
             settings.Language = "en";
             settings.DefaultDownloadDirectory = Path.Combine(root, "Example downloads");
@@ -669,6 +675,10 @@ https://rapidgator.net/file/182937105
                 return isReady ? (name, 2 * gibibyte, 10 * gibibyte) : null;
             });
             starting = false;
+            Assert.Equal(savedLimit, vm.MaxConcurrentDownloads);
+            Assert.Equal(savedLimit.ToString(), vm.MaxConcurrentDownloadsText);
+            Assert.Equal(savedLimit, QueueManager.Instance.MaxConcurrentDownloads);
+            Assert.Equal(savedLimit, settings.MaxConcurrentBackgroundDownloads);
             Assert.Equal("en", localization.CurrentLanguage);
             int startupReads = queriedRoots.Count;
             string startupText = vm.FreeDiskSpaceText;
@@ -691,6 +701,7 @@ https://rapidgator.net/file/182937105
             Assert.Equal(isReady ? Loc.Format("DiskSpace_WarningInsufficient", name, "3 GB", "2 GB") : "",
                 vm.DiskSpaceWarningMessage);
             Assert.True(startupReads == 1, $"Expected one startup drive query, got {startupReads}.\n{string.Join("\n", startupQuerySites)}");
+            Assert.Equal(root, queriedRoots[0]);
             Assert.Equal(expectedStartupText, startupText);
 
             queriedRoots.Clear();
