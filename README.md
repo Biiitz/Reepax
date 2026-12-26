@@ -1,6 +1,9 @@
 <div align="center">
 
-  <img src="Reepax/Assets/app.png" alt="Reepax" width="88" height="88" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/reepax-dark.png" />
+    <img src=".github/assets/reepax-light.png" alt="Reepax — start screen, appearance settings and download overview" width="100%" />
+  </picture>
 
   ---
 
