@@ -2,7 +2,7 @@ using System;
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -87,8 +87,10 @@ public partial class DownloadListVirtualizationTests
                 new XElement(presentation + "ResourceDictionary.MergedDictionaries", common),
                 document.Root.Element(presentation + "Window.Resources")!.Elements().Select(e => new XElement(e)));
             resources.Add(host);
-            var methods = Regex.Matches(File.ReadAllText(Path.ChangeExtension(path, ".xaml.cs")), @"\bvoid\s+(\w+)\s*\(")
-                .Select(match => match.Groups[1].Value).ToHashSet();
+            var methods = typeof(MainWindow)
+                .GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
+                .Where(method => method.ReturnType == typeof(void) && method.GetParameters().Length == 2)
+                .Select(method => method.Name).ToHashSet(StringComparer.Ordinal);
             // Keep window callbacks outside this isolated template fixture.
             foreach (var attribute in resources.Descendants().Attributes()
                 .Where(a => methods.Contains(a.Value) || a.Value.Contains("{x:Reference RootWindow}")).ToArray())
