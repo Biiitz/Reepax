@@ -635,6 +635,43 @@ public class MainViewModelUiAndSettingsTests
         Assert.False(pkg2.IsExpanded);
     }
 
+    [Fact]
+    public void QueueCommands_NotifyWhenNavigatingToSettingsAndBack()
+    {
+        var vm = new MainViewModel();
+        var package = new DownloadPackage { Name = "Sample", IsCustomName = true, AutoPar2Repair = false };
+        package.Items.Add(new DownloadItem { FileName = "paused.bin", Status = DownloadStatus.Paused });
+        package.Items.Add(new DownloadItem { FileName = "active.bin", Status = DownloadStatus.Downloading });
+        ICommand[] commands = [vm.StartAllCommand, vm.PauseAllCommand, vm.TogglePauseResumeCommand];
+        var states = new Dictionary<ICommand, bool>();
+        void RecordState(object? sender, EventArgs args)
+        {
+            if (sender is ICommand command)
+                states[command] = command.CanExecute(null);
+        }
+
+        try
+        {
+            vm.Packages.Add(package);
+            Assert.All(commands, command => Assert.True(command.CanExecute(null)));
+            foreach (var command in commands) command.CanExecuteChanged += RecordState;
+
+            vm.SwitchToSettingsTabCommand.Execute(null);
+            Assert.Equal(AppMainTab.Settings, vm.SelectedMainTab);
+            Assert.All(commands, command => Assert.False(states[command]));
+
+            states.Clear();
+            vm.GoBackCommand.Execute(null);
+            Assert.Equal(AppMainTab.Downloads, vm.SelectedMainTab);
+            Assert.All(commands, command => Assert.True(states[command]));
+        }
+        finally
+        {
+            foreach (var command in commands) command.CanExecuteChanged -= RecordState;
+            vm.Packages.Remove(package);
+        }
+    }
+
     [Theory]
     [InlineData(DownloadStatus.Paused, false)]
     [InlineData(DownloadStatus.Queued, false)]
