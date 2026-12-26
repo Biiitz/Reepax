@@ -29,6 +29,37 @@ public sealed class ContextMenuActionsTests : IDisposable
     }
 
     [Fact]
+    public async Task ImportPackageCommand_OnlyOpensInDownloadsAndPreservesSelectionOnCancel()
+    {
+        var existing = AddPackage("Existing");
+        existing.IsSelected = true;
+        var item = Assert.Single(existing.Items);
+        int pickerCalls = 0;
+        var failures = new List<string>();
+        _vm.PackageImportFailureNotification = failures.Add;
+        _vm.PickPackageFiles = dialog =>
+        {
+            pickerCalls++;
+            Assert.True(dialog.Multiselect);
+            Assert.Equal(PackageExportImportService.FileExtension.TrimStart('.'), dialog.DefaultExt);
+            return [];
+        };
+
+        _vm.SwitchToSettingsTab();
+        await _vm.ImportPackageCommand.ExecuteAsync(null);
+        Assert.Equal(0, pickerCalls);
+
+        _vm.SwitchToDownloadsTab();
+        await _vm.ImportPackageCommand.ExecuteAsync(null);
+        Assert.Equal(1, pickerCalls);
+        Assert.Empty(failures);
+        Assert.Same(existing, Assert.Single(_vm.Packages));
+        Assert.Same(item, Assert.Single(existing.Items));
+        Assert.True(existing.IsSelected);
+        Assert.Equal("partial", File.ReadAllText(item.SaveFilePath + ".part"));
+    }
+
+    [Fact]
     public void OpenBrowser_UsesSelectedFilesAcrossPackagesAndContinuesAfterLaunchFailure()
     {
         var first = AddPackage("First");
