@@ -666,6 +666,38 @@ public class MainViewModelUiAndSettingsTests
     }
 
     [Fact]
+    public async Task MetadataAnalysis_OnlyProbesSelectedPendingItemsInRequestedPackages()
+    {
+        var requests = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        using var client = new HttpClient(new TestMockHttpMessageHandler((request, _) =>
+        {
+            requests.Enqueue(request.RequestUri!.AbsoluteUri);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(new byte[8]) });
+        }));
+        var vm = new MainViewModel { MetadataResolver = new LinkMetadataResolverService(client) };
+        var package = new DownloadPackage { Name = "Sample", IsCustomName = true, AutoPar2Repair = false };
+        var existing = new DownloadItem { FileName = "existing.bin", OriginalUrl = "https://example.invalid/existing.bin" };
+        var added = new DownloadItem { FileName = "added.bin", OriginalUrl = "https://example.invalid/added.bin" };
+        var unrelated = new DownloadItem { FileName = "other.bin", OriginalUrl = "https://example.invalid/other.bin" };
+        package.Items.Add(existing);
+        package.Items.Add(added);
+
+        await vm.ResolvePackageSizesAsync([package, package], specificItems: [added, unrelated])
+            .WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(added.OriginalUrl, Assert.Single(requests));
+        Assert.True(added.IsMetadataResolved);
+        Assert.Equal(8, added.TotalBytes);
+        Assert.False(existing.IsMetadataResolved);
+        Assert.Equal(0, existing.TotalBytes);
+        Assert.False(unrelated.IsMetadataResolved);
+        Assert.Equal(1, vm.MetadataAnalysisTotal);
+        Assert.Equal(1, vm.MetadataAnalysisCompleted);
+        Assert.False(vm.IsAnalyzingMetadata);
+        Assert.False(vm.IsBusy);
+    }
+
+    [Fact]
     public async Task MetadataAnalysis_AggregatesPackagesAndSerializesOverlappingRequests()
     {
         var vm = new MainViewModel();

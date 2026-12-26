@@ -1,6 +1,6 @@
 #define MyAppName "Reepax"
 #ifndef MyAppVersion
-#define MyAppVersion "26.11.3"
+#define MyAppVersion "26.12.1"
 #endif
 #define MyAppPublisher "Biiitz"
 #define MyAppURL "https://github.com/Biiitz/Reepax"
