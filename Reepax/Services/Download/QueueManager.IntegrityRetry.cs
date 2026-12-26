@@ -77,7 +77,7 @@ public partial class QueueManager
                         item.ClearDownloadFailure();
                         item.IsVerifyingIntegrity = true;
                         item.Status = DownloadStatus.Completed;
-                        _ = HandleDownloadCompleted(item);
+                        _ = HandleDownloadCompleted(item, isNewTransfer: false);
                     });
                 }
                 else if (item.RejectedFiles != null)

@@ -104,7 +104,7 @@ public partial class QueueManager
             }
             else
             {
-                restarted.Add(HandleDownloadCompleted(item));
+                restarted.Add(HandleDownloadCompleted(item, isNewTransfer: false));
             }
         }
         return Task.WhenAll(restarted);

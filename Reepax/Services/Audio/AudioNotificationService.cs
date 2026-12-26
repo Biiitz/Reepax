@@ -18,6 +18,7 @@ public sealed class AudioNotificationService
     public static AudioNotificationService Instance => _instance.Value;
 
     private AudioNotificationPlayback? _playback;
+    internal Action<string, int>? NotificationRequestedForTesting { get; set; }
 
     private AudioNotificationService()
     {
@@ -115,6 +116,7 @@ public sealed class AudioNotificationService
 
         if (DownloadPersistenceService.IsTestEnvironment)
         {
+            if (!isPreview) NotificationRequestedForTesting?.Invoke(folder, volumePercent);
             return;
         }
 

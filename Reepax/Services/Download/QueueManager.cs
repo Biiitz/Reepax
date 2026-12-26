@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using Reepax.Helpers;
 using Reepax.Models;
+using Reepax.Services.Audio;
 using Reepax.Services.Browser;
 using Reepax.Services.Extractor;
 using Reepax.Services.Localization;
@@ -95,7 +96,7 @@ public partial class QueueManager
         package => Extractor.ArchiveExtractionService.Instance.CheckAndExtractPackageAsync(package);
 
     internal Action PlayPackageCompletionSound { get; set; } =
-        () => Audio.AudioNotificationService.Instance.PlayCompletionSound();
+        () => AudioNotificationService.Instance.PlayCompletionSound();
 
     private int GetActiveDownloadsCount()
     {
@@ -1570,6 +1571,7 @@ public partial class QueueManager
                 item.SpeedBytesPerSecond = 0;
                 item.RemainingSeconds = 0;
                 item.CurrentSlot = null;
+                AudioNotificationService.Instance.PlayErrorSound();
             });
             ProcessQueue();
         }
@@ -1580,7 +1582,7 @@ public partial class QueueManager
         _ = HandleDownloadCompleted(item);
     }
 
-    internal Task HandleDownloadCompleted(DownloadItem item)
+    internal Task HandleDownloadCompleted(DownloadItem item, bool isNewTransfer = true)
     {
         var run = RegisterCompletion(item);
         if (run == null)
@@ -1589,6 +1591,8 @@ public partial class QueueManager
         try
         {
             item.IsVerifyingIntegrity = true;
+            if (isNewTransfer && SettingsService.Instance.Settings.CompletionSoundTrigger == CompletionSoundTrigger.IndividualFiles)
+                AudioNotificationService.Instance.PlayCompletionSound();
         }
         catch
         {
@@ -1766,6 +1770,7 @@ public partial class QueueManager
     {
         if (item.IsUnavailableForProcessing)
             return;
+        AudioNotificationService.Instance.PlayErrorSound();
         AppLogger.Error($"[QueueManager] Download failed. Item={item.Id}; retry={item.RetryCount}.", ex);
         if (ex is DownloadIntegrityException)
         {

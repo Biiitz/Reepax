@@ -6,13 +6,147 @@ using System.Xml.Linq;
 using System.Text.Json;
 using Reepax.Models;
 using Reepax.Services.Audio;
+using Reepax.Services.Download;
 using Reepax.Services.Localization;
+using Reepax.Services.Storage;
+using Reepax.Services.Verification;
 using Xunit;
 
 namespace Reepax.Tests;
 
 public class AudioNotificationTests
 {
+    [Theory]
+    [InlineData(CompletionSoundTrigger.IndividualFiles, true, true)]
+    [InlineData(CompletionSoundTrigger.EntirePackage, true, true)]
+    [InlineData(CompletionSoundTrigger.IndividualFiles, false, false)]
+    [InlineData(CompletionSoundTrigger.EntirePackage, false, false)]
+    [InlineData(CompletionSoundTrigger.IndividualFiles, false, true)]
+    [InlineData(CompletionSoundTrigger.IndividualFiles, true, false)]
+    public async Task NativeTransferSounds_OnlyNotifyOncePerTransfer(
+        CompletionSoundTrigger trigger, bool completionEnabled, bool errorEnabled)
+    {
+        var settings = SettingsService.Instance.Settings;
+        var previous = (settings.CompletionSoundTrigger, settings.EnableCompletionSound, settings.EnableErrorSound,
+            settings.CompletionSoundVolume, settings.ErrorSoundVolume);
+        var audio = AudioNotificationService.Instance;
+        var previousObserver = audio.NotificationRequestedForTesting;
+        var sounds = new System.Collections.Concurrent.ConcurrentQueue<(string, int)>();
+        var completedSound = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int checks = 0;
+        var queue = new QueueManager(false, (item, token) =>
+        {
+            Interlocked.Increment(ref checks);
+            return ChecksumVerificationService.Instance.VerifyFileIntegrityAsync(item, token);
+        });
+        var host = new QueueManagerTests.FakeBrowserWindowHost();
+        queue.BrowserHost = host;
+        var directory = Directory.CreateTempSubdirectory("TransferSounds_");
+        var package = new DownloadPackage { Name = "Files", IsCustomName = true, SaveDirectory = directory.FullName,
+            AutoResolveHostLinks = false, AutoExtractArchives = false };
+        var item = new DownloadItem { FileName = "data.bin", OriginalUrl = "https://download.example.test/page",
+            SaveFilePath = Path.Combine(directory.FullName, "data.bin") };
+        package.AddItems([item]);
+        queue.Packages.Add(package);
+        var verified = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        item.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(DownloadItem.IsVerifyingIntegrity) && !item.IsVerifyingIntegrity)
+                verified.TrySetResult();
+        };
+        try
+        {
+            (settings.CompletionSoundTrigger, settings.EnableCompletionSound, settings.EnableErrorSound,
+                settings.CompletionSoundVolume, settings.ErrorSoundVolume) = (trigger, completionEnabled, errorEnabled, 37, 68);
+            audio.NotificationRequestedForTesting = (folder, volume) =>
+            {
+                sounds.Enqueue((folder, volume));
+                if (folder == "sounds_done") completedSound.TrySetResult(package.HasCompletedNotified);
+            };
+            queue.StartQueue();
+            queue.OnNativeTransferStopped(1);
+            await queue.OnBrowserNativeDownloadCompletedAsync(1, false, "interrupted", null);
+            Assert.Equal(DownloadStatus.Paused, item.Status);
+            Assert.Empty(sounds);
+
+            item.Status = DownloadStatus.Queued;
+            queue.StartQueue();
+            await queue.OnBrowserNativeDownloadCompletedAsync(2, false, "interrupted", null);
+            await queue.OnBrowserNativeDownloadCompletedAsync(2, false, "interrupted", null);
+            Assert.Equal(DownloadStatus.Failed, item.Status);
+            Assert.Equal(0, checks);
+            var expected = new List<(string, int)>();
+            if (errorEnabled) expected.Add(("sounds_error", 68));
+            Assert.Equal(expected, sounds);
+
+            item.Status = DownloadStatus.Queued;
+            queue.StartQueue();
+            byte[] data = [1, 2, 3, 4];
+            File.WriteAllBytes(item.SaveFilePath!, data);
+            await queue.OnBrowserNativeDownloadCompletedAsync(3, true, null, item.SaveFilePath);
+            await queue.OnBrowserNativeDownloadCompletedAsync(3, true, null, item.SaveFilePath);
+            await verified.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(DownloadStatus.Completed, item.Status);
+            Assert.Equal(1, checks);
+            Assert.Equal(data, File.ReadAllBytes(item.SaveFilePath!));
+            if (completionEnabled)
+            {
+                bool packageClaimed = await completedSound.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.Equal(trigger == CompletionSoundTrigger.EntirePackage, packageClaimed);
+                expected.Add(("sounds_done", 37));
+            }
+            queue.NotifyPackageCompletionIfEligible(package);
+            Assert.True(package.HasCompletedNotified);
+            Assert.Equal(expected, sounds);
+            Assert.Equal((37, 68), (settings.CompletionSoundVolume, settings.ErrorSoundVolume));
+        }
+        finally
+        {
+            queue.StopQueue();
+            await queue.StopCompletionsForRemovalAsync([item]);
+            audio.NotificationRequestedForTesting = previousObserver;
+            (settings.CompletionSoundTrigger, settings.EnableCompletionSound, settings.EnableErrorSound,
+                settings.CompletionSoundVolume, settings.ErrorSoundVolume) = previous;
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task HttpTransferSounds_NotifyForEachFileAndFailure()
+    {
+        var files = new Dictionary<string, byte[]> { ["one.bin"] = [1, 2], ["two.bin"] = [3, 4] };
+        await using var fixture = await PackagePipelineFixture.CreateForFilesAsync(files);
+        var settings = SettingsService.Instance.Settings;
+        var previousTrigger = settings.CompletionSoundTrigger;
+        var audio = AudioNotificationService.Instance;
+        var previousObserver = audio.NotificationRequestedForTesting;
+        var sounds = new List<string>();
+        try
+        {
+            settings.CompletionSoundTrigger = CompletionSoundTrigger.IndividualFiles;
+            settings.EnableCompletionSound = settings.EnableErrorSound = true;
+            audio.NotificationRequestedForTesting = (folder, _) => sounds.Add(folder);
+            foreach (var item in fixture.Package.Items)
+            {
+                await fixture.DownloadFileAsync(item);
+                Assert.Equal(files[item.FileName], File.ReadAllBytes(item.SaveFilePath!));
+            }
+            Assert.Equal(0, fixture.PackageSounds);
+            var completed = fixture.Package.Items[0];
+            await QueueManager.Instance.StopCompletionsForRemovalAsync([completed]);
+            completed.IsVerifyingIntegrity = true;
+            await QueueManager.Instance.ReleaseItemsFromRemovalAsync([completed], removed: false);
+            Assert.True(completed.IsReadyForPostProcessing);
+            fixture.Engine.TriggerDownloadFailedForTesting(new DownloadItem(), new IOException("Interrupted"));
+            Assert.Equal(new[] { "sounds_done", "sounds_done", "sounds_error" }, sounds);
+        }
+        finally
+        {
+            audio.NotificationRequestedForTesting = previousObserver;
+            settings.CompletionSoundTrigger = previousTrigger;
+        }
+    }
+
     [Theory]
     [InlineData("missing.mp3")]
     [InlineData("\0invalid.mp3")]

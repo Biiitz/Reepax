@@ -636,10 +636,6 @@ public partial class MainViewModel : ObservableObject
                 RecalculateGlobalStats();
                 StatusSummary = Loc.Format("Status_FileDownloadedSuccess", item.FileName);
             });
-            if (_settingsService.Settings.CompletionSoundTrigger == CompletionSoundTrigger.IndividualFiles)
-            {
-                Services.Audio.AudioNotificationService.Instance.PlayCompletionSound();
-            }
         };
         DownloadEngine.Instance.DownloadFailed += (item, ex) =>
         {
@@ -648,7 +644,6 @@ public partial class MainViewModel : ObservableObject
                 RecalculateGlobalStats();
                 StatusSummary = Loc.Format("Status_FileDownloadError", item.FileName, ex.Message);
             });
-            Services.Audio.AudioNotificationService.Instance.PlayErrorSound();
         };
 
         // Setup timer for periodic stats refresh (300ms cadence)
