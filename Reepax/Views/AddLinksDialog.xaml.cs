@@ -37,7 +37,7 @@ public partial class AddLinksDialog : Window
     public bool IsAddingLinksToExisting => _isAddingLinksToExisting;
     public DownloadPackage? EditingPackage => _editingPackage;
 
-    internal Func<IDataObject?> ReadClipboardData { get; set; } = Clipboard.GetDataObject;
+    private readonly Func<IDataObject?> _readClipboardData;
 
     public AddLinksDialog(string? initialText = null)
         : this(initialText, null, false)
@@ -50,7 +50,14 @@ public partial class AddLinksDialog : Window
     }
 
     public AddLinksDialog(string? initialText, DownloadPackage? editingPackage, bool isAddingLinksToExisting = false)
+        : this(initialText, editingPackage, isAddingLinksToExisting, Clipboard.GetDataObject)
     {
+    }
+
+    internal AddLinksDialog(string? initialText, DownloadPackage? editingPackage, bool isAddingLinksToExisting,
+        Func<IDataObject?> readClipboardData)
+    {
+        _readClipboardData = readClipboardData;
         _editingPackage = editingPackage;
         _isAddingLinksToExisting = isAddingLinksToExisting;
         InitializeComponent();
@@ -86,18 +93,7 @@ public partial class AddLinksDialog : Window
                 BrowseFolderButton.IsEnabled = false;
                 BrowseFolderButton.ToolTip = Services.Localization.Loc.Get("Dialog_DownloadPathLocked_ToolTip");
 
-                if (!string.IsNullOrWhiteSpace(initialText))
-                {
-                    LinksTextBox.Text = LinkExtractor.NormalizeInputText(initialText);
-                }
-                else
-                {
-                    var cbText = GetClipboardLinksText();
-                    if (!string.IsNullOrWhiteSpace(cbText))
-                    {
-                        LinksTextBox.Text = cbText;
-                    }
-                }
+                LinksTextBox.Text = GetInitialLinksText(initialText);
             }
             else
             {
@@ -166,18 +162,7 @@ public partial class AddLinksDialog : Window
             }
             DownloadPathTextBox.Text = initialDir;
 
-            if (!string.IsNullOrWhiteSpace(initialText))
-            {
-                LinksTextBox.Text = LinkExtractor.NormalizeInputText(initialText);
-            }
-            else
-            {
-                var cbText = GetClipboardLinksText();
-                if (!string.IsNullOrWhiteSpace(cbText))
-                {
-                    LinksTextBox.Text = cbText;
-                }
-            }
+            LinksTextBox.Text = GetInitialLinksText(initialText);
 
             var settings = SettingsService.Instance.Settings;
 
@@ -214,36 +199,44 @@ public partial class AddLinksDialog : Window
         SizeChanged += (_, _) => UpdateLinksLineIndicator();
     }
 
-    private static string? GetClipboardLinksText()
+    private string GetInitialLinksText(string? initialText)
     {
+        if (!string.IsNullOrWhiteSpace(initialText))
+            return LinkExtractor.NormalizeInputText(initialText);
+
         try
         {
-            var data = Clipboard.GetDataObject();
-            if (data != null)
-            {
-                var urls = LinkExtractor.ExtractUrlsFromDataObject(data);
-                if (urls.Count > 0)
-                {
-                    return string.Join(Environment.NewLine, urls);
-                }
-            }
+            return GetClipboardInput(_readClipboardData(), requireLink: true) ?? string.Empty;
         }
-        catch { }
+        catch { return string.Empty; }
+    }
 
-        return null;
+    private static string? GetClipboardInput(IDataObject? data, bool requireLink = false)
+    {
+        if (data == null) return null;
+
+        var urls = LinkExtractor.ExtractUrlsFromDataObject(data, includePlainText: false);
+        if (urls.Count > 0)
+            return string.Join(Environment.NewLine, urls);
+
+        // Keep headings and existing package URLs intact. Only automatic prefill needs a link.
+        var text = data.GetData(DataFormats.UnicodeText) as string;
+        if (string.IsNullOrWhiteSpace(text))
+            text = data.GetData(DataFormats.Text) as string;
+        if (string.IsNullOrWhiteSpace(text) ||
+            (requireLink && LinkExtractor.ExtractLinks(text, fileHostersOnly: false).Count == 0))
+            return null;
+
+        return LinkExtractor.NormalizeInputText(text);
     }
 
     private void LinksTextBox_Pasting(object sender, DataObjectPastingEventArgs e)
     {
         try
         {
-            var urls = LinkExtractor.ExtractUrlsFromDataObject(e.DataObject);
-            if (urls.Count > 0)
-            {
-                var textToInsert = string.Join(Environment.NewLine, urls);
-                var newObj = new DataObject(DataFormats.UnicodeText, textToInsert);
-                e.DataObject = newObj;
-            }
+            var text = GetClipboardInput(e.DataObject);
+            if (text != null)
+                e.DataObject = new DataObject(DataFormats.UnicodeText, text);
         }
         catch { }
     }
@@ -574,22 +567,9 @@ public partial class AddLinksDialog : Window
     {
         try
         {
-            var data = ReadClipboardData();
-            if (data == null) return;
-
-            var urls = LinkExtractor.ExtractUrlsFromDataObject(data, includePlainText: false);
-            if (urls.Count > 0)
-            {
-                LinksTextBox.Text = string.Join(Environment.NewLine, urls);
-                return;
-            }
-
-            // Preserve headings used for package naming and grouping.
-            var text = data.GetData(DataFormats.UnicodeText) as string;
-            if (string.IsNullOrWhiteSpace(text))
-                text = data.GetData(DataFormats.Text) as string;
-            if (!string.IsNullOrWhiteSpace(text))
-                LinksTextBox.Text = LinkExtractor.NormalizeInputText(text);
+            var text = GetClipboardInput(_readClipboardData());
+            if (text != null)
+                LinksTextBox.Text = text;
         }
         catch (Exception ex)
         {

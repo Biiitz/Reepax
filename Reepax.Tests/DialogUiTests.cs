@@ -210,10 +210,14 @@ public partial class DialogUiTests
         "https://example.invalid/display.zip", "https://example.invalid/target.zip")]
     [InlineData(null, "UniformResourceLocatorW",
         "https://example.invalid/payload.zip", "https://example.invalid/payload.zip")]
+    [InlineData(null, "UniformResourceLocator",
+        "https://example.invalid/payload.zip", "https://example.invalid/payload.zip")]
     [InlineData(null, "text/x-moz-url",
         "https://example.invalid/payload.zip\nExample file", "https://example.invalid/payload.zip")]
     [InlineData(null, "UnicodeText", "Example collection\r\nhttps://example.invalid/payload.zip",
         "Example collection\r\nhttps://example.invalid/payload.zip")]
+    [InlineData(null, "UnicodeText", "<a href=\"https://example.invalid/target.zip\">Download</a>",
+        "https://example.invalid/target.zip")]
     [InlineData(null, "Text", "Example text", "Example text")]
     [InlineData("<html><body>Selection only</body></html>", null, null, null)]
     [InlineData(null, null, null, null)]
@@ -229,22 +233,25 @@ public partial class DialogUiTests
             AddLinksDialog? dialog = null;
             try
             {
-                dialog = new AddLinksDialog(initial);
                 var data = new DataObject();
                 if (html != null) data.SetData(DataFormats.Html, html, autoConvert: false);
                 if (format != null) data.SetData(format, value!, autoConvert: false);
+                if (format is "UniformResourceLocatorW" or "UniformResourceLocator" or "text/x-moz-url")
+                    data.SetData(DataFormats.UnicodeText, "https://example.invalid/display.zip", autoConvert: false);
                 int reads = 0;
-                dialog.ReadClipboardData = () =>
+                dialog = new AddLinksDialog(initial, null, false, () =>
                 {
                     reads++;
                     return data;
-                };
+                });
 
-                if (html != null && format == DataFormats.UnicodeText)
+                if (format != null)
                 {
-                    var paste = new DataObjectPastingEventArgs(data, isDragDrop: false, format);
-                    dialog.LinksTextBox.RaiseEvent(paste);
-                    Assert.Equal(expected, paste.DataObject.GetData(DataFormats.UnicodeText));
+                    const string before = "Before\r\n", after = "\r\nAfter";
+                    dialog.LinksTextBox.Text = before + initial + after;
+                    dialog.LinksTextBox.Select(before.Length, initial.Length);
+                    PasteSelection(dialog, data, format == DataFormats.Text ? DataFormats.Text : DataFormats.UnicodeText);
+                    Assert.Equal(before + expected + after, dialog.LinksTextBox.Text);
                 }
 
                 dialog.PasteFromClipboardButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
@@ -257,6 +264,95 @@ public partial class DialogUiTests
                 application.ShutdownMode = shutdownMode;
             }
         });
+    }
+
+    private static void PasteSelection(AddLinksDialog dialog, DataObject data, string? format = null)
+    {
+        // Use the routed paste event and its selected format without changing the system clipboard.
+        var paste = new DataObjectPastingEventArgs(data, isDragDrop: false, format ?? DataFormats.UnicodeText);
+        dialog.LinksTextBox.RaiseEvent(paste);
+        Assert.False(paste.CommandCancelled);
+        dialog.LinksTextBox.SelectedText = Assert.IsType<string>(paste.DataObject.GetData(paste.FormatToApply));
+    }
+
+    [Theory]
+    [InlineData("paste")]
+    [InlineData("button")]
+    [InlineData("prefill")]
+    public void AddLinksDialog_ClipboardHeadingsGroupFilesUnlessNamedExplicitly(string route)
+    {
+        RunInSta(() =>
+        {
+            const string first = "https://example.invalid/one.zip", second = "https://example.invalid/two.zip";
+            string input = string.Join(Environment.NewLine, "North Collection", first, "South Collection", second);
+            var data = new DataObject(DataFormats.UnicodeText, input);
+            var dialog = new AddLinksDialog(route == "prefill" ? null : "Replace", null, false, () => data);
+            if (route == "paste")
+            {
+                dialog.LinksTextBox.SelectAll();
+                PasteSelection(dialog, data);
+            }
+            else if (route == "button")
+                dialog.PasteFromClipboardButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+
+            var links = LinkExtractor.ExtractLinks(dialog.LinksTextBox.Text);
+            var packages = PackageGrouper.GroupLinksIntoPackages(links, Path.GetTempPath(), dialog.CustomPackageName);
+            Assert.Collection(packages,
+                north => Assert.Equal(("North Collection", first), (north.Name, Assert.Single(north.Items).OriginalUrl)),
+                south => Assert.Equal(("South Collection", second), (south.Name, Assert.Single(south.Items).OriginalUrl)));
+            Assert.Equal(input, dialog.LinksTextBox.Text);
+            dialog.PackageNameTextBox.Text = "Shared Collection";
+            var combined = Assert.Single(PackageGrouper.GroupLinksIntoPackages(links, Path.GetTempPath(), dialog.CustomPackageName));
+            Assert.Equal("Shared Collection", combined.Name);
+            Assert.Equal(new[] { first, second }, combined.Items.Select(item => item.OriginalUrl));
+        });
+    }
+
+    [Fact]
+    public void AddLinksDialog_PrefillIgnoresUnrelatedClipboardText()
+    {
+        RunInSta(() =>
+        {
+            var data = new DataObject(DataFormats.UnicodeText, "Unrelated notes");
+            var dialog = new AddLinksDialog(null, null, false, () => data);
+            Assert.Empty(dialog.LinksTextBox.Text);
+        });
+    }
+
+    [Fact]
+    public async Task AddLinksDialog_SavingPastedMixedLinksKeepsBothExistingItems()
+    {
+        const string input = "https://example.invalid/archive.zip\r\nhttps://example.invalid/abruf/42";
+        var model = new MainViewModel();
+        var root = Directory.CreateTempSubdirectory("PasteLinks_");
+        var package = PackageGrouper.CreatePackage("Existing", LinkExtractor.ExtractLinks(input, fileHostersOnly: false), root.FullName);
+        var original = package.Items.ToArray();
+        Assert.Equal(2, original.Length);
+        model.Packages.Add(package);
+        try
+        {
+            string pasted = string.Empty;
+            RunInSta(() =>
+            {
+                var editor = new AddLinksDialog(package);
+                editor.LinksTextBox.SelectAll();
+                PasteSelection(editor, new DataObject(DataFormats.UnicodeText, input));
+                pasted = editor.LinksTextBox.Text;
+            });
+
+            await model.EditPackageAsync(package, pasted, package.Name, package.SaveDirectory, false, true, false, false);
+            Assert.True(package.LowResourceExtraction);
+            Assert.Equal(original, package.Items);
+            using var storage = new DownloadPersistenceService(Path.Combine(root.FullName, "downloads.json"));
+            storage.SaveDownloads([package], sync: true);
+            var restored = Assert.Single(storage.LoadDownloads());
+            Assert.Equal(original.Select(item => (item.Id, item.OriginalUrl)), restored.Items.Select(item => (item.Id, item.OriginalUrl)));
+        }
+        finally
+        {
+            model.Packages.Remove(package);
+            root.Delete(recursive: true);
+        }
     }
 
     [Fact]
@@ -294,6 +390,11 @@ public partial class DialogUiTests
             Assert.True(dialog.AutoExtractCheckBox.IsChecked);
             Assert.True(dialog.DeleteArchivesCheckBox.IsChecked);
             Assert.False(dialog.RecycleArchivesCheckBox.IsChecked);
+            AssertCount(2);
+            string input = dialog.LinksTextBox.Text;
+            dialog.LinksTextBox.SelectAll();
+            PasteSelection(dialog, new DataObject(DataFormats.UnicodeText, input));
+            Assert.Equal(input, dialog.LinksTextBox.Text);
             AssertCount(2);
             dialog.LinksTextBox.Text = string.Join(Environment.NewLine, archive, "HTTPS://EXAMPLE.INVALID/download/42", other);
             AssertCount(2);
