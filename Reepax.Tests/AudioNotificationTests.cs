@@ -703,20 +703,27 @@ public class AudioNotificationTests
     public void MainViewModel_CompletionSoundTrigger_TogglesAndPersists()
     {
         var vm = new ViewModels.MainViewModel();
+        var previousTrigger = vm.CompletionSoundTrigger;
+        try
+        {
+            vm.CompletionSoundTrigger = CompletionSoundTrigger.EntirePackage;
+            Assert.True(vm.IsCompletionSoundEntirePackage);
+            Assert.False(vm.IsCompletionSoundIndividualFiles);
 
-        vm.CompletionSoundTrigger = CompletionSoundTrigger.EntirePackage;
-        Assert.True(vm.IsCompletionSoundEntirePackage);
-        Assert.False(vm.IsCompletionSoundIndividualFiles);
+            vm.IsCompletionSoundIndividualFiles = true;
+            Assert.Equal(CompletionSoundTrigger.IndividualFiles, vm.CompletionSoundTrigger);
+            Assert.False(vm.IsCompletionSoundEntirePackage);
+            Assert.True(vm.IsCompletionSoundIndividualFiles);
 
-        vm.IsCompletionSoundIndividualFiles = true;
-        Assert.Equal(CompletionSoundTrigger.IndividualFiles, vm.CompletionSoundTrigger);
-        Assert.False(vm.IsCompletionSoundEntirePackage);
-        Assert.True(vm.IsCompletionSoundIndividualFiles);
-
-        vm.IsCompletionSoundEntirePackage = true;
-        Assert.Equal(CompletionSoundTrigger.EntirePackage, vm.CompletionSoundTrigger);
-        Assert.True(vm.IsCompletionSoundEntirePackage);
-        Assert.False(vm.IsCompletionSoundIndividualFiles);
+            vm.IsCompletionSoundEntirePackage = true;
+            Assert.Equal(CompletionSoundTrigger.EntirePackage, vm.CompletionSoundTrigger);
+            Assert.True(vm.IsCompletionSoundEntirePackage);
+            Assert.False(vm.IsCompletionSoundIndividualFiles);
+        }
+        finally
+        {
+            vm.CompletionSoundTrigger = previousTrigger;
+        }
     }
 
     [Fact]

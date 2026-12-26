@@ -269,16 +269,23 @@ public class MainViewModelUiAndSettingsTests
     public void CompletionSoundTrigger_SwitchBetweenPackageAndIndividualFiles()
     {
         var vm = new MainViewModel();
+        var previousTrigger = vm.CompletionSoundTrigger;
+        try
+        {
+            vm.IsCompletionSoundEntirePackage = true;
+            Assert.True(vm.IsCompletionSoundEntirePackage);
+            Assert.False(vm.IsCompletionSoundIndividualFiles);
+            Assert.Equal(CompletionSoundTrigger.EntirePackage, vm.CompletionSoundTrigger);
 
-        vm.IsCompletionSoundEntirePackage = true;
-        Assert.True(vm.IsCompletionSoundEntirePackage);
-        Assert.False(vm.IsCompletionSoundIndividualFiles);
-        Assert.Equal(CompletionSoundTrigger.EntirePackage, vm.CompletionSoundTrigger);
-
-        vm.IsCompletionSoundIndividualFiles = true;
-        Assert.True(vm.IsCompletionSoundIndividualFiles);
-        Assert.False(vm.IsCompletionSoundEntirePackage);
-        Assert.Equal(CompletionSoundTrigger.IndividualFiles, vm.CompletionSoundTrigger);
+            vm.IsCompletionSoundIndividualFiles = true;
+            Assert.True(vm.IsCompletionSoundIndividualFiles);
+            Assert.False(vm.IsCompletionSoundEntirePackage);
+            Assert.Equal(CompletionSoundTrigger.IndividualFiles, vm.CompletionSoundTrigger);
+        }
+        finally
+        {
+            vm.CompletionSoundTrigger = previousTrigger;
+        }
     }
 
     [Fact]

@@ -76,14 +76,16 @@ internal sealed class PackagePipelineFixture : IAsyncDisposable
         var settings = SettingsService.Instance.Settings;
         var previous = (settings.EnableChecksumVerification, settings.MaxAutoRetryOnCorruption, settings.AutoPar2Repair,
             settings.DeleteArchiveAfterExtraction, settings.MoveArchiveToRecycleBin, settings.DeletePar2AfterExtraction,
-            settings.EnableCompletionNotifications, settings.EnableCompletionSound, settings.EnableErrorSound, settings.PostDownloadAction);
+            settings.EnableCompletionNotifications, settings.EnableCompletionSound, settings.CompletionSoundTrigger,
+            settings.EnableErrorSound, settings.PostDownloadAction);
         var passwords = settings.ExtractionPasswords.ToList();
         var statistics = settings.ArchivePasswordStatistics.Select(entry => entry.Snapshot()).ToList();
         _restoreSettings = () =>
         {
             (settings.EnableChecksumVerification, settings.MaxAutoRetryOnCorruption, settings.AutoPar2Repair,
                 settings.DeleteArchiveAfterExtraction, settings.MoveArchiveToRecycleBin, settings.DeletePar2AfterExtraction,
-                settings.EnableCompletionNotifications, settings.EnableCompletionSound, settings.EnableErrorSound, settings.PostDownloadAction) = previous;
+                settings.EnableCompletionNotifications, settings.EnableCompletionSound, settings.CompletionSoundTrigger,
+                settings.EnableErrorSound, settings.PostDownloadAction) = previous;
             settings.ExtractionPasswords = passwords;
             settings.ArchivePasswordStatistics = statistics;
         };
@@ -116,6 +118,7 @@ internal sealed class PackagePipelineFixture : IAsyncDisposable
         settings.DeletePar2AfterExtraction = false;
         settings.EnableCompletionNotifications = false;
         settings.EnableCompletionSound = false;
+        settings.CompletionSoundTrigger = CompletionSoundTrigger.EntirePackage;
         settings.EnableErrorSound = false;
         SettingsService.Instance.ReplaceArchivePasswords([]);
         Engine.DownloadCompleted += item =>
