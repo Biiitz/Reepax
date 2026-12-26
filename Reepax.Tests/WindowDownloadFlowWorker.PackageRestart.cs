@@ -147,6 +147,8 @@ internal static partial class WindowDownloadFlowWorker
 
         model.PickPackageFiles = dialog =>
         {
+            string expectedTitle = LocalizationService.Instance.CurrentLanguage == "de" ? "Paket importieren" : "Import package";
+            Assert.Equal(expectedTitle, dialog.Title);
             Assert.True(dialog.Multiselect);
             return files;
         };

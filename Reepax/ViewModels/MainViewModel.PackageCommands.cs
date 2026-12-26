@@ -303,7 +303,7 @@ public partial class MainViewModel
         if (SelectedMainTab != AppMainTab.Downloads) return;
         var openDialog = new Microsoft.Win32.OpenFileDialog
         {
-            Title = Loc.Get("Dialog_ExportPackageTitle"),
+            Title = Loc.Get("Shortcut_ImportPackage_Title"),
             Filter = Loc.Get("Dialog_PackageFilter"),
             DefaultExt = PackageExportImportService.FileExtension,
             Multiselect = true
