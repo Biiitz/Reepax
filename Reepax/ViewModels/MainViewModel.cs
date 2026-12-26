@@ -293,7 +293,7 @@ public partial class MainViewModel : ObservableObject
         DeleteSelectedCommand.NotifyCanExecuteChanged();
     }
 
-    // TreeListView Column properties, sorting, slots, and widths are implemented in MainViewModel.Columns.cs
+    // Column layout is in MainViewModel.Columns.cs and sorting is in MainViewModel.ColumnSorting.cs.
 
 
     // General settings and archive passwords are defined in MainViewModel.Settings.cs

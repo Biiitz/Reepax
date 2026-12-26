@@ -1326,7 +1326,7 @@ public partial class DownloadEngine
                 await browserPause.WaitAsync(cancellationToken, () =>
                 {
                     item.RecordSessionDuration();
-                    item.DownloadedBytes = currentDownloaded;
+                    item.UpdateProgress(currentDownloaded, totalBytes, 0);
                     if (checkpoint != null)
                     {
                         checkpoint.Segments[0].Done = currentDownloaded;

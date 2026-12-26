@@ -2,6 +2,7 @@ using System.IO;
 using System.Security.Cryptography;
 using Reepax.Models;
 using Reepax.Services.Download;
+using Reepax.Services.Storage;
 
 namespace Reepax.Tests;
 
@@ -54,7 +55,9 @@ public sealed partial class BrowserDownloadHandoffTests
             Assert.NotEmpty(prefix);
             Assert.True(prefix.Length < fixture.Source.Bytes.Length);
             Assert.Equal(prefix.Length, fixture.Item.DownloadedBytes);
+            Assert.Equal(100d * prefix.Length / fixture.Source.Bytes.Length, fixture.Item.ProgressPercentage, 6);
             Assert.True(File.Exists(part + ".segments"));
+            Assert.Equal(prefix.LongLength, DownloadPersistenceService.GetSegmentedDownloadedBytes(fixture.Item.SaveFilePath));
             Assert.Equal(fixture.Source.Bytes.AsSpan(0, prefix.Length).ToArray(), prefix);
             Assert.Equal(0, fixture.PublishedDownloads);
             Assert.Same(transfer, engine.GetDownloadTask(fixture.Item.Id));

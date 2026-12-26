@@ -345,7 +345,9 @@ public partial class QueueManager
                     item.RemainingSeconds = 0;
                     item.CurrentSlot = null;
 
-                    if (Storage.DownloadPersistenceService.RestorePartialFileProgress(item) && item.TotalBytes > 0)
+                    // A preserved browser response may still be writing its pause checkpoint.
+                    if ((isExiting || !DownloadEngine.Instance.HasBrowserResponse(item.Id)) &&
+                        Storage.DownloadPersistenceService.RestorePartialFileProgress(item) && item.TotalBytes > 0)
                     {
                         item.ProgressPercentage = Math.Clamp((double)item.DownloadedBytes / item.TotalBytes * 100.0, 0, 100);
                     }
