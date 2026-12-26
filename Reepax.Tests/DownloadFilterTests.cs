@@ -208,6 +208,33 @@ public class DownloadFilterTests : IDisposable
     }
 
     [Fact]
+    public void SearchFilter_SwitchingFileMatchesPreservesStatusAndSelection()
+    {
+        var first = new DownloadPackage { Name = "First", IsCustomName = true, IsSelected = true };
+        var second = new DownloadPackage { Name = "Second", IsCustomName = true };
+        var failed = new DownloadPackage { Name = "Third", IsCustomName = true };
+        first.Items.Add(new DownloadItem { FileName = "alpha.bin", Status = DownloadStatus.Paused });
+        second.Items.Add(new DownloadItem { FileName = "beta.bin", Status = DownloadStatus.Paused });
+        failed.Items.Add(new DownloadItem { FileName = "beta.bin", Status = DownloadStatus.Failed });
+        _viewModel.Packages.Add(first);
+        _viewModel.Packages.Add(second);
+        _viewModel.Packages.Add(failed);
+
+        _viewModel.SetStatusFilterCommand.Execute(DownloadStatusFilter.Paused);
+        _viewModel.SearchFilterText = "alpha";
+        Assert.Same(first, Assert.Single(_viewModel.RootPackages));
+
+        _viewModel.SearchFilterText = " BETA ";
+        Assert.Same(second, Assert.Single(_viewModel.RootPackages));
+
+        _viewModel.ClearSearchFilterCommand.Execute(null);
+        Assert.Equal(DownloadStatusFilter.Paused, _viewModel.SelectedStatusFilter);
+        Assert.Equal(new[] { first, second }, _viewModel.RootPackages);
+        Assert.True(first.IsSelected);
+        Assert.Equal(new[] { first, second, failed }, _viewModel.Packages);
+    }
+
+    [Fact]
     public void SearchFilter_ByItemHoster_MatchesParentPackage()
     {
         // Arrange
