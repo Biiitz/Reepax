@@ -87,6 +87,81 @@ public sealed class DriveSpaceWarningTests : IDisposable
     }
 
     [Fact]
+    public void FilteredList_HiddenDownloadsStillUpdateGlobalProgressAndDriveWarnings()
+    {
+        var visible = AddPackage(_root);
+        visible.Items.Add(new DownloadItem { FileName = "visible.bin", Status = DownloadStatus.Paused,
+            TotalBytes = 4 * GiB, DownloadedBytes = 2 * GiB });
+        var hidden = new DownloadItem { FileName = "hidden.bin", Status = DownloadStatus.Paused,
+            TotalBytes = 12 * GiB, DownloadedBytes = 4 * GiB };
+        AddPackage(_root).Items.Add(hidden);
+        var previousFilter = _model.SelectedStatusFilter;
+        try
+        {
+            _model.SelectedStatusFilter = DownloadStatusFilter.All;
+            _model.SearchFilterText = "visible.bin";
+            _model.RecalculateGlobalStats();
+
+            Assert.Same(visible, Assert.Single(_model.RootPackages));
+            Assert.Equal(2, _model.TotalDownloadsCount);
+            Assert.Equal(16 * GiB, _model.TotalBytes);
+            Assert.Equal(6 * GiB, _model.DownloadedBytes);
+            Assert.Equal(37.5, _model.OverallProgressPercentage);
+            Assert.True(_model.IsDiskSpaceWarning);
+            Assert.Equal(Loc.Format("DiskSpace_WarningInsufficient", _model.DriveName, "10 GB", "8 GB"),
+                _model.DiskSpaceWarningMessage);
+
+            hidden.DownloadedBytes = 6 * GiB;
+            _model.RecalculateGlobalStats();
+
+            Assert.Same(visible, Assert.Single(_model.RootPackages));
+            Assert.Equal(8 * GiB, _model.DownloadedBytes);
+            Assert.Equal(50, _model.OverallProgressPercentage);
+            Assert.False(_model.IsDiskSpaceWarning);
+            Assert.Empty(_model.DiskSpaceWarningMessage);
+        }
+        finally
+        {
+            _model.SearchFilterText = string.Empty;
+            _model.SelectedStatusFilter = previousFilter;
+        }
+    }
+
+    [Fact]
+    public void CapacityRefresh_ClearsLowSpaceWarningAtFiveGiBWithoutChangingProgress()
+    {
+        var package = AddPackage(_root);
+        package.Items.Add(new DownloadItem { Status = DownloadStatus.Paused, TotalBytes = 2 * GiB, DownloadedBytes = GiB });
+        _model.RecalculateGlobalStats();
+        var warnings = new List<bool>();
+        void RecordWarning(object? sender, System.ComponentModel.PropertyChangedEventArgs change)
+        {
+            if (change.PropertyName == nameof(MainViewModel.IsDiskSpaceWarning))
+                warnings.Add(_model.IsDiskSpaceWarning);
+        }
+
+        _model.PropertyChanged += RecordWarning;
+        try
+        {
+            _free = 4 * GiB;
+            _model.UpdateDriveSpace(force: true);
+            Assert.Equal(Loc.Format("DiskSpace_WarningLowSpace", _model.DriveName, "4 GB"), _model.DiskSpaceWarningMessage);
+
+            _free = 5 * GiB;
+            _model.UpdateDriveSpace(force: true);
+        }
+        finally
+        {
+            _model.PropertyChanged -= RecordWarning;
+        }
+
+        Assert.Equal(new[] { true, false }, warnings);
+        Assert.Empty(_model.DiskSpaceWarningMessage);
+        Assert.Equal(5 * GiB, _model.FreeDiskSpaceBytes);
+        Assert.Equal(50, _model.OverallProgressPercentage);
+    }
+
+    [Fact]
     public void FullDrive_WarnsUntilWorkIsCompleteOrCapacityIsUnknown()
     {
         var package = AddPackage(_root);

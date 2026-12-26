@@ -1,10 +1,46 @@
-using System.IO;
+using CommunityToolkit.Mvvm.ComponentModel;
 using Reepax.Models;
+using Reepax.Services.Localization;
+using Reepax.Services.SystemIntegration;
 
 namespace Reepax.ViewModels;
 
 public partial class MainViewModel
 {
+    private int _lastCommandStateActiveCount = -1;
+    private bool _lastCommandStateQueueRunning = false;
+    private int _lastCommandStatePackageCount = -1;
+    private bool _lastCommandStateCanPauseAll;
+    private bool _lastCommandStateCanStartAll;
+    private bool _lastCommandStateCanClearCompleted;
+
+    [ObservableProperty]
+    private long _totalBytes;
+
+    [ObservableProperty]
+    private long _downloadedBytes;
+
+    [ObservableProperty]
+    private double _overallProgressPercentage;
+
+    [ObservableProperty]
+    private double _overallSpeedBytesPerSecond;
+
+    [ObservableProperty]
+    private int _activeDownloadsCount;
+
+    [ObservableProperty]
+    private int _totalDownloadsCount;
+
+    [ObservableProperty]
+    private string _overallSpeedText = "0 B/s";
+
+    [ObservableProperty]
+    private string _overallActiveDownloadsText = "0/0 aktiv";
+
+    [ObservableProperty]
+    private string _overallProgressText = "Gesamt: 0%";
+
     private readonly record struct GlobalStats(
         long TotalBytes,
         long DownloadedBytes,
@@ -15,35 +51,88 @@ public partial class MainViewModel
         bool AllCompleted,
         double ProgressSum);
 
-    private static long PendingDownloadBytes(DownloadPackage[] packages, string driveRoot)
+    public void RecalculateGlobalStats()
     {
-        long needed = 0;
-        foreach (var package in packages)
+        SafeInvoke(RecalculateGlobalStatsInternal);
+    }
+
+    public void NotifyCommandStates()
+    {
+        StartAllCommand.NotifyCanExecuteChanged();
+        PauseAllCommand.NotifyCanExecuteChanged();
+        ClearCompletedCommand.NotifyCanExecuteChanged();
+        ExpandAllCommand.NotifyCanExecuteChanged();
+        CollapseAllCommand.NotifyCanExecuteChanged();
+        DeleteSelectedCommand.NotifyCanExecuteChanged();
+        TogglePauseResumeCommand.NotifyCanExecuteChanged();
+        ToggleExpandCollapseAllCommand.NotifyCanExecuteChanged();
+    }
+
+    private void RecalculateGlobalStatsInternal()
+    {
+        var packageSnapshot = Packages.ToArray();
+        var stats = CollectGlobalStats(packageSnapshot);
+        TotalBytes = stats.TotalBytes;
+        DownloadedBytes = stats.DownloadedBytes;
+        OverallSpeedBytesPerSecond = stats.Speed;
+        ActiveDownloadsCount = stats.ActiveDownloads;
+        TotalDownloadsCount = stats.TotalDownloads;
+
+        if (stats.TotalBytes > 0)
         {
-            if (!package.IsEnabled) continue;
-            var items = package.ItemsSnapshot;
-            for (int i = 0; i < items.Count; i++)
+            if (stats.IncludedPackages > 0 && stats.AllCompleted)
             {
-                var item = items[i];
-                if (!item.IsEnabled || item.Status == DownloadStatus.Completed || item.PendingVerification != null)
-                    continue;
-
-                long occupied = Math.Max(0, item.PartFileLength ?? item.DownloadedBytes);
-                long total = item.TotalBytes;
-                if (total <= occupied) continue;
-
-                // Relative file names inherit the package directory, then the displayed default.
-                var root = Path.GetPathRoot(item.SaveFilePath.AsSpan());
-                if (root.IsEmpty) root = Path.GetPathRoot(package.SaveDirectory.AsSpan());
-                if (!root.IsEmpty && !root.TrimEnd("\\/").Equals(driveRoot, StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                long remaining = total - occupied;
-                if (remaining > long.MaxValue - needed) return long.MaxValue;
-                needed += remaining;
+                OverallProgressPercentage = 100.0;
+                DownloadedBytes = TotalBytes;
+            }
+            else
+            {
+                OverallProgressPercentage = Math.Clamp((double)stats.DownloadedBytes / stats.TotalBytes * 100.0, 0, 99.99);
             }
         }
-        return needed;
+        else if (stats.IncludedPackages > 0 && stats.AllCompleted)
+        {
+            OverallProgressPercentage = 100.0;
+        }
+        else if (stats.IncludedPackages > 0)
+        {
+            OverallProgressPercentage = Math.Clamp(stats.ProgressSum / stats.IncludedPackages, 0, 99.99);
+        }
+        else
+        {
+            OverallProgressPercentage = 0;
+        }
+
+        // Formatted overall stats
+        OverallSpeedText = FormatSpeed(stats.Speed);
+        OverallActiveDownloadsText = Loc.Format("StatusBar_OverallActiveDownloads", stats.ActiveDownloads, stats.TotalDownloads);
+        OverallProgressText = Loc.Format("StatusBar_OverallProgress", (int)Math.Round(OverallProgressPercentage));
+        bool filterMembershipChanged = RefreshFilteredRoots(packageSnapshot);
+        Overview.Refresh(force: filterMembershipChanged && Overview.Scope == DownloadOverviewScope.Filtered);
+
+        UpdateDriveSpace(packageSnapshot, force: false);
+        PostDownloadActionService.Instance.Evaluate(Packages);
+
+        // Update Command CanExecute only on genuine state changes
+        bool canPauseAll = CanPauseAll;
+        bool canStartAll = CanStartAll;
+        bool canClearCompleted = CanClearCompleted;
+        if (_lastCommandStateActiveCount != stats.ActiveDownloads ||
+            _lastCommandStateQueueRunning != IsQueueRunning ||
+            _lastCommandStatePackageCount != packageSnapshot.Length ||
+            _lastCommandStateCanPauseAll != canPauseAll || _lastCommandStateCanStartAll != canStartAll ||
+            _lastCommandStateCanClearCompleted != canClearCompleted)
+        {
+            _lastCommandStateActiveCount = stats.ActiveDownloads;
+            _lastCommandStateQueueRunning = IsQueueRunning;
+            _lastCommandStatePackageCount = packageSnapshot.Length;
+            _lastCommandStateCanPauseAll = canPauseAll;
+            _lastCommandStateCanStartAll = canStartAll;
+            _lastCommandStateCanClearCompleted = canClearCompleted;
+            NotifyCommandStates();
+            OnPropertyChanged(nameof(HasDownloads));
+            OnPropertyChanged(nameof(IsDownloadsEmpty));
+        }
     }
 
     private static GlobalStats CollectGlobalStats(DownloadPackage[] packages)
@@ -109,5 +198,33 @@ public partial class MainViewModel
         }
 
         return new GlobalStats(total, downloaded, speed, active, totalItems, includedPackages, allCompleted, progressSum);
+    }
+
+    public static string FormatBytes(long bytes)
+    {
+        if (bytes <= 0) return "0 B";
+        string[] suffixes = { "B", "KB", "MB", "GB", "TB" };
+        int order = 0;
+        double len = bytes;
+        while (len >= 1024 && order < suffixes.Length - 1)
+        {
+            order++;
+            len /= 1024;
+        }
+        return $"{len:0.#} {suffixes[order]}";
+    }
+
+    public static string FormatSpeed(double speed)
+    {
+        if (speed <= 0) return "0 KB/s";
+        string[] suffixes = { "B/s", "KB/s", "MB/s", "GB/s" };
+        int order = 0;
+        double len = speed;
+        while (len >= 1024 && order < suffixes.Length - 1)
+        {
+            order++;
+            len /= 1024;
+        }
+        return $"{len:0.#} {suffixes[order]}";
     }
 }
