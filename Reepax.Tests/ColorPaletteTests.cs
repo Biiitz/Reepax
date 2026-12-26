@@ -63,6 +63,24 @@ public class ColorPaletteTests
     }
 
     [Fact]
+    public void AccentPreview_UpdatesBrushWithoutOverwritingHexTextOrApplyingTheme()
+    {
+        var vm = new MainViewModel();
+        string previousAccent = ThemeService.Instance.CurrentAccentColorHex;
+        vm.UpdateFromRgb(255, 0, 0, applyToTheme: false);
+        Assert.Equal("#FF0000", vm.CustomAccentColorHex);
+
+        vm.UpdateFromHsv(120, 1, 1, updateHexText: false, applyToTheme: false);
+
+        Assert.Equal("#FF0000", vm.CustomAccentColorHex);
+        Assert.Equal("#00FF00", vm.CurrentAccentColor);
+        var brush = Assert.IsType<SolidColorBrush>(vm.CurrentAccentBrush);
+        Assert.True(brush.IsFrozen);
+        Assert.Equal(Colors.Lime, brush.Color);
+        Assert.Equal(previousAccent, ThemeService.Instance.CurrentAccentColorHex);
+    }
+
+    [Fact]
     public void MainViewModel_AccentColor_CanBeChangedAndReset()
     {
         var vm = new MainViewModel();

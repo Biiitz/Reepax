@@ -198,6 +198,39 @@ public class MainViewModelUiAndSettingsTests
     }
 
     [Fact]
+    public void SpeedLimit_InvalidInputPreservesRateAndStepperUsesLastValidValue()
+    {
+        var settings = SettingsService.Instance.Settings;
+        var engine = DownloadEngine.Instance;
+        var saved = (settings.SpeedLimitMBps, settings.SpeedLimitBytesPerSecond);
+        long previousLimit = engine.CurrentSpeedLimit;
+        try
+        {
+            var vm = new MainViewModel { SpeedLimitMBps = 1.5 };
+            string validText = vm.SpeedLimitText;
+
+            vm.SpeedLimitText = "1..5";
+            Assert.True(vm.HasSpeedLimitError);
+            Assert.Equal(1.5, settings.SpeedLimitMBps);
+            Assert.Equal(3L * AppSettings.BytesPerMegabyte / 2, engine.CurrentSpeedLimit);
+
+            vm.RestoreInvalidSpeedLimit();
+            Assert.Equal(validText, vm.SpeedLimitText);
+            Assert.False(vm.HasSpeedLimitError);
+
+            vm.IncrementSpeedLimitCommand.Execute(null);
+            Assert.Equal(2.0, vm.SpeedLimitMBps);
+            Assert.Equal(2L * AppSettings.BytesPerMegabyte, settings.SpeedLimitBytesPerSecond);
+            Assert.Equal(settings.SpeedLimitBytesPerSecond, engine.CurrentSpeedLimit);
+        }
+        finally
+        {
+            (settings.SpeedLimitMBps, settings.SpeedLimitBytesPerSecond) = saved;
+            engine.SetSpeedLimit(previousLimit);
+        }
+    }
+
+    [Fact]
     public void SpeedLimitStepper_IncrementAndDecrement_StepsAccurately()
     {
         var vm = new MainViewModel();
@@ -238,6 +271,43 @@ public class MainViewModelUiAndSettingsTests
     // =========================================================================
     // 4. Sound & Audio Settings Tests (Sliders, Volume, Cycling, Previews)
     // =========================================================================
+
+    [Fact]
+    public void NotificationCommands_KeepNotificationsAndSoundsIndependent()
+    {
+        var settings = SettingsService.Instance.Settings;
+        var saved = (settings.EnableCompletionNotifications, settings.EnableCompletionSound, settings.EnableErrorSound);
+        try
+        {
+            var vm = new MainViewModel
+            {
+                EnableCompletionNotifications = false,
+                EnableCompletionSound = false,
+                EnableErrorSound = false
+            };
+
+            vm.ToggleCompletionSoundCommand.Execute(null);
+            Assert.True(settings.EnableCompletionSound);
+            Assert.False(settings.EnableErrorSound);
+            Assert.False(settings.EnableCompletionNotifications);
+
+            vm.ToggleCompletionNotificationsCommand.Execute(null);
+            vm.ToggleErrorSoundCommand.Execute(null);
+            vm.ToggleCompletionSoundCommand.Execute(null);
+            Assert.True(settings.EnableCompletionNotifications);
+            Assert.False(settings.EnableCompletionSound);
+            Assert.True(settings.EnableErrorSound);
+            Assert.True(vm.AreSoundEffectsEnabled);
+
+            vm.ToggleErrorSoundCommand.Execute(null);
+            Assert.False(vm.AreSoundEffectsEnabled);
+            Assert.True(settings.EnableCompletionNotifications);
+        }
+        finally
+        {
+            (settings.EnableCompletionNotifications, settings.EnableCompletionSound, settings.EnableErrorSound) = saved;
+        }
+    }
 
     [Fact]
     public void SoundVolumeSliders_ClampBetween0And100()

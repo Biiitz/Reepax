@@ -274,7 +274,7 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty]
     private int _metadataAnalysisTotal;
 
-    // Connection limits, concurrent downloads, and speed limiter settings have been moved to MainViewModel.Settings.cs
+    // Download limits are defined in MainViewModel.DownloadLimits.cs
 
 
     [ObservableProperty]
@@ -296,7 +296,7 @@ public partial class MainViewModel : ObservableObject
     // TreeListView Column properties, sorting, slots, and widths are implemented in MainViewModel.Columns.cs
 
 
-    // Application settings, themes, sounds, and archive passwords have been moved to MainViewModel.Settings.cs
+    // General settings and archive passwords are defined in MainViewModel.Settings.cs
 
 
     public MainViewModel() : this(readDriveSpace: null)

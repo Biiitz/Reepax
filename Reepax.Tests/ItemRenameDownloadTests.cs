@@ -91,10 +91,18 @@ public sealed class ItemRenameDownloadTests : IDisposable
         string original = item.SaveFilePath!;
         int completed = 0;
         engine.DownloadCompleted += _ => completed++;
+        // The stream can start reading before the dispatcher publishes the download status.
+        var downloading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        item.PropertyChanged += (_, change) =>
+        {
+            if (change.PropertyName == nameof(item.Status) && item.Status == DownloadStatus.Downloading)
+                downloading.TrySetResult();
+        };
         Task download = engine.StartDownloadAsync(item, "https://example.invalid/data", null, null, null, null);
         try
         {
-            await stream.Blocked.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await Task.WhenAll(stream.Blocked.Task, downloading.Task).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(DownloadStatus.Downloading, item.Status);
             Assert.True(engine.IsDownloading(item.Id));
             Assert.True(File.Exists(original + ".part"));
             ItemRenameSafetyTests.RenameThroughViewModel(item, "renamed.bin", Loc.Get("Status_ItemRenameBusy"));
