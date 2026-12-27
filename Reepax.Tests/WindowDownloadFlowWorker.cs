@@ -28,7 +28,7 @@ internal static partial class WindowDownloadFlowWorker
 {
     internal static int Run(string root, string language, bool columnsOnly = false, bool clipboardOnly = false,
         bool filtersOnly = false, bool shortcutsOnly = false, string? packageRestartStage = null, string? powerSessionTarget = null,
-        string? par2ExitTarget = null, string? itemMenuInput = null)
+        string? par2ExitTarget = null, string? itemMenuInput = null, string? dropRoute = null)
     {
         int result = 1;
         var thread = new Thread(() =>
@@ -36,7 +36,7 @@ internal static partial class WindowDownloadFlowWorker
             var dispatcher = Dispatcher.CurrentDispatcher;
             dispatcher.BeginInvoke(new Action(async () =>
             {
-                try { await ExecuteAsync(root, language, columnsOnly, clipboardOnly, filtersOnly, shortcutsOnly, packageRestartStage, powerSessionTarget, par2ExitTarget, itemMenuInput).WaitAsync(TimeSpan.FromSeconds(75)); result = 0; }
+                try { await ExecuteAsync(root, language, columnsOnly, clipboardOnly, filtersOnly, shortcutsOnly, packageRestartStage, powerSessionTarget, par2ExitTarget, itemMenuInput, dropRoute).WaitAsync(TimeSpan.FromSeconds(75)); result = 0; }
                 catch (Exception error) { Console.Error.WriteLine(DiagnosticPrivacy.Sanitize(error.ToString())); }
                 finally { dispatcher.BeginInvokeShutdown(DispatcherPriority.Send); }
             }));
@@ -50,7 +50,7 @@ internal static partial class WindowDownloadFlowWorker
 
     private static async Task ExecuteAsync(string root, string language, bool columnsOnly, bool clipboardOnly,
         bool filtersOnly, bool shortcutsOnly, string? packageRestartStage, string? powerSessionTarget, string? par2ExitTarget,
-        string? itemMenuInput)
+        string? itemMenuInput, string? dropRoute)
     {
         root = Path.GetFullPath(root);
         if (!Path.GetFileName(root).StartsWith("WindowFlow_", StringComparison.Ordinal) ||
@@ -136,6 +136,12 @@ internal static partial class WindowDownloadFlowWorker
         {
             main.Show();
             await IdleAsync();
+            if (dropRoute != null)
+            {
+                await CheckLinkDropAsync(main, model, dropRoute, root);
+                Console.WriteLine("Link drop passed");
+                return;
+            }
             if (shortcutsOnly)
             {
                 await CheckWindowShortcutsAsync(main, model, root);
@@ -512,6 +518,105 @@ internal static partial class WindowDownloadFlowWorker
         var peer = new ButtonAutomationPeer(button);
         ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
     }
+    private static void DropLinks(UIElement target, DataObject data, bool preview = false)
+    {
+        DragDropEffects Raise(RoutedEvent routedEvent)
+        {
+            var args = (DragEventArgs)Activator.CreateInstance(typeof(DragEventArgs), BindingFlags.Instance | BindingFlags.NonPublic,
+                null, [data, DragDropKeyStates.None, DragDropEffects.Copy, target, new Point()], null)!;
+            args.RoutedEvent = routedEvent;
+            target.RaiseEvent(args);
+            Assert.True(args.Handled, routedEvent.Name);
+            return args.Effects;
+        }
+
+        if (target is MainWindow)
+        {
+            Assert.Equal(DragDropEffects.Copy, Raise(DragDrop.DragEnterEvent));
+            Assert.Equal(DragDropEffects.Copy, Raise(DragDrop.DragOverEvent));
+        }
+        Raise(preview ? DragDrop.PreviewDropEvent : DragDrop.DropEvent);
+    }
+
+    private static async Task CheckLinkDropAsync(MainWindow main, MainViewModel model, string route, string root)
+    {
+        QueueManager.Instance.StopQueue();
+        await using var source = new PipelineHttpSource(new Dictionary<string, byte[]>
+        {
+            ["one.zip"] = [1, 2], ["two.zip"] = [3, 4, 5], ["three.zip"] = [6]
+        });
+        string first = source.Url("one.zip"), second = source.Url("two.zip"), third = source.Url("three.zip");
+        string north = "North Collection\r\n" + first, south = "South Collection\r\n" + second;
+        string input = north + "\r\n" + south;
+        var list = Assert.IsType<DownloadListView>(main.FindName("DownloadRowsList"));
+        if (route == "open")
+        {
+            var html = new DataObject(DataFormats.Html, $"<a href=\"{first}\">Download</a>");
+            DropLinks(main, html);
+            await UntilAsync(() => main.OwnedWindows.OfType<AddLinksDialog>().Any(d => d.IsVisible));
+            var browser = Assert.Single(main.OwnedWindows.OfType<AddLinksDialog>());
+            Assert.Equal(first, browser.LinksTextBox.Text);
+            var direct = new DataObject(DataFormats.UnicodeText, third);
+            direct.SetData("UniformResourceLocatorW", second);
+            DropLinks(browser.LinksTextBox, direct, preview: true);
+            Assert.Equal(first + "\r\n" + second, browser.LinksTextBox.Text);
+            browser.AppendText(first + "\r\n" + third, skipExistingLinks: true);
+            Assert.Equal(first + "\r\n" + second + "\r\n" + third, browser.LinksTextBox.Text);
+            browser.DialogResult = false;
+            await IdleAsync();
+            Assert.Empty(model.Packages);
+        }
+        var initial = new DataObject(DataFormats.UnicodeText, route == "new" ? input : north);
+        string file = Path.Combine(root, "links.txt");
+        byte[] bytes = System.Text.Encoding.UTF8.GetBytes(north);
+        if (route == "append")
+        {
+            File.WriteAllBytes(file, bytes);
+            initial = new DataObject(DataFormats.FileDrop, new[] { file });
+            initial.SetData(DataFormats.UnicodeText, "links.txt");
+        }
+        DropLinks(list.ScrollViewer!, initial);
+        await UntilAsync(() => main.OwnedWindows.OfType<AddLinksDialog>().Any(d => d.IsVisible));
+        var dialog = Assert.Single(main.OwnedWindows.OfType<AddLinksDialog>());
+        if (route != "new")
+        {
+            Assert.Equal(route == "append" ? north + Environment.NewLine : north, dialog.LinksTextBox.Text);
+            if (route == "append") Assert.Equal(bytes, File.ReadAllBytes(file));
+            var more = new DataObject();
+            more.SetData(DataFormats.Text, south, autoConvert: false);
+            if (route == "open") DropLinks(dialog.LinksTextBox, more, preview: true);
+            else DropLinks(main, more);
+            await IdleAsync();
+            Assert.Same(dialog, Assert.Single(main.OwnedWindows.OfType<AddLinksDialog>()));
+        }
+        Assert.Empty(dialog.CustomPackageName);
+        Invoke(dialog.AddButton);
+        await UntilAsync(() => !dialog.IsVisible && model.Packages.Count > 0 && !model.IsAnalyzingMetadata);
+        Assert.Collection(model.Packages,
+            p => Assert.Equal(("North Collection", first), (p.Name, Assert.Single(p.Items).OriginalUrl)),
+            p => Assert.Equal(("South Collection", second), (p.Name, Assert.Single(p.Items).OriginalUrl)));
+        Assert.Equal(input, dialog.EnteredText);
+        var target = model.Packages[0];
+        target.IsExpanded = route == "open";
+        await IdleAsync();
+        var row = Assert.Single(Descendants<Border>(main), b => target.IsExpanded
+            ? b.Name == "ItemBorder" && ReferenceEquals(b.DataContext, target.Items[0])
+            : b.Name == "PackageBorder" && ReferenceEquals(b.DataContext, target));
+        DropLinks(row, new DataObject(DataFormats.UnicodeText, north + "\r\nOther Collection\r\n" + third));
+        await UntilAsync(() => target.Items.Count == 2 && !model.IsAnalyzingMetadata);
+        Assert.Empty(main.OwnedWindows.OfType<AddLinksDialog>());
+        Assert.Equal(2, model.Packages.Count);
+        Assert.Equal(new[] { first, third }, target.Items.Select(i => i.OriginalUrl));
+        Assert.Equal(second, Assert.Single(model.Packages[1].Items).OriginalUrl);
+        using var storage = new DownloadPersistenceService(Path.Combine(root, "dropped.json"));
+        storage.SaveDownloads(model.Packages, sync: true);
+        var restored = storage.LoadDownloads();
+        Assert.Equal(new[] { "North Collection", "South Collection" }, restored.Select(p => p.Name));
+        Assert.Equal(new[] { first, third, second }, restored.SelectMany(p => p.Items).Select(i => i.OriginalUrl));
+        Assert.All(restored, p => Assert.All(p.Items, item =>
+            Assert.Equal(Path.Combine(root, "downloads", p.Name, Path.GetFileName(item.OriginalUrl)), item.SaveFilePath)));
+    }
+
     private static async Task AppendArchiveAsync(MainWindow main, DownloadPackage package, bool drop)
     {
         QueueManager.Instance.StopQueue();
@@ -527,11 +632,7 @@ internal static partial class WindowDownloadFlowWorker
             ReferenceEquals(border.DataContext, package));
         if (drop)
         {
-            var args = (DragEventArgs)Activator.CreateInstance(typeof(DragEventArgs), BindingFlags.Instance | BindingFlags.NonPublic,
-                null, [new DataObject(DataFormats.UnicodeText, url), DragDropKeyStates.None, DragDropEffects.Copy, row, new Point()], null)!;
-            args.RoutedEvent = DragDrop.DropEvent;
-            row.RaiseEvent(args);
-            Assert.True(args.Handled);
+            DropLinks(row, new DataObject(DataFormats.UnicodeText, url));
         }
         else
         {

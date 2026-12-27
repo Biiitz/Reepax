@@ -28,6 +28,13 @@ public sealed class WindowDownloadFlowTests
         => await RunWindowWorkerAsync(language, "--clipboard-window-worker", "Clipboard handoff passed");
 
     [Theory]
+    [InlineData("new", "de")]
+    [InlineData("open", "en")]
+    [InlineData("append", "de")]
+    public async Task MainWindow_DroppedHeadingsGroupFilesUnlessTargetingAPackage(string route, string language)
+        => await RunWindowWorkerAsync(language, "--drop-window-worker", "Link drop passed", extraArguments: [route]);
+
+    [Theory]
     [InlineData("en")]
     [InlineData("de")]
     public async Task MainWindow_RenameAndDeleteFollowActiveKeyboardShortcuts(string language)

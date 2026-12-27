@@ -1,7 +1,6 @@
 using System.IO;
 using System.Windows;
 using Reepax.Models;
-using Reepax.Services.Extractor;
 using Reepax.Services.Storage;
 using Reepax.ViewModels;
 using Reepax.Views;
@@ -40,9 +39,7 @@ public partial class MainWindow
             return;
         }
 
-        if (e.Data.GetDataPresent(DataFormats.Text) ||
-            e.Data.GetDataPresent(DataFormats.UnicodeText) ||
-            e.Data.GetDataPresent(DataFormats.FileDrop))
+        if (IsExternalDropData(e.Data))
         {
             e.Effects = DragDropEffects.Copy;
             e.Handled = true;
@@ -108,9 +105,7 @@ public partial class MainWindow
             return;
         }
 
-        if (e.Data.GetDataPresent(DataFormats.Text) ||
-            e.Data.GetDataPresent(DataFormats.UnicodeText) ||
-            e.Data.GetDataPresent(DataFormats.FileDrop))
+        if (IsExternalDropData(e.Data))
         {
             e.Effects = DragDropEffects.Copy;
             e.Handled = true;
@@ -136,13 +131,7 @@ public partial class MainWindow
         if (data.GetDataPresent("Reepax.DownloadPackage") || data.GetDataPresent("Reepax.DownloadItem"))
             return false;
 
-        return data.GetDataPresent(DataFormats.Text) ||
-               data.GetDataPresent(DataFormats.UnicodeText) ||
-               data.GetDataPresent(DataFormats.Html) ||
-               data.GetDataPresent("UniformResourceLocatorW") ||
-               data.GetDataPresent("UniformResourceLocator") ||
-               data.GetDataPresent("text/x-moz-url") ||
-               data.GetDataPresent(DataFormats.FileDrop);
+        return AddLinksDialog.IsDropDataSupported(data);
     }
 
     private void ProcessExternalDrop(DragEventArgs e, DownloadPackage? targetPackage = null)
@@ -158,27 +147,10 @@ public partial class MainWindow
 
         try
         {
-            // Extract destination URLs directly (handles HTML anchor hrefs, UniformResourceLocatorW, etc.)
-            var extractedUrls = LinkExtractor.ExtractUrlsFromDataObject(e.Data);
-            if (extractedUrls.Count > 0)
-            {
-                droppedText = string.Join(Environment.NewLine, extractedUrls);
-            }
-            else if (e.Data.GetDataPresent(DataFormats.FileDrop))
-            {
-                if (e.Data.GetData(DataFormats.FileDrop) is string[] files && files.Length > 0)
-                {
-                    droppedFiles = files;
-                }
-            }
-            else if (e.Data.GetDataPresent(DataFormats.Text))
-            {
-                droppedText = e.Data.GetData(DataFormats.Text) as string;
-            }
-            else if (e.Data.GetDataPresent(DataFormats.UnicodeText))
-            {
-                droppedText = e.Data.GetData(DataFormats.UnicodeText) as string;
-            }
+            bool hasFiles = e.Data.GetDataPresent(DataFormats.FileDrop);
+            droppedText = AddLinksDialog.GetInputText(e.Data, requireLink: hasFiles);
+            if (droppedText == null && hasFiles)
+                droppedFiles = e.Data.GetData(DataFormats.FileDrop) as string[];
         }
         catch (Exception ex)
         {

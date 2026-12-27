@@ -206,12 +206,12 @@ public partial class AddLinksDialog : Window
 
         try
         {
-            return GetClipboardInput(_readClipboardData(), requireLink: true) ?? string.Empty;
+            return GetInputText(_readClipboardData(), requireLink: true) ?? string.Empty;
         }
         catch { return string.Empty; }
     }
 
-    private static string? GetClipboardInput(IDataObject? data, bool requireLink = false)
+    internal static string? GetInputText(IDataObject? data, bool requireLink = false)
     {
         if (data == null) return null;
 
@@ -219,7 +219,7 @@ public partial class AddLinksDialog : Window
         if (urls.Count > 0)
             return string.Join(Environment.NewLine, urls);
 
-        // Keep headings and existing package URLs intact. Only automatic prefill needs a link.
+        // Plain text carries package headings and existing URLs that a URL list would lose.
         var text = data.GetData(DataFormats.UnicodeText) as string;
         if (string.IsNullOrWhiteSpace(text))
             text = data.GetData(DataFormats.Text) as string;
@@ -234,14 +234,14 @@ public partial class AddLinksDialog : Window
     {
         try
         {
-            var text = GetClipboardInput(e.DataObject);
+            var text = GetInputText(e.DataObject);
             if (text != null)
                 e.DataObject = new DataObject(DataFormats.UnicodeText, text);
         }
         catch { }
     }
 
-    private static bool IsDropDataSupported(IDataObject? data)
+    internal static bool IsDropDataSupported(IDataObject? data)
     {
         if (data == null) return false;
         return data.GetDataPresent(DataFormats.Html) ||
@@ -278,10 +278,12 @@ public partial class AddLinksDialog : Window
 
         e.Handled = true;
 
-        var urls = LinkExtractor.ExtractUrlsFromDataObject(e.Data);
-        if (urls.Count > 0)
+        string? input;
+        try { input = GetInputText(e.Data, requireLink: true); }
+        catch (ExternalException) { input = null; }
+        if (input != null)
         {
-            AppendText(string.Join(Environment.NewLine, urls));
+            AppendText(input);
             return;
         }
 
@@ -444,21 +446,23 @@ public partial class AddLinksDialog : Window
         if (string.IsNullOrWhiteSpace(text))
             return;
 
-        var extracted = LinkExtractor.ExtractLinks(text, fileHostersOnly: true);
-        if (extracted.Count == 0)
-            extracted = LinkExtractor.ExtractLinks(text, fileHostersOnly: false);
-
+        string normalized;
         if (skipExistingLinks)
         {
+            var extracted = LinkExtractor.ExtractLinks(text, fileHostersOnly: true);
+            if (extracted.Count == 0)
+                extracted = LinkExtractor.ExtractLinks(text, fileHostersOnly: false);
+
             var existing = new HashSet<string>(LinkExtractor.ExtractLinks(LinksTextBox.Text, fileHostersOnly: false)
                 .Select(link => link.Url), DownloadUrlComparer.Instance);
             extracted.RemoveAll(link => !existing.Add(link.Url));
             if (extracted.Count == 0) return;
+            normalized = string.Join(Environment.NewLine, extracted.Select(l => l.Url));
         }
-
-        var normalized = extracted.Count > 0
-            ? string.Join(Environment.NewLine, extracted.Select(l => l.Url))
-            : LinkExtractor.NormalizeInputText(text);
+        else
+        {
+            normalized = LinkExtractor.NormalizeInputText(text);
+        }
 
         if (string.IsNullOrWhiteSpace(normalized))
             return;
@@ -567,7 +571,7 @@ public partial class AddLinksDialog : Window
     {
         try
         {
-            var text = GetClipboardInput(_readClipboardData());
+            var text = GetInputText(_readClipboardData());
             if (text != null)
                 LinksTextBox.Text = text;
         }
