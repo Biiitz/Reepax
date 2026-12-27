@@ -28,6 +28,7 @@ public partial class AddLinksDialog : Window
 
     private bool _isPackageNameUserEdited;
     private bool _isUpdatingPackageNameInternally;
+    private bool _closed;
 
     private readonly DownloadPackage? _editingPackage;
     private readonly bool _isAddingLinksToExisting;
@@ -543,6 +544,21 @@ public partial class AddLinksDialog : Window
             }
         }
 
+        UpdateDriveRecommendation();
+        AddButton.IsEnabled = links.Count > 0;
+    }
+
+    private void OnDriveTypeDetected(string driveLetter, DriveStorageType type)
+    {
+        // The user may have changed the destination while detection was running.
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (!_closed) UpdateDriveRecommendation();
+        });
+    }
+
+    private void UpdateDriveRecommendation()
+    {
         var downloadDir = DownloadPathTextBox.Text;
         if (string.IsNullOrWhiteSpace(downloadDir))
         {
@@ -553,18 +569,8 @@ public partial class AddLinksDialog : Window
             }
         }
 
-        // Hardware recommendation for low-resource extraction
         var isLowResourceRecommended = DriveHardwareDetector.IsLowResourceRecommended(downloadDir);
         RecommendedText.Visibility = isLowResourceRecommended ? Visibility.Visible : Visibility.Collapsed;
-
-        if (links.Count > 0)
-        {
-            AddButton.IsEnabled = true;
-        }
-        else
-        {
-            AddButton.IsEnabled = false;
-        }
     }
 
     private void PasteClipboard_Click(object sender, RoutedEventArgs e)
@@ -602,6 +608,8 @@ public partial class AddLinksDialog : Window
         base.OnSourceInitialized(e);
         ThemeService.ApplyDarkTitleBar(this, ThemeService.Instance.IsDarkMode);
         ThemeService.Instance.ThemeChanged += UpdateTitleBarTheme;
+        DriveHardwareDetector.DriveTypeDetected += OnDriveTypeDetected;
+        UpdateDriveRecommendation();
 
         try
         {
@@ -667,6 +675,8 @@ public partial class AddLinksDialog : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        _closed = true;
+        DriveHardwareDetector.DriveTypeDetected -= OnDriveTypeDetected;
         base.OnClosed(e);
         ThemeService.Instance.ThemeChanged -= UpdateTitleBarTheme;
     }
