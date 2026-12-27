@@ -50,7 +50,7 @@ public partial class MainWindow
                     await ViewModel.ChangeContextDownloadPathsAsync(package, ChooseDownloadDestination, includeSelectedPackages: false);
                     break;
                 case PackageDoubleClickAction.CreateInstallFolder:
-                    ShowCreateInstallFolderDialog(package);
+                    await ShowCreateInstallFolderDialogAsync(package);
                     break;
                 case PackageDoubleClickAction.EditPackage:
                     await ShowEditPackageDialogAsync(package);

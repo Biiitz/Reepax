@@ -25,10 +25,29 @@ public enum GameInstallFolderStatus
 /// <summary>
 /// Result of folder creation.
 /// </summary>
-public record GameInstallFolderResult(GameInstallFolderStatus Status, string? Path, string? ErrorMessage = null);
+public record GameInstallFolderResult(GameInstallFolderStatus Status, string? Path, string? ErrorMessage = null,
+    bool PathCopied = false)
+{
+    private bool AlreadyExisted => Status == GameInstallFolderStatus.AlreadyExists;
+    private string CopyNotice => PathCopied
+        ? Loc.Get("GameInstallFolder_PathCopied")
+        : Loc.Get("GameInstallFolder_PathNotCopied");
+
+    internal string StatusMessage => AlreadyExisted
+        ? Loc.Format("Status_GameInstallFolderExists", Path!, CopyNotice)
+        : Loc.Format("Status_GameInstallFolderCreated", Path!, CopyNotice);
+
+    internal string DialogTitle => AlreadyExisted
+        ? Loc.Get("Dialog_GameInstallFolderExistsTitle")
+        : Loc.Get("Dialog_GameInstallFolderCreatedTitle");
+
+    internal string DialogMessage => AlreadyExisted
+        ? Loc.Format("Dialog_GameInstallFolderExistsMessage", Path!, CopyNotice)
+        : Loc.Format("Dialog_GameInstallFolderCreatedMessage", Path!, CopyNotice);
+}
 
 /// <summary>
-/// Service for automatic and manual creation of game installation folders
+/// Service for manual creation of game installation folders
 /// and copying the directory path to the Windows clipboard (e.g. for setup.exe).
 /// </summary>
 public static class GameInstallFolderService
@@ -171,11 +190,18 @@ public static class GameInstallFolderService
     /// Creates or validates the target folder for the game and copies the full path to the clipboard.
     /// Accurately detects whether the folder was newly created or already existed.
     /// </summary>
-    public static GameInstallFolderResult CreateOrValidateGameInstallFolder(DownloadPackage package, string? customBaseDir = null)
+    public static Task<GameInstallFolderResult> CreateOrValidateGameInstallFolderAsync(DownloadPackage package, string? customBaseDir = null)
+        => CreateOrValidateGameInstallFolderAsync(package, customBaseDir,
+            DownloadPersistenceService.IsTestEnvironment ? null : InstallFolderClipboard.Instance, Task.Delay);
+
+    internal static async Task<GameInstallFolderResult> CreateOrValidateGameInstallFolderAsync(
+        DownloadPackage package, string? customBaseDir, IInstallFolderClipboard? clipboard, Func<int, Task> delay)
     {
         if (package == null)
             return new GameInstallFolderResult(GameInstallFolderStatus.Failed, null, "No package specified");
 
+        string targetPath;
+        bool alreadyExists;
         try
         {
             var gameName = GetGameInstallName(package);
@@ -188,52 +214,46 @@ public static class GameInstallFolderService
                 Directory.CreateDirectory(baseDir);
             }
 
-            var targetPath = Path.Combine(baseDir, gameName);
-            bool alreadyExists = Directory.Exists(targetPath);
+            targetPath = Path.Combine(baseDir, gameName);
+            alreadyExists = Directory.Exists(targetPath);
 
             if (!alreadyExists)
             {
                 Directory.CreateDirectory(targetPath);
             }
 
-            // Copy to clipboard (unless in a pure headless test environment)
-            if (!DownloadPersistenceService.IsTestEnvironment)
-            {
-                CopyToClipboard(targetPath);
-            }
-
             AppLogger.Info($"[GameInstallFolderService] {(alreadyExists ? "Folder already exists" : "Folder newly created")}: '{targetPath}' for package '{package.Name}'");
-
-            return new GameInstallFolderResult(
-                alreadyExists ? GameInstallFolderStatus.AlreadyExists : GameInstallFolderStatus.Created,
-                targetPath);
         }
         catch (Exception ex)
         {
             AppLogger.Error($"[GameInstallFolderService] Error creating game installation folder for '{package.Name}'", ex);
             return new GameInstallFolderResult(GameInstallFolderStatus.Failed, null, ex.Message);
         }
+
+        bool copied = clipboard != null && await CopyToClipboardAsync(targetPath, clipboard, delay);
+        return new GameInstallFolderResult(
+            alreadyExists ? GameInstallFolderStatus.AlreadyExists : GameInstallFolderStatus.Created,
+            targetPath, PathCopied: copied);
     }
 
     /// <summary>
     /// Creates the game installation target folder and copies the full path to clipboard.
     /// </summary>
-    public static string? CreateAndCopyGameInstallFolder(DownloadPackage package, bool showNotification = true)
+    public static async Task<string?> CreateAndCopyGameInstallFolderAsync(DownloadPackage package, bool showNotification = true)
     {
         if (package == null)
             return null;
 
-        var result = CreateOrValidateGameInstallFolder(package);
+        var result = await CreateOrValidateGameInstallFolderAsync(package);
         if (result.Status is GameInstallFolderStatus.Created or GameInstallFolderStatus.AlreadyExists)
         {
             if (showNotification && !string.IsNullOrWhiteSpace(result.Path))
             {
-                var msg = Loc.Format("Status_GameInstallFolderCreated", result.Path);
                 SafeInvoke(() =>
                 {
                     if (Application.Current?.MainWindow?.DataContext is ViewModels.MainViewModel vm)
                     {
-                        vm.StatusSummary = msg;
+                        vm.StatusSummary = result.StatusMessage;
                     }
                 });
             }
@@ -243,42 +263,32 @@ public static class GameInstallFolderService
         return null;
     }
 
-    /// <summary>
-    /// Robustly copies text to the Windows clipboard with retries.
-    /// </summary>
-    public static bool CopyToClipboard(string text)
+    private static long _copyRequest;
+
+    private static async Task<bool> CopyToClipboardAsync(string text, IInstallFolderClipboard clipboard, Func<int, Task> delay)
     {
-        if (string.IsNullOrWhiteSpace(text))
-            return false;
-
-        bool success = false;
-        Action copyAction = () =>
-        {
-            for (int attempt = 0; attempt < 5; attempt++)
-            {
-                try
-                {
-                    Clipboard.SetText(text);
-                    success = true;
-                    break;
-                }
-                catch
-                {
-                    Thread.Sleep(40);
-                }
-            }
-        };
-
+        long request = Interlocked.Increment(ref _copyRequest);
         try
         {
-            var app = Application.Current;
-            if (app?.Dispatcher != null && !app.Dispatcher.CheckAccess())
+            uint sequence = clipboard.Sequence;
+            const int maxAttempts = 5;
+            for (int attempt = 1; attempt <= maxAttempts; attempt++)
             {
-                app.Dispatcher.Invoke(copyAction);
-            }
-            else
-            {
-                copyAction();
+                if (request != Volatile.Read(ref _copyRequest) || clipboard.Sequence != sequence)
+                    return false;
+
+                if (clipboard.TryOpen())
+                {
+                    try
+                    {
+                        // Check again under the clipboard lock, before replacing anything.
+                        return request == Volatile.Read(ref _copyRequest) && clipboard.Sequence == sequence &&
+                            clipboard.SetText(text);
+                    }
+                    finally { clipboard.Close(); }
+                }
+
+                if (attempt < maxAttempts) await delay(40);
             }
         }
         catch (Exception ex)
@@ -286,7 +296,7 @@ public static class GameInstallFolderService
             AppLogger.Warn("[GameInstallFolderService] Could not set clipboard text", ex);
         }
 
-        return success;
+        return false;
     }
 
     private static void SafeInvoke(Action action)

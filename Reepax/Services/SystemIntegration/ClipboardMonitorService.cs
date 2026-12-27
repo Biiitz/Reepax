@@ -31,7 +31,7 @@ public sealed class ClipboardMonitorService : IDisposable
     private static extern bool RemoveClipboardFormatListener(IntPtr hwnd);
 
     [DllImport("user32.dll")]
-    private static extern uint GetClipboardSequenceNumber();
+    internal static extern uint GetClipboardSequenceNumber();
 
     private IntPtr _hwnd = IntPtr.Zero;
     private bool _isListening;

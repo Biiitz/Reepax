@@ -337,14 +337,14 @@ public partial class MainWindow
         return dialog.ShowDialog(this) == true ? dialog.FolderName : null;
     }
 
-    private void CreateGameInstallFolder_MenuItem_Click(object sender, RoutedEventArgs e)
+    private async void CreateGameInstallFolder_MenuItem_Click(object sender, RoutedEventArgs e)
     {
         var package = GetPackageFromSender(sender);
         if (package == null) return;
-        ShowCreateInstallFolderDialog(package);
+        await ShowCreateInstallFolderDialogAsync(package);
     }
 
-    private void ShowCreateInstallFolderDialog(DownloadPackage package)
+    private async Task ShowCreateInstallFolderDialogAsync(DownloadPackage package)
     {
         var dialog = new Microsoft.Win32.OpenFolderDialog
         {
@@ -355,29 +355,14 @@ public partial class MainWindow
         if (dialog.ShowDialog(this) != true || string.IsNullOrWhiteSpace(dialog.FolderName))
             return;
 
-        var result = GameInstallFolderService.CreateOrValidateGameInstallFolder(package, dialog.FolderName);
+        var result = await GameInstallFolderService.CreateOrValidateGameInstallFolderAsync(package, dialog.FolderName);
+        if (_isClosed) return;
 
-        if (result.Status == GameInstallFolderStatus.AlreadyExists)
+        if (result.Status is GameInstallFolderStatus.Created or GameInstallFolderStatus.AlreadyExists)
         {
-            var pathStr = result.Path ?? string.Empty;
-            ViewModel.StatusSummary = Loc.Format("Status_GameInstallFolderCreated", pathStr);
-            MessageBox.Show(
-                this,
-                Loc.Format("Dialog_GameInstallFolderExistsMessage", pathStr),
-                Loc.Get("Dialog_GameInstallFolderExistsTitle"),
-                MessageBoxButton.OK,
-                MessageBoxImage.Information);
-        }
-        else if (result.Status == GameInstallFolderStatus.Created)
-        {
-            var pathStr = result.Path ?? string.Empty;
-            ViewModel.StatusSummary = Loc.Format("Status_GameInstallFolderCreated", pathStr);
-            MessageBox.Show(
-                this,
-                Loc.Format("Dialog_GameInstallFolderCreatedMessage", pathStr),
-                Loc.Get("Dialog_GameInstallFolderCreatedTitle"),
-                MessageBoxButton.OK,
-                MessageBoxImage.Information);
+            ViewModel.StatusSummary = result.StatusMessage;
+            MessageBox.Show(this, result.DialogMessage, result.DialogTitle, MessageBoxButton.OK,
+                result.PathCopied ? MessageBoxImage.Information : MessageBoxImage.Warning);
         }
         else if (result.Status == GameInstallFolderStatus.Failed)
         {

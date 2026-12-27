@@ -546,15 +546,15 @@ public partial class MainViewModel
     }
 
     [RelayCommand]
-    public void CreateGameInstallFolderForPackage(DownloadPackage? package)
+    public async Task CreateGameInstallFolderForPackage(DownloadPackage? package)
     {
         var pkg = package ?? SelectedPackage;
         if (pkg == null) return;
 
-        var targetDir = GameInstallFolderService.CreateAndCopyGameInstallFolder(pkg, showNotification: true);
-        if (!string.IsNullOrWhiteSpace(targetDir))
+        var result = await GameInstallFolderService.CreateOrValidateGameInstallFolderAsync(pkg);
+        if (result.Status is GameInstallFolderStatus.Created or GameInstallFolderStatus.AlreadyExists)
         {
-            StatusSummary = Loc.Format("Status_GameInstallFolderCreated", targetDir);
+            StatusSummary = result.StatusMessage;
         }
     }
 
