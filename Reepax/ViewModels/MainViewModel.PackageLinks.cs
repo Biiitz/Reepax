@@ -116,7 +116,7 @@ public partial class MainViewModel
         RecalculateGlobalStats();
         StatusSummary = page == null
             ? Loc.Format("Status_LinksAddedResolvingSizes", extracted.Count)
-            : Loc.Format("Status_PackageUpdated", page.DirectDownload == null ? page.PageTitle : newPackages[0].Name);
+            : Loc.Format("Status_PackageUpdated", newPackages[0].Name);
         return newPackages;
     }
 
@@ -454,8 +454,7 @@ public partial class MainViewModel
     }
 
     /// <summary>
-    /// Loads a web page, extracts download links, and creates
-    /// a new package named after the page title.
+    /// Loads a web page and uses its title as the fallback package name.
     /// The UI is locked via <see cref="IsBusy"/> during the process.
     /// </summary>
     private async Task AddWebPagePackageAsync(
@@ -491,9 +490,21 @@ public partial class MainViewModel
                 return;
             }
 
+            if (result.DirectDownload == null)
+            {
+                if (string.IsNullOrWhiteSpace(customPackageName))
+                    customPackageName = result.PageTitle;
+                else if (UpdateDetector.IsUpdate(result.PageTitle))
+                {
+                    // Keep title-only update detection when the user supplies a different name.
+                    foreach (var link in result.Links)
+                        link.ContextTitle ??= result.PageTitle;
+                }
+            }
+
             using var pathLease = await PackagePathOperationGate.Instance.EnterAsync();
             packagesToAnalyze = AddLinkPackages(result.DirectDownload is { } direct ? [direct] : result.Links,
-                result.DirectDownload == null ? result.PageTitle : customPackageName, autoExtractArchives,
+                customPackageName, autoExtractArchives,
                 lowResourceExtraction, customDownloadDir, deleteArchiveAfterExtraction, moveArchiveToRecycleBin,
                 autoResolveHostLinks, result);
         }

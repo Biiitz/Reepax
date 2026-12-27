@@ -296,6 +296,73 @@ public sealed class DownloadUrlIdentityTests
         }
     }
 
+    [Theory]
+    [InlineData("Example page", "My collection", "My collection", true)]
+    [InlineData("Example page", "", "Example page", true)]
+    [InlineData("Example page", "   ", "Example page", true)]
+    [InlineData("Example page", "My/collection", "My_collection", true)]
+    [InlineData("Example update", "My collection", "My collection - Updates", false)]
+    [InlineData(null, "My collection", "My collection", true)]
+    [InlineData(null, "", "Sample", true)]
+    public async Task AddLinksFromText_WebImportKeepsPackageNameAndTargetsAcrossReload(
+        string? title, string customName, string expectedName, bool expectedAutomatic)
+    {
+        using var directory = new IsolatedDownloads();
+        bool direct = title == null;
+        var files = new Dictionary<string, byte[]> { ["files/Sample.bin"] = [5, 6, 7], ["files/extra.zip"] = [11, 12] };
+        await using var source = new PipelineHttpSource(files,
+            responseHeaders: direct ? new Dictionary<string, string> { ["Content-Disposition"] = "attachment; filename=Sample.bin" } : null,
+            contentType: name => !direct && name == "page" ? "text/html" : "application/octet-stream");
+        string page = source.Url("page");
+        string sample = source.Url("files/Sample.bin"), extra = source.Url("files/extra.zip");
+        files["page"] = direct ? files["files/Sample.bin"] : Encoding.UTF8.GetBytes(
+            $"<title>{title}</title><a href=\"{sample}\">Sample.bin</a><a href=\"{extra}\">extra.zip</a>");
+        var hoster = new HosterInfo { Name = "fixture", DisplayName = "Fixture",
+            DomainPattern = "^" + System.Text.RegularExpressions.Regex.Escape(source.Url("files/")) };
+        string folder = Directory.CreateDirectory(Path.Combine(directory.Root, expectedName)).FullName;
+        string occupied = Path.Combine(folder, "Sample.bin");
+        byte[] foreign = [31, 41, 59];
+        File.WriteAllBytes(occupied, foreign);
+        using var client = new HttpClient();
+        var model = new MainViewModel { MetadataResolver = new LinkMetadataResolverService(client) };
+        HosterInfo.KnownHosters.Add(hoster);
+        try
+        {
+            model.AddLinksFromText(page, customName, customDownloadDir: directory.Root, autoResolveHostLinks: true);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            while (model.IsBusy) await Task.Delay(20, timeout.Token);
+            var package = Assert.Single(model.Packages);
+            await model.ResolvePackageSizesAsync([package]).WaitAsync(timeout.Token);
+            CheckPackage(package);
+            Assert.Equal(Loc.Format("Status_PackageUpdated", expectedName), model.StatusSummary);
+
+            using var storage = new DownloadPersistenceService(Path.Combine(directory.Root, "downloads.json"));
+            storage.SaveDownloads(model.Packages, sync: true);
+            var restored = Assert.Single(storage.LoadDownloads());
+            CheckPackage(restored);
+            Assert.Equal(package.Items.Select(item => item.Id), restored.Items.Select(item => item.Id));
+            Assert.Equal(foreign, File.ReadAllBytes(occupied));
+        }
+        finally { HosterInfo.KnownHosters.Remove(hoster); }
+
+        void CheckPackage(DownloadPackage package)
+        {
+            Assert.Equal(expectedName, package.Name);
+            Assert.Equal(folder, package.SaveDirectory);
+            Assert.Equal(expectedAutomatic, package.AutoResolveHostLinks);
+            Assert.Equal(!direct || customName.Length > 0, package.IsCustomName);
+            Assert.Equal(direct ? new[] { page } : new[] { sample, extra }, package.Items.Select(item => item.OriginalUrl));
+            Assert.Equal(Path.Combine(folder, "Sample_1.bin"), package.Items[0].SaveFilePath);
+            Assert.Equal(3, package.Items[0].TotalBytes);
+            if (direct) Assert.Equal(page, package.Items[0].DirectDownloadUrl);
+            else
+            {
+                Assert.Equal(Path.Combine(folder, "extra.zip"), package.Items[1].SaveFilePath);
+                Assert.Equal(2, package.Items[1].TotalBytes);
+            }
+        }
+    }
+
     [Fact]
     public async Task AddLinksFromText_SameFileNamePreservesBothLocalDownloadsAcrossReload()
     {
