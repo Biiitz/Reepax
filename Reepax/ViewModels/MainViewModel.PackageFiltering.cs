@@ -70,17 +70,9 @@ public partial class MainViewModel
     public void RefreshRootPackages()
     {
         _itemSearchMatches.Clear();
+        SortChangedItemLists(Packages);
         var roots = Packages.Where(p => !p.IsClipped && MatchesFilter(p)).ToList();
         SynchronizeRootPackages(roots);
-
-        if (!string.IsNullOrEmpty(SortColumn) && SortDirection.HasValue)
-        {
-            foreach (var pkg in Packages)
-            {
-                var sortedItems = SortItems(pkg.Items.ToList(), SortColumn, SortDirection.Value);
-                SyncItemOrder(pkg, sortedItems);
-            }
-        }
 
         OnPropertyChanged(nameof(HasDownloads));
         OnPropertyChanged(nameof(IsDownloadsEmpty));

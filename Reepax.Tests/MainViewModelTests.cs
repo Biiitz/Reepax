@@ -29,6 +29,7 @@ public class MainViewModelTests
         private readonly DownloadPackage[] _previous;
         private readonly bool _wasRunning;
         private readonly MainViewModel _model;
+        internal MainViewModel Model => _model;
 
         internal LinkImportFixture()
         {
@@ -808,6 +809,39 @@ https://rapidgator.net/file/182937105
         await import.AddToAsync(package, "https://example.invalid/Example.Update.zip");
         Assert.Equal(2, package.Items.Count);
         Assert.False(package.AutoResolveHostLinks);
+    }
+
+    [Fact]
+    public async Task AddLinksToPackage_KeepsHiddenFilesSortedAcrossAppendEditAndReset()
+    {
+        await using var import = new LinkImportFixture();
+        var model = import.Model;
+        var package = await import.AddAsync("https://example.invalid/third.zip");
+        var original = Assert.Single(package.Items);
+        try
+        {
+            model.ToggleColumnSort("Name");
+            model.SearchFilterText = "no match";
+            await import.AddToAsync(package, "https://example.invalid/second.zip");
+            Assert.Empty(model.RootPackages);
+            Assert.Same(original, package.Items[1]);
+            var second = package.Items[0];
+            string links = $"{original.OriginalUrl}\n{second.OriginalUrl}\nhttps://example.invalid/first.zip";
+            await model.EditPackageAsync(package, links, package.Name, package.SaveDirectory, false, false, false, false);
+            await model.ResolvePackageSizesAsync([package]).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Empty(model.RootPackages);
+            Assert.Equal(new[] { "first.zip", "second.zip", "third.zip" }, package.Items.Select(i => i.FileName));
+            var first = package.Items[0];
+            model.ClearSearchFilter();
+            Assert.Same(package, Assert.Single(model.RootPackages));
+            model.ClearColumnSort();
+            Assert.Equal(new[] { original, second, first }, package.Items);
+        }
+        finally
+        {
+            model.ClearSearchFilter();
+            model.ClearColumnSort();
+        }
     }
 
     [Fact]

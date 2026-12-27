@@ -209,6 +209,7 @@ public partial class MainViewModel
             return;
         package.AutoResolveHostLinks = !isUpdate && (autoResolveHostLinks ?? package.AutoResolveHostLinks);
         package.AppendLinks(newlyAddedItems);
+        SortChangedItemLists([package]);
         if (autoQueue) PostDownloadActionService.Instance.NotifyWorkStarted();
         RecalculateGlobalStats();
         StatusSummary = Loc.Format("Status_LinksAddedToPackage", added, package.Name);
@@ -431,6 +432,7 @@ public partial class MainViewModel
             package.Items.Remove(item);
         }
         package.AppendLinks(newlyAddedItems);
+        SortChangedItemLists([package]);
         if (autoQueue && newlyAddedItems.Count > 0) PostDownloadActionService.Instance.NotifyWorkStarted();
 
         if (package.AutoResolveHostLinks &&

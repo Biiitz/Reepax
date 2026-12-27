@@ -570,11 +570,27 @@ public partial class DownloadListVirtualizationTests
                     Assert.Same(retainedRow, list.Items[1]);
                     Assert.True(retainedFile.IsSelected);
                     Assert.Equal(offset, viewer.VerticalOffset, 3);
+
+                    model.ToggleColumnSort("Name");
+                    model.SelectedStatusFilter = DownloadStatusFilter.All;
+                    Layout(list);
+                    Assert.Same(leaving, Assert.IsType<DownloadListRow>(list.Items[^1]).Model);
+                    model.SearchFilterText = retainedFile.FileName;
+                    Layout(list);
+                    Assert.Same(retained, Assert.Single(model.RootPackages));
+                    Assert.Same(retainedRow, list.Items[1]);
+                    model.ClearSearchFilter();
+                    Layout(list);
+                    Assert.Same(retainedRow, list.Items[1]);
+                    Assert.True(retainedFile.IsSelected);
+                    Assert.Same(leaving, Assert.IsType<DownloadListRow>(list.Items[^1]).Model);
                 }
                 finally
                 {
                     source.RootVisual = null;
                     ((DownloadListView)list).Packages = null;
+                    model.ClearSearchFilter();
+                    model.ClearColumnSort();
                 }
             }
             finally

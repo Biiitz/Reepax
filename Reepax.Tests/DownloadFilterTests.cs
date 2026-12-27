@@ -544,6 +544,202 @@ public class DownloadFilterTests : IDisposable
     }
 
     [Fact]
+    public void FilterChanges_SkipItemOrderChecksForUnchangedLists()
+    {
+        var packages = Enumerable.Range(0, 100).Select(index =>
+        {
+            var package = new DownloadPackage { Name = $"Package {index:D2}", IsCustomName = true };
+            package.AddItems(Enumerable.Range(0, 100).Select(file =>
+                new ComparisonCountingItem { FileName = $"file-{file:D2}.bin" }));
+            return package;
+        }).ToArray();
+        foreach (var package in packages.Reverse()) _viewModel.Packages.Add(package);
+        var files = packages.SelectMany(p => p.Items).Cast<ComparisonCountingItem>().ToArray();
+        var selected = files[0];
+        selected.IsSelected = true;
+        foreach (var item in files) item.Comparisons = 0;
+        _viewModel.ToggleColumnSort("Name");
+        Assert.True(files.Sum(item => item.Comparisons) > 0);
+        foreach (var item in files) item.Comparisons = 0;
+
+        const string query = "zzzzz";
+        for (int length = 1; length <= query.Length; length++)
+        {
+            _viewModel.SearchFilterText = query[..length];
+            Assert.Empty(_viewModel.RootPackages);
+        }
+        int typing = files.Sum(item => item.Comparisons);
+        for (int length = query.Length - 1; length >= 0; length--)
+            _viewModel.SearchFilterText = query[..length];
+        int deleting = files.Sum(item => item.Comparisons) - typing;
+        Assert.Equal(packages, _viewModel.RootPackages);
+        _viewModel.SelectedStatusFilter = DownloadStatusFilter.Paused;
+        Assert.Empty(_viewModel.RootPackages);
+        _viewModel.SelectedStatusFilter = DownloadStatusFilter.All;
+        int status = files.Sum(item => item.Comparisons) - typing - deleting;
+
+        Assert.Equal(packages, _viewModel.RootPackages);
+        Assert.Same(selected, _viewModel.RootPackages[0].Items[0]);
+        Assert.True(selected.IsSelected);
+        Assert.Equal((0, 0, 0), (typing, deleting, status));
+    }
+
+    [Theory]
+    [InlineData("Hoster")]
+    [InlineData("Checksum")]
+    public void FilterChanges_RootOrderUsesTheSortedFirstFile(string column)
+    {
+        static DownloadItem File(char key) => new() { HosterName = key.ToString(), ExpectedChecksum = new string(key, 64) };
+        var first = new DownloadPackage { Name = "Sample 1" };
+        var second = new DownloadPackage { Name = "Sample 2" };
+        var c = File('c');
+        var a = File('a');
+        first.AddItems([c, a]);
+        second.Items.Add(File('b'));
+        _viewModel.Packages.Add(first);
+        _viewModel.Packages.Add(second);
+
+        _viewModel.ToggleColumnSort(column);
+        Assert.Equal(new[] { a, c }, first.Items);
+        Assert.Equal(new[] { first, second }, _viewModel.RootPackages);
+        int changes = 0;
+        _viewModel.RootPackages.CollectionChanged += (_, _) => changes++;
+        _viewModel.SearchFilterText = "S";
+        Assert.Equal(0, changes);
+
+        var added = File('0');
+        second.Items.Add(added);
+        _viewModel.SearchFilterText = "Sa";
+        Assert.Same(added, second.Items[0]);
+        Assert.Equal(new[] { second, first }, _viewModel.RootPackages);
+        Assert.Equal(1, changes);
+    }
+
+    [Theory]
+    [InlineData("Name")]
+    [InlineData("Actions")]
+    [InlineData("Hoster")]
+    [InlineData("SavePath")]
+    [InlineData("Size")]
+    [InlineData("Progress")]
+    [InlineData("Speed")]
+    [InlineData("Eta")]
+    [InlineData("Status")]
+    [InlineData("Duration")]
+    [InlineData("AddedDate")]
+    [InlineData("CompletedDate")]
+    [InlineData("Checksum")]
+    public void FilterChanges_OnlyReorderThePackageWithAChangedSortKey(string column)
+    {
+        var date = new DateTime(2026, 1, 1);
+        DownloadItem File() => new()
+        {
+            FileName = "b.bin", HosterName = "B", SaveFilePath = "b.bin", CreatedAt = date,
+            RemainingSeconds = 10, Status = DownloadStatus.Paused, ExpectedChecksum = "bb"
+        };
+        var first = File();
+        var second = File();
+        var changed = new DownloadPackage { Name = "Target", IsCustomName = true };
+        changed.AddItems([first, second]);
+        var other = new DownloadPackage { Name = "Other" };
+        var probe = new ComparisonCountingItem { FileName = "probe.bin" };
+        other.AddItems([probe, File()]);
+        _viewModel.Packages.Add(changed);
+        _viewModel.Packages.Add(other);
+        _viewModel.ToggleColumnSort(column);
+        Assert.Same(first, changed.Items[0]);
+        probe.Comparisons = 0;
+        probe.IsSelected = true;
+
+        switch (column)
+        {
+            case "Name": second.FileName = "a.bin"; break;
+            case "Actions": second.FileName = "z.bin"; break;
+            case "Hoster": second.HosterName = "A"; break;
+            case "SavePath": second.SaveFilePath = "a.bin"; break;
+            case "Size": second.TotalBytes = 10; break;
+            case "Progress": second.ProgressPercentage = 50; break;
+            case "Speed": second.SpeedBytesPerSecond = 10; break;
+            case "Eta": second.RemainingSeconds = 5; break;
+            case "Status": second.Status = DownloadStatus.Queued; break;
+            case "Duration": second.ElapsedDurationMs = 1000; break;
+            case "AddedDate": second.CreatedAt = date.AddDays(1); break;
+            case "CompletedDate": second.CompletedAt = date; break;
+            case "Checksum": second.CalculatedChecksum = "aa"; break;
+        }
+
+        _viewModel.SearchFilterText = "Target";
+        Assert.Same(changed, Assert.Single(_viewModel.RootPackages));
+        Assert.Equal(new[] { second, first }, changed.Items);
+        Assert.Equal(0, probe.Comparisons);
+        Assert.True(probe.IsSelected);
+    }
+
+    private sealed class ComparisonCountingItem : DownloadItem
+    {
+        public int Comparisons { get; set; }
+        public override bool Equals(object? other)
+        {
+            Comparisons++;
+            return ReferenceEquals(this, other);
+        }
+        public override int GetHashCode() => base.GetHashCode();
+    }
+
+    [Fact]
+    public void FilterChanges_TrackActiveDurationWithoutProgressNotifications()
+    {
+        var package = new DownloadPackage { Name = "Target" };
+        var paused = new DownloadItem { Status = DownloadStatus.Paused, ElapsedDurationMs = 600_000 };
+        var active = new DownloadItem { Status = DownloadStatus.Downloading, CurrentSessionStartedAt = DateTime.UtcNow };
+        package.AddItems([paused, active]);
+        _viewModel.Packages.Add(package);
+        _viewModel.ToggleColumnSort("Duration");
+        Assert.Same(paused, package.Items[0]);
+
+        active.CurrentSessionStartedAt = DateTime.UtcNow.AddMinutes(-20);
+        _viewModel.SearchFilterText = "Target";
+        Assert.Equal(new[] { active, paused }, package.Items);
+        active.Status = DownloadStatus.Paused;
+        _viewModel.ClearSearchFilter();
+        Assert.Equal(new[] { paused, active }, package.Items);
+    }
+
+    [Fact]
+    public void FilterChanges_SortNewAndRenamedFilesAndRestoreManualOrder()
+    {
+        var parent = new DownloadPackage { Name = "Parent" };
+        var child = new DownloadPackage { Name = "Child", IsCustomName = true };
+        var first = new DownloadItem { FileName = "a.bin", IsSelected = true, Status = DownloadStatus.Paused };
+        var second = new DownloadItem { FileName = "b.bin" };
+        child.AddItems([first, second]);
+        _viewModel.Packages.Add(parent);
+        _viewModel.Packages.Add(child);
+        _viewModel.ClipPackage(child, parent);
+        _viewModel.MoveItemBefore(second, first);
+        _viewModel.ToggleColumnSort("Name");
+        Assert.Equal(new[] { first, second }, child.Items);
+        _viewModel.SearchFilterText = "hidden";
+        Assert.Empty(_viewModel.RootPackages);
+
+        var added = new DownloadItem { FileName = "aa.bin" };
+        child.Items.Add(added);
+        _viewModel.SearchFilterText = "aa.bin";
+        Assert.Same(parent, Assert.Single(_viewModel.RootPackages));
+        Assert.Same(child, Assert.Single(parent.ClippedPackages));
+        Assert.Equal(new[] { first, added, second }, child.Items);
+        first.FileName = "z.bin";
+        _viewModel.SelectedStatusFilter = DownloadStatusFilter.Paused;
+        Assert.Equal(new[] { added, second, first }, child.Items);
+        Assert.Same(parent, Assert.Single(_viewModel.RootPackages));
+        Assert.True(first.IsSelected);
+
+        _viewModel.ClearSearchFilter();
+        _viewModel.ClearColumnSort();
+        Assert.Equal(new[] { second, first, added }, child.Items);
+    }
+
+    [Fact]
     public void Sorting_WithActiveFilter_MaintainsFilteredSubsetAndCorrectSortOrder()
     {
         // Arrange

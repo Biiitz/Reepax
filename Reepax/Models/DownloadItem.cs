@@ -282,7 +282,9 @@ public partial class DownloadItem : ObservableObject
     [System.Text.Json.Serialization.JsonIgnore]
     public bool IsTransferActive => Status == DownloadStatus.Downloading && CurrentSessionStartedAt.HasValue;
 
-    public DateTime CreatedAt { get; set; } = DateTime.Now;
+    [ObservableProperty]
+    private DateTime _createdAt = DateTime.Now;
+
     public int OriginalOrderIndex { get; set; }
     public long AddedOrderIndex { get; internal set; }
 

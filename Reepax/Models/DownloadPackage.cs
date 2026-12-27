@@ -639,6 +639,9 @@ public partial class DownloadPackage : ObservableObject
     }
 
     public ObservableCollection<DownloadItem> Items { get; } = new();
+    // The sort key can change on a worker while the UI thread is moving rows.
+    internal volatile string? ItemSortProperty;
+    internal ListSortDirection? SortedItemDirection { get; set; }
     private long _itemSearchRevision;
     internal long ItemSearchRevision => Interlocked.Read(ref _itemSearchRevision);
     private readonly HashSet<DownloadItem> _hookedItems = new();
@@ -656,6 +659,7 @@ public partial class DownloadPackage : ObservableObject
 
     private void Items_CollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
+        SortedItemDirection = null;
         Interlocked.Exchange(ref _itemsSnapshotDirty, 1);
         Interlocked.Exchange(ref _hosterNotificationsDirty, 1);
         if (e.Action != NotifyCollectionChangedAction.Move)
@@ -745,6 +749,10 @@ public partial class DownloadPackage : ObservableObject
         _isAggregatesDirty = true;
 
         bool allPropertiesChanged = string.IsNullOrEmpty(e.PropertyName);
+        if (ItemSortProperty is { } key && (allPropertiesChanged || e.PropertyName == key ||
+            (key == nameof(DownloadItem.Duration) && e.PropertyName == nameof(DownloadItem.Status))))
+            ItemSortProperty = null;
+
         if (allPropertiesChanged || e.PropertyName is nameof(DownloadItem.FileName) or nameof(DownloadItem.HosterName)
             or nameof(DownloadItem.OriginalUrl) or nameof(DownloadItem.DirectDownloadUrl))
             Interlocked.Increment(ref _itemSearchRevision);

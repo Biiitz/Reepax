@@ -116,20 +116,57 @@ public partial class MainViewModel
         }
     }
 
+    private static void EnsureOriginalItemOrder(DownloadPackage package)
+    {
+        int last = 0;
+        foreach (var item in package.Items)
+        {
+            if (item.OriginalOrderIndex == 0)
+                item.OriginalOrderIndex = ++last;
+            else
+                last = Math.Max(last, item.OriginalOrderIndex);
+        }
+    }
+
+    private void SortChangedItemLists(IEnumerable<DownloadPackage> packages)
+    {
+        if (string.IsNullOrEmpty(SortColumn) || SortDirection is not { } direction)
+            return;
+
+        string column = SortColumn;
+        string property = column switch
+        {
+            "Name" or "Actions" => nameof(DownloadItem.FileName),
+            "Hoster" => nameof(DownloadItem.HosterName),
+            "SavePath" => nameof(DownloadItem.SaveFilePath),
+            "Size" => nameof(DownloadItem.TotalBytes),
+            "Progress" => nameof(DownloadItem.ProgressPercentage),
+            "Speed" => nameof(DownloadItem.SpeedBytesPerSecond),
+            "Eta" => nameof(DownloadItem.RemainingSeconds),
+            "Status" => nameof(DownloadItem.Status),
+            "Duration" => nameof(DownloadItem.Duration),
+            "AddedDate" => nameof(DownloadItem.CreatedAt),
+            "CompletedDate" => nameof(DownloadItem.CompletedAt),
+            "Checksum" => nameof(DownloadItem.DisplayChecksum),
+            _ => column
+        };
+        foreach (var package in packages)
+        {
+            if (package.SortedItemDirection == direction && package.ItemSortProperty == property)
+                continue;
+
+            EnsureOriginalItemOrder(package);
+            package.SortedItemDirection = null;
+            package.ItemSortProperty = property;
+            SyncItemOrder(package, SortItems(package.Items.ToList(), column, direction));
+            // A running clock advances even without a property notification.
+            if (column != "Duration" || !package.Items.Any(item => item.IsTransferActive))
+                package.SortedItemDirection = direction;
+        }
+    }
+
     public void ApplyCurrentSort()
     {
-        // Ensure original item order indices are initialized
-        foreach (var pkg in Packages)
-        {
-            for (int i = 0; i < pkg.Items.Count; i++)
-            {
-                if (pkg.Items[i].OriginalOrderIndex == 0)
-                {
-                    pkg.Items[i].OriginalOrderIndex = i + 1;
-                }
-            }
-        }
-
         if (string.IsNullOrEmpty(SortColumn) || !SortDirection.HasValue)
         {
             // Restore natural queue order
@@ -139,6 +176,7 @@ public partial class MainViewModel
 
             foreach (var pkg in Packages)
             {
+                EnsureOriginalItemOrder(pkg);
                 var naturalItems = pkg.Items.OrderBy(i => i.OriginalOrderIndex).ThenBy(i => i.CreatedAt).ToList();
                 SyncItemOrder(pkg, naturalItems);
                 if (pkg.ClippedPackages.Count > 1)
@@ -153,16 +191,13 @@ public partial class MainViewModel
         string col = SortColumn;
         ListSortDirection dir = SortDirection.Value;
 
-        // 1. Sort RootPackages
+        // Hoster and checksum use the first file as the package key.
+        SortChangedItemLists(Packages);
         var sortedRoots = SortPackages(RootPackages.ToList(), col, dir);
         SyncOrder(RootPackages, sortedRoots);
 
-        // 2. Sort Items and ClippedPackages inside each package
         foreach (var pkg in Packages)
         {
-            var sortedItems = SortItems(pkg.Items.ToList(), col, dir);
-            SyncItemOrder(pkg, sortedItems);
-
             if (pkg.ClippedPackages.Count > 1)
             {
                 var sortedClipped = SortPackages(pkg.ClippedPackages.ToList(), col, dir);
