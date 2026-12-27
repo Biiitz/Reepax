@@ -32,6 +32,30 @@ public partial class ArchiveExtractionService
             StringComparer.OrdinalIgnoreCase.GetHashCode(group.BaseName));
     }
 
+    internal Func<string, bool> CreateArchiveMatcher(IEnumerable<string> primaryPaths)
+    {
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var groups = new HashSet<ArchiveVolumeGroup>(ArchiveVolumeGroupComparer.Instance);
+        foreach (string path in primaryPaths)
+        {
+            paths.Add(path);
+            var part = ReadArchivePart(path);
+            if (part.GroupKind != ArchivePartKind.Standalone)
+                groups.Add(new(Path.GetDirectoryName(path), part.BaseName, part.GroupKind));
+        }
+
+        return target =>
+        {
+            if (!IsArchiveFile(target)) return false;
+            if (paths.Contains(target)) return true;
+
+            // Only numbered volumes may match without an exact primary path.
+            var part = ReadArchivePart(target);
+            return part.Kind != ArchivePartKind.Standalone &&
+                groups.Contains(new(Path.GetDirectoryName(target), part.BaseName, part.Kind));
+        };
+    }
+
     private HashSet<Guid>? AdditionalExtractionInputs(DownloadPackage package)
     {
         if (!package.IsAdditionalExtraction || package.PreviousExtractionItems is not { } processed)

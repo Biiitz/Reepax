@@ -1,7 +1,10 @@
 using System.IO;
+using System.IO.Compression;
 using Reepax.Models;
 using Reepax.Services.Download;
 using Reepax.Services.Extractor;
+using Reepax.Services.Localization;
+using Reepax.Services.Verification;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -61,10 +64,71 @@ public sealed class PackageArchiveGroupingTests(ITestOutputHelper output)
         {
             var source = Assert.Single(sources, source => source.Path == primary);
             Assert.Equal(new[] { primary }.Concat(otherParts), source.Files);
+            var matches = service.CreateArchiveMatcher([primary]);
+            foreach (string path in paths)
+                Assert.Equal(service.ArePartOfSameArchive(primary, path), matches(path));
             Assert.Equal(paths.Where(candidate => service.ArePartOfSameArchive(primary, candidate))
                 .OrderBy(candidate => candidate, StringComparer.OrdinalIgnoreCase),
                 source.Files.OrderBy(path => path, StringComparer.OrdinalIgnoreCase));
         }
+    }
+
+    [Fact]
+    public void LoosePar2_MatchesOnlyExactArchivesAndTheirOwnVolumeFamilies()
+    {
+        var matches = ArchiveExtractionService.Instance.CreateArchiveMatcher(
+            [@"Data\Book.ZIP", @"Data\sound.r00", @"Data\set.part01.rar", @"Data\clip.7z.001", @"Data\solo.tar"]);
+        foreach (string path in new[] { @"data\BOOK.zip", @"DATA\book.z02", @"Data\sound.R03", @"data\SET.part2.rar",
+                     @"Data\clip.7Z.002", @"DATA\SOLO.TAR" })
+            Assert.True(matches(path), path);
+        foreach (string path in new[] { @"Other\book.z02", @"Other\book.zip", @"Data\book.r01", @"Data\sound.rar",
+                     @"Data\set.part02", @"Data\clip.7z", @"Data\solo.gz", @"Data\book-extra.z01", @"Data\book.txt" })
+            Assert.False(matches(path), path);
+    }
+
+    [Theory]
+    [InlineData(100)]
+    [InlineData(200)]
+    public async Task LoosePar2_VisitsEachPrimaryOnceForAllIndexTargets(int count)
+    {
+        string directory = Directory.CreateTempSubdirectory("Par2Targets_").FullName;
+        try
+        {
+            var package = new DownloadPackage { Name = Path.GetFileName(directory), SaveDirectory = directory, IsCustomName = true };
+            var paths = Enumerable.Range(0, count).Select(i => Path.Combine(directory, $"archive-{i:D3}.zip")).ToArray();
+            for (int i = 0; i < count; i++)
+            {
+                using var zip = ZipFile.Open(paths[i], ZipArchiveMode.Create);
+                using var entry = zip.CreateEntry("sample.bin").Open();
+                entry.WriteByte((byte)i);
+            }
+            package.AddItems(paths.Select(path => new DownloadItem
+            {
+                FileName = Path.GetFileName(path), SaveFilePath = path, Status = DownloadStatus.Completed
+            }));
+            var originals = paths.ToDictionary(path => path, File.ReadAllBytes);
+            // The native tool accepts at most 128 arguments.
+            string index = await Par2RepairServiceTests.CreateParityAsync(directory, "*.zip");
+            var repair = new Par2RepairService();
+            var targets = new Par2RepairService.LooseIndexCache().ReadTargets(repair, index, directory, CancellationToken.None);
+            Assert.NotNull(targets);
+            Assert.Equal(count, targets.Count);
+            var extractor = ArchiveExtractionService.Instance;
+            var candidates = new CountingPaths(extractor.GetPrimaryArchives(package));
+            Assert.Equal(count, candidates.Count);
+            var matches = extractor.CreateArchiveMatcher(candidates);
+            Assert.All(targets.Keys, target => Assert.True(matches(target), target));
+            output.WriteLine($"{count} targets, {candidates.Visits} primary path visits.");
+
+            Assert.True(await package.RefreshPar2AvailabilityAsync(force: true));
+            Assert.True(package.HasPar2Files());
+            var statuses = new List<string>();
+            Assert.True(await repair.ProcessPackagePar2Async(package, statuses.Add));
+            Assert.Equal(Loc.Get("Status_Par2Intact"), statuses[^1]);
+            Assert.All(originals, file => Assert.Equal(file.Value, File.ReadAllBytes(file.Key)));
+            Assert.Equal(count, candidates.Visits);
+        }
+        finally { Directory.Delete(directory, recursive: true); }
     }
 
     [Fact]

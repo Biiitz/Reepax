@@ -812,6 +812,65 @@ You need 4 more recovery blocks to be able to repair.
         }
     }
 
+    [Fact]
+    public async Task LoosePar2_RechecksVolumeOwnershipBeforeOfferingAndRepairingAMissingPart()
+    {
+        string directory = Directory.CreateTempSubdirectory("Par2Volume_").FullName;
+        var queue = QueueManager.Instance;
+        var other = new DownloadPackage { Name = "Other" };
+        try
+        {
+            string primary = Path.Combine(directory, "sample.7z.001");
+            string volume = Path.Combine(directory, "sample.7z.002");
+            byte[] first = Enumerable.Range(0, 80).Select(i => (byte)i).ToArray();
+            byte[] second = Enumerable.Range(80, 80).Select(i => (byte)i).ToArray();
+            File.WriteAllBytes(primary, first);
+            File.WriteAllBytes(volume, second);
+            string index = await CreateParityAsync(directory, primary, volume);
+            var parity = Directory.GetFiles(directory, "*.par2").ToDictionary(path => path, File.ReadAllBytes);
+            var package = new DownloadPackage { Name = Path.GetFileName(directory), SaveDirectory = directory, IsCustomName = true };
+            AddCompletedItem(package, primary);
+            Assert.True(await package.RefreshPar2AvailabilityAsync(force: true));
+
+            AddCompletedItem(other, volume);
+            queue.Packages.Add(other);
+            Assert.False(await package.RefreshPar2AvailabilityAsync(force: true));
+            int starts = 0;
+            var service = new Par2RepairService { ProcessStarted = (_, _) => Interlocked.Increment(ref starts) };
+            var statuses = new List<string>();
+            Assert.True(await service.ProcessPackagePar2Async(package, statuses.Add));
+            Assert.Equal(Loc.Get("Status_NoPar2FilesFound"), Assert.Single(statuses));
+            Assert.Equal(0, starts);
+            Assert.Equal(second, File.ReadAllBytes(volume));
+
+            queue.Packages.Remove(other);
+            File.Delete(volume);
+            Assert.True(await package.RefreshPar2AvailabilityAsync(force: true));
+            int confirmations = 0;
+            Assert.True(await service.ProcessPackagePar2Async(package, statuses.Add, null, CancellationToken.None,
+                (selected, targets) =>
+                {
+                    confirmations++;
+                    Assert.Equal(index, selected);
+                    Assert.Equal(volume, Assert.Single(targets));
+                    Assert.False(File.Exists(volume));
+                    return true;
+                }));
+            Assert.Equal(1, confirmations);
+            Assert.Equal(Loc.Get("Status_Par2Repaired"), statuses[^1]);
+            Assert.Equal(first, File.ReadAllBytes(primary));
+            Assert.Equal(second, File.ReadAllBytes(volume));
+            Assert.All(parity, file => Assert.Equal(file.Value, File.ReadAllBytes(file.Key)));
+            Assert.Empty(service.GetActiveRepairs());
+            Assert.Empty(Directory.GetDirectories(directory, ".par2-work-*"));
+        }
+        finally
+        {
+            queue.Packages.Remove(other);
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData("intact")]
     [InlineData("damaged")]

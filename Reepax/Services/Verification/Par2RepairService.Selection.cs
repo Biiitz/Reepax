@@ -69,6 +69,7 @@ public partial class Par2RepairService
                 return null;
             var archives = extractor.GetPrimaryArchives(package, packages);
             if (archives.Length == 0) return null;
+            Func<string, bool>? matchesArchive = null;
 
             foreach (string candidate in candidates.OrderBy(path => _volPar2Pattern.IsMatch(path))
                 .ThenBy(path => path, StringComparer.OrdinalIgnoreCase))
@@ -84,9 +85,8 @@ public partial class Par2RepairService
                     if (targetFiles == null) continue;
                     if (skippedLooseSets?.Any(skipped => DescribesSameFiles(skipped, targetFiles)) == true) continue;
                     var targets = targetFiles.Keys;
-                    if (!targets.All(target => extractor.IsArchiveFile(target) && archives.Any(archive =>
-                        string.Equals(Path.GetDirectoryName(archive), Path.GetDirectoryName(target), StringComparison.OrdinalIgnoreCase) &&
-                        extractor.ArePartOfSameArchive(archive, target))))
+                    matchesArchive ??= extractor.CreateArchiveMatcher(archives);
+                    if (!targets.All(matchesArchive))
                         continue;
 
                     // A long read can overlap queue changes while the window remains responsive.
