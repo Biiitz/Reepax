@@ -136,48 +136,30 @@ public static class WebPageLinkExtractor
 
         var seen = new HashSet<string>(DownloadUrlComparer.Instance);
 
-        // Primary: links matching known hosters or direct downloads
-        foreach (Match match in AnchorRegex.Matches(html))
+        void AddLink(string rawUrl, string? anchorHtml = null)
         {
-            var url = WebUtility.HtmlDecode(match.Groups[1].Value.Trim());
-            if (!HosterInfo.IsKnownHoster(url) && !FastHostResolver.IsFastHostUrl(url))
-                continue;
+            var url = WebUtility.HtmlDecode(rawUrl.Trim());
+            bool fastHost = FastHostResolver.IsFastHostUrl(url);
+            if (!HosterInfo.TryMatchFileHoster(url, fileHostersOnly: !fastHost, out var hoster) || !seen.Add(url))
+                return;
 
-            if (!seen.Add(url))
-                continue;
-
-            var anchorText = WebUtility.HtmlDecode(TagRegex.Replace(match.Groups[2].Value, "")).Trim();
+            var anchorText = anchorHtml == null ? "" : WebUtility.HtmlDecode(TagRegex.Replace(anchorHtml, "")).Trim();
             var fileName = LooksLikeFileName(anchorText) ? anchorText : ExtractFileNameFromFragment(url);
-            result.Links.Add(new ExtractedLink
-            {
-                Url = url,
-                RawFileName = fileName,
-                Hoster = HosterInfo.DetectHoster(url)
-            });
+            if (fileName.Length == 0 && !fastHost && !HosterInfo.IsKnownHoster(url))
+                fileName = LinkExtractor.ExtractFileNameFromUrl(url);
+
+            result.Links.Add(new ExtractedLink { Url = url, RawFileName = fileName, Hoster = hoster });
         }
 
-        // Fallback 1: bare URLs in page body (e.g. in scripts or lists)
-        if (result.Links.Count == 0)
-        {
-            foreach (Match match in BareUrlRegex.Matches(html))
-            {
-                var url = WebUtility.HtmlDecode(match.Value.Trim());
-                if (!HosterInfo.IsKnownHoster(url) && !FastHostResolver.IsFastHostUrl(url))
-                    continue;
+        // Prefer anchor labels, then include distinct URLs in the page text.
+        foreach (Match match in AnchorRegex.Matches(html))
+            AddLink(match.Groups[1].Value, match.Groups[2].Value);
 
-                if (!seen.Add(url))
-                    continue;
+        var body = result.Links.Count == 0 ? html : TagRegex.Replace(html, " ");
+        foreach (Match match in BareUrlRegex.Matches(body))
+            AddLink(match.Value);
 
-                result.Links.Add(new ExtractedLink
-                {
-                    Url = url,
-                    RawFileName = ExtractFileNameFromFragment(url),
-                    Hoster = HosterInfo.DetectHoster(url)
-                });
-            }
-        }
-
-        // Fallback 2: Paste sites (e.g. pastebin.com, rentry.co, paste.ee)
+        // Fallback: paste sites
         if (result.Links.Count == 0)
         {
             var pasteMatches = Regex.Matches(html, @"https?://(?:pastebin\.com|rentry\.co|paste\.ee)/[^\s""'<>)]+", RegexOptions.IgnoreCase);
@@ -200,21 +182,7 @@ public static class WebPageLinkExtractor
                     progress?.Report(new("Busy_LoadingPastePage", pasteUrl));
                     var pasteHtml = await client.GetStringAsync(pasteUrl, cancellationToken);
                     foreach (Match m in BareUrlRegex.Matches(pasteHtml))
-                    {
-                        var url = WebUtility.HtmlDecode(m.Value.Trim());
-                        if (!HosterInfo.IsKnownHoster(url) && !FastHostResolver.IsFastHostUrl(url))
-                            continue;
-
-                        if (!seen.Add(url))
-                            continue;
-
-                        result.Links.Add(new ExtractedLink
-                        {
-                            Url = url,
-                            RawFileName = ExtractFileNameFromFragment(url),
-                            Hoster = HosterInfo.DetectHoster(url)
-                        });
-                    }
+                        AddLink(m.Value);
                 }
                 catch { }
 

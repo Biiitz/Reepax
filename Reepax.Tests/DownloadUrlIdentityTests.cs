@@ -115,6 +115,55 @@ public sealed class DownloadUrlIdentityTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
+    public async Task WebPageExtraction_ImportsUnknownHostZipOnceLikeTextInput(bool anchors)
+    {
+        var files = new Dictionary<string, byte[]>();
+        await using var source = new PipelineHttpSource(files, contentType: _ => "text/html");
+        string url = source.Url("sample.zip");
+        string navigation = source.Url("help");
+        string entry = anchors ? $"<a href=\"{url}\">Download</a>" : url;
+        files["page"] = Encoding.UTF8.GetBytes(
+            $"<title>Example page</title><a href=\"{navigation}\">Help</a>\n{entry}\n{entry}\n{navigation}");
+
+        Assert.False(HosterInfo.IsKnownHoster(url));
+        Assert.True(HosterInfo.IsFileHosterUrl(url));
+        var text = Assert.Single(LinkExtractor.ExtractLinks(url, fileHostersOnly: true));
+        Assert.Equal("sample.zip", text.RawFileName);
+
+        var result = await WebPageLinkExtractor.ExtractAsync(source.Url("page"));
+        Assert.Equal("Example page", result.PageTitle);
+        Assert.Equal(2, source.Requests["page"]);
+        var link = Assert.Single(result.Links);
+        Assert.Equal(url, link.Url);
+        Assert.Equal(text.RawFileName, link.RawFileName);
+        Assert.Equal(text.Hoster.Domain, link.Hoster.Domain);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WebPageExtraction_KeepsHosterLinksAlongsideDirectZipAnchors(bool hosterAnchor)
+    {
+        var files = new Dictionary<string, byte[]>();
+        await using var source = new PipelineHttpSource(files, contentType: _ => "text/html");
+        string zip = source.Url("sample.zip?part=Ab1&v=2");
+        string other = source.Url("other.7z");
+        string host = $"https://dl1.{FastHostResolver.CanonicalDomain}/dl/example";
+        string entry = hosterAnchor ? $"<a href=\"{host}\">part.rar</a>" : host;
+        files["page"] = Encoding.UTF8.GetBytes(
+            $"<a href=\"{System.Net.WebUtility.HtmlEncode(zip)}\">Example.zip</a>\n{zip}\n{entry}\n{other}");
+
+        var result = await WebPageLinkExtractor.ExtractAsync(source.Url("page"));
+        Assert.Equal(new[] { zip, host, other }, result.Links.Select(link => link.Url));
+        Assert.Equal("Example.zip", result.Links[0].RawFileName);
+        Assert.Equal(host, result.Links[1].DirectDownloadUrl);
+        Assert.Equal(hosterAnchor ? "part.rar" : "", result.Links[1].RawFileName);
+        Assert.Equal("other.7z", result.Links[2].RawFileName);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public async Task WebPageExtraction_PreservesDistinctLocalLinks(bool anchors)
     {
         var files = new Dictionary<string, byte[]>();
@@ -573,6 +622,7 @@ public sealed class DownloadUrlIdentityTests
     [InlineData("single", "new")]
     [InlineData("multiple", "new")]
     [InlineData("html", "new")]
+    [InlineData("html-direct", "new")]
     [InlineData("file", "new")]
     [InlineData("single", "existing")]
     [InlineData("multiple", "existing")]
@@ -602,7 +652,7 @@ public sealed class DownloadUrlIdentityTests
         {
             ["example.zip"] = [5, 6, 7], ["other.bin"] = [11, 12], ["get?file=sample"] = [23, 24, 25]
         };
-        bool page = route is "html" or "file";
+        bool page = route is "html" or "html-direct" or "file";
         int changed = 0;
         await using var source = new PipelineHttpSource(files, contentType: name =>
         {
@@ -611,12 +661,13 @@ public sealed class DownloadUrlIdentityTests
             return name == "page" ? "text/html" : name == "get?file=sample" ? "application/pdf" : "application/octet-stream";
         });
         string url = source.Url("example.zip");
-        files["page"] = Encoding.UTF8.GetBytes($"<title>Example</title><a href=\"{url}\">example.zip</a>");
+        string label = route == "html-direct" ? "Download" : "example.zip";
+        files["page"] = Encoding.UTF8.GetBytes($"<title>Example</title><a href=\"{url}\">{label}</a>");
         var hoster = new HosterInfo { Name = "fixture", DisplayName = "Fixture",
             DomainPattern = "^" + System.Text.RegularExpressions.Regex.Escape(url) + "$" };
         string input = route switch
         {
-            "html" => source.Url("page"),
+            "html" or "html-direct" => source.Url("page"),
             "file" => source.Url("get?file=sample"),
             "multiple" => url + "\n" + source.Url("other.bin"),
             _ => url
