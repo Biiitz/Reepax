@@ -25,12 +25,12 @@ public partial class BrowserWindowController : IDisposable
     private readonly QueueManager _queue;
     private bool _downloadClaimed;
     private bool _isInitialized;
-    private string? _currentNavigatingUrl;
 
     // Redirect blocker: last allowed top-level URL (reference for cross-domain checks)
     private string? _currentTopLevelUrl;
 
-    // Blocked redirects/ads counter & notification for UI
+    // Shield state belongs to the displayed document, even while another navigation is pending.
+    public string? CurrentPageHost { get; private set; }
     public int BlockedCount { get; private set; }
     public event Action<int>? BlockedCountChanged;
 
@@ -44,7 +44,6 @@ public partial class BrowserWindowController : IDisposable
 
     public int WindowId => _windowId;
     public bool IsInitialized => _isInitialized;
-    public string? CurrentNavigatingUrl => _currentNavigatingUrl;
 
     /// <summary>
     /// Returns the shared WebView2 environment for all browser windows (and options popups).
@@ -107,6 +106,7 @@ public partial class BrowserWindowController : IDisposable
                 _webView.CoreWebView2.WebResourceResponseReceived -= OnWebResourceResponseReceived;
                 _webView.CoreWebView2.NewWindowRequested -= OnNewWindowRequested;
                 _webView.CoreWebView2.NavigationStarting -= OnNavigationStarting;
+                _webView.CoreWebView2.ContentLoading -= OnContentLoading;
                 _webView.CoreWebView2.FrameNavigationStarting -= OnFrameNavigationStarting;
                 _webView.CoreWebView2.PermissionRequested -= OnPermissionRequested;
                 _webView.CoreWebView2.DownloadStarting -= OnDownloadStarting;
@@ -190,6 +190,7 @@ public partial class BrowserWindowController : IDisposable
 
         // 3. Block Deceptive Auto-Redirects to Ad Landers (including unknown cross-domain redirects)
         _webView.CoreWebView2.NavigationStarting += OnNavigationStarting;
+        _webView.CoreWebView2.ContentLoading += OnContentLoading;
 
         // 4. Block Third-Party Ad Subframes (while whitelisting CAPTCHAs)
         _webView.CoreWebView2.FrameNavigationStarting += OnFrameNavigationStarting;
@@ -250,14 +251,6 @@ public partial class BrowserWindowController : IDisposable
         if (string.IsNullOrWhiteSpace(uri))
             return;
 
-        // Reset blocked counter on new top-level navigation
-        BlockedCount = 0;
-        try
-        {
-            App.Current?.Dispatcher?.InvokeAsync(() => BlockedCountChanged?.Invoke(0));
-        }
-        catch { }
-
         if (IsAdBlockerEnabled)
         {
             var isBlockedRedirect = BrowserSecurityGuard.ShouldBlockRedirect(
@@ -300,6 +293,14 @@ public partial class BrowserWindowController : IDisposable
 
         // Allowed top-level navigation → remember as current page
         _currentTopLevelUrl = uri;
+    }
+
+    private void OnContentLoading(object? sender, CoreWebView2ContentLoadingEventArgs e)
+    {
+        // A new top-level document has committed, before its scripts and frames run.
+        CurrentPageHost = GetHostFromUrl(_webView.CoreWebView2.Source);
+        BlockedCount = 0;
+        BlockedCountChanged?.Invoke(BlockedCount);
     }
 
     private void OnFrameNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
@@ -734,11 +735,7 @@ public partial class BrowserWindowController : IDisposable
     {
         BlockedCount++;
         AppLogger.Info($"[Browser Window {_windowId}] Redirect Blocker intercepted: {BlockedCount} ({reason} -> {url})");
-        try
-        {
-            App.Current?.Dispatcher?.InvokeAsync(() => BlockedCountChanged?.Invoke(BlockedCount));
-        }
-        catch { }
+        BlockedCountChanged?.Invoke(BlockedCount);
     }
 
     private async void OnNavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
@@ -810,7 +807,6 @@ public partial class BrowserWindowController : IDisposable
 
     public void Navigate(string url)
     {
-        _currentNavigatingUrl = url;
         try
         {
             _webView.CoreWebView2?.Navigate(url);
@@ -823,7 +819,6 @@ public partial class BrowserWindowController : IDisposable
 
     public void Clear()
     {
-        _currentNavigatingUrl = null;
         try
         {
             _webView.CoreWebView2?.Stop();

@@ -126,7 +126,7 @@ public partial class BrowserWindow : Window
             var controller = new BrowserWindowController(_windowId, WebView);
             _controller = controller;
             controller.ResponseTransferStarted += HideForResponseTransfer;
-            controller.BlockedCountChanged += UpdateShieldBadge;
+            controller.BlockedCountChanged += UpdateShield;
             await controller.InitializeAsync();
 
             // Extensions are installed after initialization -> populate icons
@@ -374,41 +374,16 @@ public partial class BrowserWindow : Window
         optionsWindow.Show();
     }
 
-    private void UpdateShieldBadge(int count)
+    private void UpdateShield(int count)
     {
-        Dispatcher.InvokeAsync(() =>
-        {
-            if (count > 0)
-            {
-                ShieldBadgeText.Text = count > 99 ? "99+" : count.ToString();
-                ShieldBadge.Visibility = Visibility.Visible;
-                ShieldCountLarge.Text = count.ToString();
-            }
-            else
-            {
-                ShieldBadge.Visibility = Visibility.Collapsed;
-                ShieldCountLarge.Text = "0";
-            }
-        });
+        ShieldHostText.Text = _controller?.CurrentPageHost is { Length: > 0 } host ? host : "–";
+        ShieldCountLarge.Text = count.ToString();
+        ShieldBadgeText.Text = count > 99 ? "99+" : ShieldCountLarge.Text;
+        ShieldBadge.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void ShieldButton_Click(object sender, RoutedEventArgs e)
     {
-        var currentUrl = _controller?.CurrentNavigatingUrl ?? _item.OriginalUrl;
-        string host = "–";
-        try
-        {
-            if (!string.IsNullOrWhiteSpace(currentUrl))
-            {
-                host = new Uri(currentUrl).Host;
-            }
-        }
-        catch { }
-
-        ShieldHostText.Text = host;
-        var blocked = _controller?.BlockedCount ?? 0;
-        ShieldCountLarge.Text = blocked.ToString();
-
         ShieldPopup.IsOpen = true;
     }
 
@@ -460,7 +435,7 @@ public partial class BrowserWindow : Window
         StateChanged -= BrowserWindow_StateChanged;
         if (_controller != null)
         {
-            _controller.BlockedCountChanged -= UpdateShieldBadge;
+            _controller.BlockedCountChanged -= UpdateShield;
             _controller.Dispose();
             _controller = null;
         }

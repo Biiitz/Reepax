@@ -2,6 +2,7 @@ using System.IO;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
+using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using Microsoft.Web.WebView2.Core;
@@ -34,6 +35,13 @@ internal static partial class WindowDownloadFlowWorker
         await using var source = new PipelineHttpSource(files,
             responseHeaders: new Dictionary<string, string> { ["Cache-Control"] = "no-store" },
             contentType: name => name.Split('?')[0].EndsWith(".js", StringComparison.Ordinal) ? "application/javascript" : "text/html");
+        files["dl/next.html"] = Encoding.UTF8.GetBytes($"""
+            <!doctype html><script src="{source.Url("sample-two.js")}"></script>
+            <script src="{source.Url("sample-two.js")}?second"></script>
+            """);
+        files["dl/return.html"] = files["index.html"];
+        files["frame.html"] = files["index.html"];
+        files["landing.html"] = files["index.html"];
         var browser = new BrowserWindow(1, new DownloadItem { OriginalUrl = source.Url("index.html"), HosterName = "Example" });
         CoreWebView2Environment? environment = null;
         string popupRule = "\n|" + source.Url("sample-popup");
@@ -153,6 +161,7 @@ internal static partial class WindowDownloadFlowWorker
                 Assert.True(restored.ShouldBlock(source.Url("sample-two.js"), source.Url("index.html"), "script"));
                 Assert.False(restored.ShouldBlock(source.Url("sample-one.js"), source.Url("index.html"), "script"));
             }
+            await CheckShieldNavigationAsync(browser, source);
             if (Environment.GetEnvironmentVariable("REEPAX_LIVE_FILTER_CHECK") == "1" && language == "en")
             {
                 engine.FilterListFetcherForTesting = null;
@@ -178,5 +187,80 @@ internal static partial class WindowDownloadFlowWorker
                 finally { environment.BrowserProcessExited -= Exit; }
             }
         }
+    }
+
+    private static async Task CheckShieldNavigationAsync(BrowserWindow browser, PipelineHttpSource source)
+    {
+        var core = browser.WebView.CoreWebView2;
+        string first = source.Url("index.html");
+        string second = source.Url("dl/next.html").Replace("127.0.0.1", "localhost");
+        string returned = source.Url("dl/return.html");
+
+        async Task NavigateAsync(string script, string expected, bool success = true)
+        {
+            var completed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            void Completed(object? sender, CoreWebView2NavigationCompletedEventArgs args) => completed.TrySetResult(args.IsSuccess);
+            core.NavigationCompleted += Completed;
+            try
+            {
+                await core.ExecuteScriptAsync(script);
+                Assert.Equal(success, await completed.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+                await IdleAsync();
+                Assert.Equal(expected, core.Source);
+            }
+            finally { core.NavigationCompleted -= Completed; }
+        }
+
+        (string Host, string Badge, string Detail) ReadShield()
+        {
+            Assert.True(browser.ShieldPopup.IsOpen);
+            return (browser.ShieldHostText.Text,
+                browser.ShieldBadge.Visibility == Visibility.Visible ? browser.ShieldBadgeText.Text : "hidden",
+                browser.ShieldCountLarge.Text);
+        }
+
+        if (!browser.ShieldPopup.IsOpen)
+        {
+            Invoke(browser.ShieldButton);
+            await UntilAsync(() => browser.ShieldPopup.IsOpen);
+        }
+        await NavigateAsync("location.reload()", first);
+        Assert.Equal(("127.0.0.1", "hidden", "0"), ReadShield());
+        await NavigateAsync($"const a = document.createElement('a'); a.href = '{second}'; document.body.append(a); a.click()", second);
+        var linked = ReadShield();
+        string? cancelled = null;
+        void Starting(object? sender, CoreWebView2NavigationStartingEventArgs args)
+        {
+            if (args.Cancel) cancelled = args.Uri;
+        }
+        core.NavigationStarting += Starting;
+        try { await NavigateAsync($"window.probe = 42; location.assign('{source.Url("landing.html")}')", second, success: false); }
+        finally { core.NavigationStarting -= Starting; }
+        Assert.Equal(source.Url("landing.html"), cancelled);
+        Assert.Equal("42", await core.ExecuteScriptAsync("window.probe"));
+        Assert.Equal((("localhost", "2", "2"), ("localhost", "3", "3")), (linked, ReadShield()));
+        browser.ShieldPopup.IsOpen = false;
+        Invoke(browser.ShieldButton);
+        await UntilAsync(() => browser.ShieldPopup.IsOpen);
+        Assert.Equal(("localhost", "3", "3"), ReadShield());
+        await core.ExecuteScriptAsync("history.pushState(null, '', '#details')");
+        await UntilAsync(() => core.Source == second + "#details");
+        Assert.Equal(("localhost", "3", "3"), ReadShield());
+        second += "#details";
+        await NavigateAsync("location.reload()", second);
+        Assert.Equal(("localhost", "2", "2"), ReadShield());
+        var frameLoaded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void FrameCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs args) => frameLoaded.TrySetResult(args.IsSuccess);
+        core.FrameNavigationCompleted += FrameCompleted;
+        try
+        {
+            await core.ExecuteScriptAsync($"const f = document.createElement('iframe'); f.src = '{source.Url("frame.html")}'; document.body.append(f)");
+            Assert.True(await frameLoaded.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+        }
+        finally { core.FrameNavigationCompleted -= FrameCompleted; }
+        Assert.True(source.Requests.ContainsKey("frame.html"));
+        Assert.Equal(("localhost", "2", "2"), ReadShield());
+        await NavigateAsync($"window.open('{returned}')", returned);
+        Assert.Equal(("127.0.0.1", "hidden", "0"), ReadShield());
     }
 }
