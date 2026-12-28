@@ -24,6 +24,206 @@ public sealed class ProtectedStorageRecoveryTests : IDisposable
     }
 
     [Theory]
+    [InlineData("settings")]
+    [InlineData("downloads")]
+    public void LockedPrimary_TwoSavesAfterUnlockPreserveBothGenerationsUntilReload(string kind)
+    {
+        string path = StoragePath(kind);
+        string current = SampleJson(kind);
+        File.WriteAllText(path, SecureAppDataStorage.EncryptString(current));
+        File.WriteAllText(path + ".bak", SecureAppDataStorage.EncryptString(current.Replace(PrivateValue, "previous")));
+        byte[] primary = File.ReadAllBytes(path);
+        byte[] backup = File.ReadAllBytes(path + ".bak");
+        string neighbor = StoragePath("unrelated");
+        File.WriteAllBytes(neighbor, [17, 91]);
+
+        using var locked = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None);
+        using var store = new Store(kind, path);
+        Assert.False(store.LoadFailed);
+        Assert.Equal("previous", store.PrivateData);
+        locked.Dispose();
+        store.Save();
+        store.Save();
+
+        using var restarted = new Store(kind, path);
+        Assert.Equal(PrivateValue, restarted.PrivateData);
+        Assert.Equal(primary, File.ReadAllBytes(path));
+        Assert.Equal(backup, File.ReadAllBytes(path + ".bak"));
+        store.Reload();
+        Assert.Equal(PrivateValue, store.PrivateData);
+        store.SetLabel("en");
+        store.Save();
+        using var reopened = new Store(kind, path);
+        Assert.Equal("en", reopened.Label);
+        Assert.Equal(PrivateValue, reopened.PrivateData);
+        Assert.Equal(primary, File.ReadAllBytes(path + ".bak"));
+        Assert.Equal(new byte[] { 17, 91 }, File.ReadAllBytes(neighbor));
+    }
+
+    [Theory]
+    [InlineData("settings", false)]
+    [InlineData("downloads", false)]
+    [InlineData("settings", true)]
+    [InlineData("downloads", true)]
+    public void LockedStorage_EditsStayInASeparateProtectedCopy(string kind, bool onlyBackup)
+    {
+        string path = StoragePath(kind);
+        string lockedPath = onlyBackup ? path + ".bak" : path;
+        string current = SampleJson(kind);
+        File.WriteAllText(lockedPath, SecureAppDataStorage.EncryptString(current));
+        if (!onlyBackup)
+            File.WriteAllText(path + ".bak", SecureAppDataStorage.EncryptString(current.Replace(PrivateValue, "previous")));
+        byte[] original = File.ReadAllBytes(lockedPath);
+        byte[] backup = File.ReadAllBytes(path + ".bak");
+
+        using var locked = File.Open(lockedPath, FileMode.Open, FileAccess.Read, FileShare.None);
+        using var store = new Store(kind, path);
+        Assert.Equal(onlyBackup, store.LoadFailed);
+        store.SetLabel("de");
+        store.Save();
+        string copy = Assert.Single(Directory.GetFiles(_directory.FullName, kind + ".json.conflict_*.bak"));
+        byte[] first = File.ReadAllBytes(copy);
+        locked.Dispose();
+        store.SetLabel("en");
+        using (File.Open(copy, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            store.Save();
+            Assert.Equal(first, File.ReadAllBytes(copy));
+        }
+        store.Save();
+
+        Assert.Equal(copy, Assert.Single(Directory.GetFiles(_directory.FullName, kind + ".json.conflict_*.bak")));
+        Assert.True(SecureAppDataStorage.IsEncrypted(File.ReadAllText(copy)));
+        Assert.False(File.Exists(copy + ".tmp"));
+        string json = SecureAppDataStorage.DecryptString(File.ReadAllText(copy));
+        using var data = JsonDocument.Parse(json);
+        var root = data.RootElement;
+        Assert.Equal("en", kind == "settings" ? root.GetProperty("Language").GetString() : root[0].GetProperty("Name").GetString());
+        if (!onlyBackup) Assert.Contains("previous", json);
+        Assert.Equal(original, File.ReadAllBytes(lockedPath));
+        Assert.Equal(backup, File.ReadAllBytes(path + ".bak"));
+        Assert.Equal(!onlyBackup, File.Exists(path));
+        using var reopened = new Store(kind, path);
+        Assert.Equal(PrivateValue, reopened.PrivateData);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void LockedStorage_ReleaseDuringPromptRechecksBeforeUsingBackup(bool retry)
+    {
+        string path = StoragePath("settings");
+        string current = SecureAppDataStorage.EncryptString(SampleJson("settings"));
+        File.WriteAllText(path, current);
+        using var locked = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None);
+        int prompts = 0;
+        var load = new ProtectedStorageLoad(path, (name, copy) =>
+        {
+            Assert.Equal("settings.json", name);
+            Assert.StartsWith(name + ".conflict_", copy);
+            Assert.EndsWith(".bak", copy);
+            foreach (var map in new[] { Services.Localization.Strings_de.Map, Services.Localization.Strings_en.Map })
+            {
+                string message = string.Format(map["Dialog_StorageRetryMessage"], name, copy);
+                Assert.Contains(copy, message);
+                Assert.Contains(name, message.Replace(copy, ""));
+            }
+            Assert.Equal(1, ++prompts);
+            locked.Dispose();
+            return retry;
+        });
+        Assert.Equal(current, load.Read(path, out bool exists));
+        Assert.True(exists);
+        Assert.Equal(1, prompts);
+        Assert.Null(load.ConflictPath);
+    }
+
+    [Fact]
+    public void LockedSettings_ReloadPreservesPendingEditsAndDoesNotCleanLogsFromAnOlderPreference()
+    {
+        string path = StoragePath("settings");
+        string current = SampleJson("settings");
+        var settings = JsonSerializer.Deserialize<AppSettings>(current)!;
+        settings.EnableFileLogging = true;
+        File.WriteAllText(path, SecureAppDataStorage.EncryptString(JsonSerializer.Serialize(settings)));
+        File.WriteAllText(path + ".bak", SecureAppDataStorage.EncryptString(current.Replace(PrivateValue, "previous")));
+        byte[] primary = File.ReadAllBytes(path);
+        string log = Path.Combine(Directory.CreateDirectory(AppLogger.LogsDirectory).FullName, "sample.log");
+        File.WriteAllBytes(log, [5, 6]);
+
+        using var locked = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None);
+        var storage = new SettingsService(path);
+        Assert.Equal(new byte[] { 5, 6 }, File.ReadAllBytes(log));
+        storage.Settings.CompletionSoundVolume = 42;
+        storage.RequestSaveSettings(Timeout.Infinite);
+        locked.Dispose();
+        storage.LoadSettings();
+        Assert.Equal(PrivateValue, Assert.Single(storage.Settings.ExtractionPasswords));
+        Assert.Equal(primary, File.ReadAllBytes(path));
+        string copy = Assert.Single(Directory.GetFiles(_directory.FullName, "settings.json.conflict_*.bak"));
+        var saved = JsonSerializer.Deserialize<AppSettings>(SecureAppDataStorage.DecryptString(File.ReadAllText(copy)))!;
+        Assert.Equal(new byte[] { 5, 6 }, File.ReadAllBytes(log));
+        Assert.Equal(42, saved.CompletionSoundVolume);
+        Assert.Equal("previous", Assert.Single(saved.ExtractionPasswords));
+    }
+
+    [Fact]
+    public void LockedDownloads_TrackedFallbackCannotOverwriteReloadedPrimary()
+    {
+        string path = StoragePath("downloads");
+        string current = SampleJson("downloads");
+        File.WriteAllText(path, SecureAppDataStorage.EncryptString(current));
+        File.WriteAllText(path + ".bak", SecureAppDataStorage.EncryptString(current.Replace(PrivateValue, "previous")));
+        byte[] primary = File.ReadAllBytes(path);
+        using var storage = new DownloadPersistenceService(path);
+        using var locked = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None);
+        var packages = new System.Collections.ObjectModel.ObservableCollection<DownloadPackage>(storage.LoadDownloads());
+        storage.TrackPackages(packages);
+        locked.Dispose();
+        Assert.Equal(PrivateValue, Assert.Single(Assert.Single(storage.LoadDownloads()).Items).Cookies);
+        packages[0].Name = "edited";
+        storage.SaveDownloads(packages, sync: true);
+        Assert.Equal(primary, File.ReadAllBytes(path));
+        string copy = Assert.Single(Directory.GetFiles(_directory.FullName, "downloads.json.conflict_*.bak"));
+        using var saved = new DownloadPersistenceService(copy);
+        Assert.Equal("edited", Assert.Single(saved.LoadDownloads()).Name);
+    }
+
+    [Fact]
+    public void LockedDownloads_LateFallbackSnapshotsCannotReplaceReloadedPrimary()
+    {
+        string path = StoragePath("downloads");
+        string current = SampleJson("downloads");
+        File.WriteAllText(path, SecureAppDataStorage.EncryptString(current));
+        File.WriteAllText(path + ".bak", SecureAppDataStorage.EncryptString(current.Replace(PrivateValue, "previous")));
+        var pending = new Stack<Action>();
+        using var storage = new DownloadPersistenceService(path, pending.Push);
+        using var locked = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None);
+        var provisional = storage.LoadDownloads();
+        Assert.Single(provisional).Name = "first";
+        storage.SaveDownloads(provisional);
+        provisional[0].Name = "second";
+        storage.SaveDownloadsFromDtos(DownloadPersistenceService.SnapshotDtos(provisional));
+        Assert.Equal(2, pending.Count);
+        locked.Dispose();
+
+        var latest = storage.LoadDownloads();
+        Assert.Single(latest).Name = "current";
+        storage.SaveDownloads(latest, sync: true);
+        byte[] primary = File.ReadAllBytes(path);
+        byte[] backup = File.ReadAllBytes(path + ".bak");
+        pending.Pop()();
+        pending.Pop()();
+        Assert.Equal(primary, File.ReadAllBytes(path));
+        Assert.Equal(backup, File.ReadAllBytes(path + ".bak"));
+        string copy = Assert.Single(Directory.GetFiles(_directory.FullName, "downloads.json.conflict_*.bak"));
+        using var saved = new DownloadPersistenceService(copy);
+        var package = Assert.Single(saved.LoadDownloads());
+        Assert.Equal("second", package.Name);
+        Assert.Equal("previous", Assert.Single(package.Items).Cookies);
+    }
+
+    [Theory]
     [InlineData("settings", "changed")]
     [InlineData("downloads", "changed")]
     [InlineData("history", "changed")]
@@ -237,6 +437,15 @@ public sealed class ProtectedStorageRecoveryTests : IDisposable
         internal string? PrivateData => _kind == "settings"
             ? _settings!.Settings.ExtractionPasswords.SingleOrDefault()
             : _packages.SingleOrDefault()?.Items.SingleOrDefault()?.Cookies;
+
+        internal string Label => _kind == "settings" ? _settings!.Settings.Language : _packages.Single().Name;
+
+        internal void SetLabel(string value)
+        {
+            if (_kind == "settings") _settings!.Settings.Language = value;
+            else if (_packages.Count == 0) _packages.Add(new DownloadPackage { Name = value, IsCustomName = true });
+            else _packages.Single().Name = value;
+        }
 
         internal void Reload()
         {

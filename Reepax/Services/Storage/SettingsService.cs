@@ -28,6 +28,7 @@ public partial class SettingsService
     private volatile bool _isSettingsDirty;
     private AppSettings _currentSettings = new();
     private volatile bool _hasSettingsLoadFailed;
+    private ProtectedStorageLoad? _settingsLoad;
 
     public bool HasSettingsLoadFailed => _hasSettingsLoadFailed;
     public static event Action<string>? OnSettingsWarning;
@@ -93,15 +94,21 @@ public partial class SettingsService
 
         lock (_fileLock)
         {
+            if (_settingsLoad?.ConflictPath != null && _isSettingsDirty)
+            {
+                SaveSettings();
+                if (_isSettingsDirty) return;
+            }
+
             bool loadedSuccessfully = false;
-            bool primaryExists = File.Exists(_settingsFilePath);
-            bool backupExists = File.Exists(_backupFilePath);
+            _settingsLoad = new ProtectedStorageLoad(_settingsFilePath, _isCustomPath ? null : ProtectedStorageLoad.AskToRetry);
+            var raw = _settingsLoad.Read(_settingsFilePath, out bool primaryExists);
+            bool backupExists = false;
 
             if (primaryExists)
             {
                 try
                 {
-                    var raw = DownloadPersistenceService.ReadFileWithRetry(_settingsFilePath);
                     if (!string.IsNullOrWhiteSpace(raw))
                     {
                         var json = SecureAppDataStorage.DecryptString(raw);
@@ -131,11 +138,11 @@ public partial class SettingsService
             }
 
             // If loading primary settings failed or file did not exist, attempt to load from last known good backup
-            if (!loadedSuccessfully && backupExists)
+            if (!loadedSuccessfully)
             {
                 try
                 {
-                    var backupRaw = DownloadPersistenceService.ReadFileWithRetry(_backupFilePath);
+                    var backupRaw = _settingsLoad.Read(_backupFilePath, out backupExists);
                     if (!string.IsNullOrWhiteSpace(backupRaw))
                     {
                         var backupJson = SecureAppDataStorage.DecryptString(backupRaw);
@@ -166,7 +173,7 @@ public partial class SettingsService
                 _hasSettingsLoadFailed = true;
                 _currentSettings = new AppSettings();
                 AppLogger.Error("[SettingsService] settings.json or backup exists but could not be read. Saving blocked to prevent data loss.");
-                NotifyUserLoadFailure();
+                if (_settingsLoad.ConflictPath == null) NotifyUserLoadFailure();
             }
             else
             {
@@ -188,6 +195,9 @@ public partial class SettingsService
             }
         }
         catch { }
+
+        // A provisional backup cannot authorize deletion of the current profile's logs.
+        if (_settingsLoad.ConflictPath != null) return;
 
         // Sync logger state with loaded settings
         AppLogger.IsLoggingEnabled = _currentSettings.EnableFileLogging;
@@ -247,11 +257,12 @@ public partial class SettingsService
 
     private void OnSettingsDebounceTimerElapsed(object? state)
     {
-        if (!_isSettingsDirty) return;
-        _isSettingsDirty = false;
         try
         {
-            SaveSettings(force: false);
+            lock (_fileLock)
+            {
+                if (_isSettingsDirty) SaveSettings(force: false);
+            }
         }
         catch (Exception ex)
         {
@@ -261,19 +272,20 @@ public partial class SettingsService
 
     public void SaveSettings(bool force = false)
     {
-        _isSettingsDirty = false;
         if (!_isCustomPath && DownloadPersistenceService.IsTestEnvironment) return;
 
         lock (_fileLock)
         {
-            if (_hasSettingsLoadFailed && !force && (File.Exists(_settingsFilePath) || File.Exists(_backupFilePath)))
+            _isSettingsDirty = false;
+            string? conflictPath = _settingsLoad?.ConflictPath;
+            if (conflictPath == null && _hasSettingsLoadFailed && !force && (File.Exists(_settingsFilePath) || File.Exists(_backupFilePath)))
             {
                 AppLogger.Warn("[SettingsService] Save aborted: Initial settings load failed. Existing settings files are protected and will not be overwritten.");
                 return;
             }
 
             // If a force save was explicitly requested after a previous failure, create an emergency backup before overwriting
-            if (_hasSettingsLoadFailed && force && File.Exists(_settingsFilePath))
+            if (conflictPath == null && _hasSettingsLoadFailed && force && File.Exists(_settingsFilePath))
             {
                 try
                 {
@@ -300,16 +312,18 @@ public partial class SettingsService
                     Directory.CreateDirectory(dir);
                 }
 
-                tempFile = _settingsFilePath + ".tmp";
+                string target = conflictPath ?? _settingsFilePath;
+                tempFile = target + ".tmp";
                 File.WriteAllText(tempFile, encrypted);
 
-                ProtectedStorageBackup.Update<AppSettings>(_settingsFilePath);
-                File.Move(tempFile, _settingsFilePath, overwrite: true);
+                if (conflictPath == null) ProtectedStorageBackup.Update<AppSettings>(_settingsFilePath);
+                File.Move(tempFile, target, overwrite: true);
 
-                _hasSettingsLoadFailed = false;
+                if (conflictPath == null) _hasSettingsLoadFailed = false;
             }
             catch (Exception ex)
             {
+                if (conflictPath != null) _isSettingsDirty = true;
                 AppLogger.Error("Could not save settings", ex);
             }
             finally

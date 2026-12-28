@@ -436,6 +436,7 @@ public static class Strings_de
         ["Status_DownloadTargetCannotBeReserved"] = "Der Downloadpfad konnte nicht reserviert werden. Bitte den Ordner und die Zugriffsrechte prüfen.",
         ["Dialog_RemoveExtensionTitle"] = "Erweiterung entfernen",
         ["Dialog_RemoveExtensionMessage"] = "\"{0}\" entfernen und den Ordner endgültig löschen? Gib dem Quellarchiv im Erweiterungsordner einen neuen Namen, um dieselbe Fassung erneut zu installieren.",
+        ["Dialog_StorageRetryMessage"] = "Reepax kann „{0}“ gerade nicht lesen. Bitte schließen Sie die Datei in anderen Anwendungen. Erneut versuchen?\n\nBei „Nein“ und fortbestehender Sperre öffnet Reepax einen vorläufigen, eventuell älteren Stand. Änderungen daran speichert Reepax getrennt im Datenordner unter „{1}“. Beim nächsten Start gilt wieder das Original.",
         ["Dialog_DownloadsLoadFailedTitle"] = "Warnung – Downloads-Datei gesperrt",
         ["Dialog_DownloadsLoadFailedMessage"] = "Die Download-Liste ('downloads.json') konnte nicht geladen werden, da die Datei gesperrt oder beschädigt ist.\n\nUm Datenverlust zu verhindern, wurde das automatische Überschreiben der Datei deaktiviert.\nBitte stellen Sie sicher, dass keine andere Anwendung (wie ein Virenscanner oder Editor) die Datei sperrt, und starten Sie Reepax neu.",
         ["Dialog_SettingsLoadFailedTitle"] = "Warnung – Einstellungs-Datei gesperrt",

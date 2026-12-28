@@ -436,6 +436,7 @@ public static class Strings_en
         ["Status_DownloadTargetCannotBeReserved"] = "The download path could not be reserved. Check the folder and access permissions.",
         ["Dialog_RemoveExtensionTitle"] = "Remove Extension",
         ["Dialog_RemoveExtensionMessage"] = "Remove \"{0}\" and permanently delete its folder? To reinstall the same source archive, give it a new name in the extensions folder.",
+        ["Dialog_StorageRetryMessage"] = "Reepax cannot read “{0}” right now. Please close the file in other applications. Try again?\n\nIf you choose No and the file is still locked, Reepax will open a temporary, possibly older version. Changes to it are saved separately in the data folder as “{1}”. The next start uses the original file.",
         ["Dialog_DownloadsLoadFailedTitle"] = "Warning – Downloads File Locked",
         ["Dialog_DownloadsLoadFailedMessage"] = "The downloads list ('downloads.json') could not be loaded because the file is locked or corrupt.\n\nTo prevent data loss, automatic overwriting of the file has been disabled.\nPlease ensure no other application (such as an antivirus scanner or editor) is locking the file, and restart Reepax.",
         ["Dialog_SettingsLoadFailedTitle"] = "Warning – Settings File Locked",

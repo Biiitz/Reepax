@@ -125,11 +125,13 @@ public class DownloadPersistenceService : IDisposable
     private readonly Action<Action> _scheduleDownloadsWrite;
     private volatile bool _isDirty;
     private volatile bool _hasDownloadsLoadFailed;
+    private volatile ProtectedStorageLoad? _downloadsLoad;
     private volatile bool _hasHistoryLoadFailed;
     private long _downloadSnapshotSequence;
     private long _lastSavedDownloadsSequence;
     private long _latestHistorySaveSequence;
     private ObservableCollection<DownloadPackage>? _trackedPackages;
+    private ProtectedStorageLoad? _trackedLoad;
 
     public bool HasDownloadsLoadFailed => _hasDownloadsLoadFailed;
     public bool HasHistoryLoadFailed => _hasHistoryLoadFailed;
@@ -141,7 +143,11 @@ public class DownloadPersistenceService : IDisposable
     /// Reads a file with FileShare.ReadWrite and progressive backoff retries to gracefully handle transient locks (e.g. from antivirus or indexers).
     /// </summary>
     public static string? ReadFileWithRetry(string filePath, int maxAttempts = 4, int baseDelayMs = 25)
+        => ReadFileWithRetry(filePath, out _, maxAttempts, baseDelayMs);
+
+    internal static string? ReadFileWithRetry(string filePath, out bool unavailable, int maxAttempts = 4, int baseDelayMs = 25)
     {
+        unavailable = false;
         for (int attempt = 0; attempt < maxAttempts; attempt++)
         {
             try
@@ -154,6 +160,10 @@ public class DownloadPersistenceService : IDisposable
                 using var reader = new StreamReader(stream, Encoding.UTF8);
                 return reader.ReadToEnd();
             }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                return null;
+            }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 if (attempt < maxAttempts - 1)
@@ -162,6 +172,7 @@ public class DownloadPersistenceService : IDisposable
                 }
             }
         }
+        unavailable = true;
         return null;
     }
 
@@ -364,6 +375,7 @@ public class DownloadPersistenceService : IDisposable
             }
 
             _trackedPackages = packages;
+            _trackedLoad = _downloadsLoad;
             _packagesCollectionChangedHandler = (s, e) => OnTrackedPackagesCollectionChanged(s, e);
             _trackedPackages.CollectionChanged += _packagesCollectionChangedHandler;
 
@@ -762,11 +774,11 @@ public class DownloadPersistenceService : IDisposable
     {
         if (!_isDirty || _trackedPackages == null) return;
 
-        (List<DownloadPackageDto> Dtos, long Sequence)? snapshot = null;
+        DownloadSnapshot? snapshot = null;
 
         try
         {
-            snapshot = CaptureOnDispatcher<(List<DownloadPackageDto> Dtos, long Sequence)?>(() =>
+            snapshot = CaptureOnDispatcher<DownloadSnapshot?>(() =>
             {
                 if (_trackedPackages is not { } packages) return null;
                 _isDirty = false;
@@ -778,7 +790,7 @@ public class DownloadPersistenceService : IDisposable
             AppLogger.Error("[DownloadPersistenceService] Could not capture UI state", ex);
         }
 
-        if (snapshot is { } captured && SaveDownloadsInternal(captured.Dtos, captured.Sequence)) return;
+        if (snapshot is { } captured && SaveDownloadsInternal(captured)) return;
 
         _isDirty = true;
         try
@@ -1148,11 +1160,16 @@ public class DownloadPersistenceService : IDisposable
         return capture();
     }
 
-    private (List<DownloadPackageDto> Dtos, long Sequence) CaptureDownloads(IEnumerable<DownloadPackage> packages)
+    private readonly record struct DownloadSnapshot(List<DownloadPackageDto> Dtos, long Sequence, ProtectedStorageLoad? Load);
+
+    private DownloadSnapshot CaptureDownloads(IEnumerable<DownloadPackage> packages)
     {
         // Sequence the snapshot on the capture thread before it can be delayed by a background write.
         long sequence = Interlocked.Increment(ref _downloadSnapshotSequence);
-        return (CreateDtosInternal(packages), sequence);
+        // A later read does not replace the collection still tracked by the debounce timer.
+        var load = ReferenceEquals(packages, _trackedPackages) && _trackedLoad?.ConflictPath != null
+            ? _trackedLoad : _downloadsLoad;
+        return new(CreateDtosInternal(packages), sequence, load);
     }
 
     public void SaveDownloads(IEnumerable<DownloadPackage> packages, bool sync = false)
@@ -1161,8 +1178,8 @@ public class DownloadPersistenceService : IDisposable
 
         try
         {
-            var (dtos, sequence) = CaptureOnDispatcher(() => CaptureDownloads(packages), useDispatcher: !IsTestEnvironment);
-            SaveDownloadSnapshot(dtos, sequence, sync);
+            var snapshot = CaptureOnDispatcher(() => CaptureDownloads(packages), useDispatcher: !IsTestEnvironment);
+            SaveDownloadSnapshot(snapshot, sync);
         }
         catch (Exception ex)
         {
@@ -1174,24 +1191,19 @@ public class DownloadPersistenceService : IDisposable
     {
         if (!_isCustomPath && IsTestEnvironment) return;
 
-        SaveDownloadSnapshot(dtos, Interlocked.Increment(ref _downloadSnapshotSequence), sync);
+        SaveDownloadSnapshot(new(dtos, Interlocked.Increment(ref _downloadSnapshotSequence), _downloadsLoad), sync);
     }
 
-    private void SaveDownloadSnapshot(List<DownloadPackageDto> dtos, long sequence, bool sync)
+    private void SaveDownloadSnapshot(DownloadSnapshot snapshot, bool sync)
     {
-        if (sync)
-        {
-            SaveDownloadsInternal(dtos, sequence);
-        }
-        else
-        {
-            _scheduleDownloadsWrite(() => SaveDownloadsInternal(dtos, sequence));
-        }
+        if (sync) SaveDownloadsInternal(snapshot);
+        else _scheduleDownloadsWrite(() => SaveDownloadsInternal(snapshot));
     }
 
-    private bool SaveDownloadsInternal(List<DownloadPackageDto> dtos, long sequence)
+    private bool SaveDownloadsInternal(DownloadSnapshot snapshot)
     {
-        if (_hasDownloadsLoadFailed && dtos.Count == 0)
+        var (dtos, sequence, load) = snapshot;
+        if (_hasDownloadsLoadFailed && dtos.Count == 0 && load?.ConflictPath == null)
         {
             if (!IsTestEnvironment)
             {
@@ -1206,10 +1218,11 @@ public class DownloadPersistenceService : IDisposable
 
             lock (_fileLock)
             {
-                if (sequence <= _lastSavedDownloadsSequence)
-                {
+                // A background snapshot of the fallback must never target a reloaded primary.
+                var conflict = load?.ConflictPath != null ? load : _downloadsLoad;
+                string? conflictPath = conflict?.ConflictPath;
+                if (sequence <= (conflictPath == null ? _lastSavedDownloadsSequence : conflict!.LastSavedSequence))
                     return true;
-                }
 
                 var dir = Path.GetDirectoryName(_downloadsFilePath);
                 if (!string.IsNullOrWhiteSpace(dir))
@@ -1218,7 +1231,7 @@ public class DownloadPersistenceService : IDisposable
                 }
 
                 // If loading had previously failed but user now has items, create an emergency backup of the existing file before overwriting
-                if (_hasDownloadsLoadFailed && File.Exists(_downloadsFilePath))
+                if (conflictPath == null && _hasDownloadsLoadFailed && File.Exists(_downloadsFilePath))
                 {
                     try
                     {
@@ -1229,10 +1242,11 @@ public class DownloadPersistenceService : IDisposable
                     catch { }
                 }
 
-                ProtectedStorageBackup.Update<List<DownloadPackageDto>>(_downloadsFilePath, _jsonOptions);
+                if (conflictPath == null) ProtectedStorageBackup.Update<List<DownloadPackageDto>>(_downloadsFilePath, _jsonOptions);
 
                 var encryptedData = SecureAppDataStorage.EncryptString(json);
-                string tempFile = _downloadsFilePath + ".tmp";
+                string target = conflictPath ?? _downloadsFilePath;
+                string tempFile = target + ".tmp";
                 try
                 {
                     File.WriteAllText(tempFile, encryptedData);
@@ -1240,8 +1254,9 @@ public class DownloadPersistenceService : IDisposable
                     {
                         try
                         {
-                            File.Move(tempFile, _downloadsFilePath, overwrite: true);
-                            _lastSavedDownloadsSequence = sequence;
+                            File.Move(tempFile, target, overwrite: true);
+                            if (conflictPath == null) _lastSavedDownloadsSequence = sequence;
+                            else conflict!.LastSavedSequence = sequence;
                             return true;
                         }
                         catch (IOException) when (i < 2)
@@ -1687,21 +1702,12 @@ public class DownloadPersistenceService : IDisposable
 
             lock (_fileLock)
             {
-                bool primaryExists = File.Exists(_downloadsFilePath);
-                bool bakExists = File.Exists(bakFile);
-
-                if (primaryExists)
+                _downloadsLoad = new ProtectedStorageLoad(_downloadsFilePath, _isCustomPath ? null : ProtectedStorageLoad.AskToRetry);
+                raw = _downloadsLoad.Read(_downloadsFilePath, out bool primaryExists);
+                bool bakExists = false;
+                if (string.IsNullOrWhiteSpace(raw))
                 {
-                    raw = ReadFileWithRetry(_downloadsFilePath);
-                    if (string.IsNullOrWhiteSpace(raw) && !IsTestEnvironment)
-                    {
-                        AppLogger.Warn("[DownloadPersistenceService] downloads.json exists but could not be read (possibly locked). Trying backup...");
-                    }
-                }
-
-                if (string.IsNullOrWhiteSpace(raw) && bakExists)
-                {
-                    raw = ReadFileWithRetry(bakFile);
+                    raw = _downloadsLoad.Read(bakFile, out bakExists);
                     if (!string.IsNullOrWhiteSpace(raw))
                     {
                         loadedFromBak = true;
@@ -1719,7 +1725,7 @@ public class DownloadPersistenceService : IDisposable
                     {
                         AppLogger.Error("[DownloadPersistenceService] downloads.json and backup exist but could not be read.");
                     }
-                    NotifyUserLoadFailure();
+                    if (_downloadsLoad.ConflictPath == null) NotifyUserLoadFailure();
                     return result;
                 }
 
@@ -1753,17 +1759,14 @@ public class DownloadPersistenceService : IDisposable
                             File.Copy(_downloadsFilePath, corruptBackup, overwrite: true);
                         }
 
-                        if (File.Exists(bakFile))
+                        var bakRaw = _downloadsLoad.Read(bakFile, out _);
+                        if (!string.IsNullOrWhiteSpace(bakRaw))
                         {
-                            var bakRaw = ReadFileWithRetry(bakFile);
-                            if (!string.IsNullOrWhiteSpace(bakRaw))
+                            var bakJson = SecureAppDataStorage.DecryptString(bakRaw);
+                            dtos = JsonSerializer.Deserialize<List<DownloadPackageDto>>(bakJson, _jsonOptions);
+                            if (dtos != null && !IsTestEnvironment)
                             {
-                                var bakJson = SecureAppDataStorage.DecryptString(bakRaw);
-                                dtos = JsonSerializer.Deserialize<List<DownloadPackageDto>>(bakJson, _jsonOptions);
-                                if (dtos != null && !IsTestEnvironment)
-                                {
-                                    AppLogger.Warn("[DownloadPersistenceService] Downloads successfully restored from backup.");
-                                }
+                                AppLogger.Warn("[DownloadPersistenceService] Downloads successfully restored from backup.");
                             }
                         }
                     }
