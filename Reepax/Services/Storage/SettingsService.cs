@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Text.Json;
+using System.Threading;
 using Reepax.Models;
 
 namespace Reepax.Services.Storage;
@@ -23,7 +24,7 @@ public partial class SettingsService
     private readonly string _backupFilePath;
     private readonly bool _isCustomPath;
     private readonly object _fileLock = new();
-    private readonly System.Threading.Timer? _settingsDebounceTimer;
+    private readonly ITimer _settingsDebounceTimer;
     private volatile bool _isSettingsDirty;
     private AppSettings _currentSettings = new();
     private volatile bool _hasSettingsLoadFailed;
@@ -33,9 +34,14 @@ public partial class SettingsService
 
     public AppSettings Settings => _currentSettings;
 
-    public SettingsService(string? customSettingsFilePath = null)
+    public SettingsService(string? customSettingsFilePath = null) : this(customSettingsFilePath, null)
     {
-        _settingsDebounceTimer = new System.Threading.Timer(OnSettingsDebounceTimerElapsed, null, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
+    }
+
+    internal SettingsService(string? customSettingsFilePath, Func<TimerCallback, ITimer>? createTimer)
+    {
+        _settingsDebounceTimer = createTimer?.Invoke(OnSettingsDebounceTimerElapsed)
+            ?? new Timer(OnSettingsDebounceTimerElapsed, null, Timeout.Infinite, Timeout.Infinite);
         if (!string.IsNullOrWhiteSpace(customSettingsFilePath))
         {
             _settingsFilePath = customSettingsFilePath;
@@ -234,7 +240,7 @@ public partial class SettingsService
         _isSettingsDirty = true;
         try
         {
-            _settingsDebounceTimer?.Change(delayMs, System.Threading.Timeout.Infinite);
+            _settingsDebounceTimer.Change(TimeSpan.FromMilliseconds(delayMs), Timeout.InfiniteTimeSpan);
         }
         catch (ObjectDisposedException) { }
     }

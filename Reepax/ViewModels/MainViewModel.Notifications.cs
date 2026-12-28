@@ -115,7 +115,7 @@ public partial class MainViewModel
             if (SetProperty(ref _completionSoundVolume, clamped))
             {
                 _settingsService.Settings.CompletionSoundVolume = clamped;
-                _settingsService.SaveSettings();
+                _settingsService.RequestSaveSettings();
             }
         }
     }
@@ -130,7 +130,7 @@ public partial class MainViewModel
             if (SetProperty(ref _errorSoundVolume, clamped))
             {
                 _settingsService.Settings.ErrorSoundVolume = clamped;
-                _settingsService.SaveSettings();
+                _settingsService.RequestSaveSettings();
             }
         }
     }

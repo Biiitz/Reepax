@@ -1,8 +1,13 @@
-using Reepax.Helpers;
-using Reepax.Models;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using Reepax.Helpers;
+using Reepax.Models;
+using Reepax.Services.Audio;
+using Reepax.Services.Localization;
+using Reepax.Services.Storage;
 using Reepax.ViewModels;
 using Reepax.Views;
 using Xunit;
@@ -11,6 +16,143 @@ namespace Reepax.Tests;
 
 public partial class DialogUiTests
 {
+    [Theory]
+    [InlineData(true, "CompletionSoundVolumeContainer", "sounds_done")]
+    [InlineData(false, "ErrorSoundVolumeContainer", "sounds_error")]
+    public void SoundSettings_VolumeGesturesPreviewImmediatelyAndSaveOnce(bool completion, string container, string channel)
+    {
+        RunInSta(() =>
+        {
+            EnsureSettingsTheme();
+            var app = Application.Current;
+            var audio = AudioNotificationService.Instance;
+            var previous = (app.ShutdownMode, SettingsService.AppDataDirectoryOverride,
+                AppLogger.IsLoggingEnabled, audio.PreviewRequestedForTesting);
+            var directory = Directory.CreateTempSubdirectory("ReepaxVolume_");
+            Window? host = null;
+            try
+            {
+                app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+                SettingsService.AppDataDirectoryOverride = directory.FullName;
+                Assert.Equal(Path.Combine(directory.FullName, "logs"), SettingsService.LogsDirectory);
+                string path = Path.Combine(directory.FullName, "settings.json");
+                var timer = new VolumeSaveTimer();
+                var storage = new SettingsService(path, timer.Create);
+                var settings = storage.Settings;
+                settings.Language = LocalizationService.Instance.CurrentLanguage;
+                settings.DefaultDownloadDirectory = directory.FullName;
+                settings.EnableCompletionSound = settings.EnableErrorSound = true;
+                settings.DownloadSelectionOpacity = 0.35;
+                var vm = new MainViewModel(settingsService: storage);
+                var view = new SettingsView { DataContext = vm };
+                host = new Window { Content = view, Width = 900, Height = 680,
+                    Left = -10000, Top = -10000, ShowActivated = false, ShowInTaskbar = false };
+                host.Show();
+                RenderSettings(view, "VolumeGestures");
+                var slider = Assert.Single(Descendants<Slider>((Border)view.FindName(container)));
+                var track = (Track)slider.Template.FindName("PART_Track", slider);
+                Assert.True(track.ActualWidth > track.Thumb.ActualWidth);
+                var previews = new List<(string, int)>();
+                audio.PreviewRequestedForTesting = (folder, volume) => previews.Add((folder, volume));
+                storage.SaveSettings();
+                timer.Advance(350);
+                byte[] original = File.ReadAllBytes(path);
+                int CurrentVolume() => completion ? settings.CompletionSoundVolume : settings.ErrorSoundVolume;
+
+                // Ten one-percent steps through the real thumb and its two-way binding.
+                double step = (track.ActualWidth - track.Thumb.ActualWidth) / 100;
+                for (int i = 1; i <= 10; i++)
+                {
+                    track.Thumb.RaiseEvent(new DragDeltaEventArgs(-step, 0) { RoutedEvent = Thumb.DragDeltaEvent });
+                    Assert.Equal(80 - i, CurrentVolume());
+                    timer.Advance(40);
+                }
+                slider.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                    { RoutedEvent = Mouse.PreviewMouseUpEvent });
+                Assert.Equal((channel, 70), Assert.Single(previews));
+                Assert.Equal(original, File.ReadAllBytes(path));
+
+                slider.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, 0, 120)
+                    { RoutedEvent = Mouse.MouseWheelEvent });
+                Assert.Equal(75, CurrentVolume());
+                Assert.Equal((channel, 75), previews[1]);
+                timer.Advance(300);
+                slider.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(slider), 0, Key.Left)
+                    { RoutedEvent = Keyboard.KeyDownEvent });
+                Assert.Equal(70, CurrentVolume());
+                timer.Advance(349);
+                Assert.Equal(original, File.ReadAllBytes(path));
+                timer.Advance(1);
+
+                byte[] saved = File.ReadAllBytes(path);
+                Assert.Equal(original, File.ReadAllBytes(path + ".bak"));
+                Assert.True(SecureAppDataStorage.IsEncrypted(File.ReadAllText(path)));
+                var reopened = new SettingsService(path).Settings;
+                Assert.Equal(completion ? (70, 80) : (80, 70), (reopened.CompletionSoundVolume, reopened.ErrorSoundVolume));
+                Assert.Equal(0.35, reopened.DownloadSelectionOpacity);
+
+                vm.CompletionSoundVolume = settings.CompletionSoundVolume;
+                vm.ErrorSoundVolume = settings.ErrorSoundVolume;
+                timer.Advance(350);
+                Assert.Equal(saved, File.ReadAllBytes(path));
+
+                // Normal exit flushes outstanding changes before the timer expires.
+                vm.CompletionSoundVolume = 23;
+                vm.ErrorSoundVolume = 61;
+                Assert.Equal(saved, File.ReadAllBytes(path));
+                storage.SaveSettings();
+                byte[] flushed = File.ReadAllBytes(path);
+                reopened = new SettingsService(path).Settings;
+                Assert.Equal((23, 61), (reopened.CompletionSoundVolume, reopened.ErrorSoundVolume));
+                Assert.Equal(0.35, reopened.DownloadSelectionOpacity);
+                timer.Advance(350);
+                Assert.Equal(flushed, File.ReadAllBytes(path));
+                Assert.Equal(saved, File.ReadAllBytes(path + ".bak"));
+            }
+            finally
+            {
+                host?.Close();
+                audio.PreviewRequestedForTesting = previous.PreviewRequestedForTesting;
+                app.ShutdownMode = previous.ShutdownMode;
+                AppLogger.IsLoggingEnabled = previous.IsLoggingEnabled;
+                SettingsService.AppDataDirectoryOverride = previous.AppDataDirectoryOverride;
+                directory.Delete(true);
+            }
+        });
+    }
+
+    private sealed class VolumeSaveTimer : ITimer
+    {
+        private TimerCallback? _callback;
+        private TimeSpan? _remaining;
+
+        public ITimer Create(TimerCallback callback)
+        {
+            _callback = callback;
+            return this;
+        }
+
+        public bool Change(TimeSpan dueTime, TimeSpan period)
+        {
+            Assert.Equal(Timeout.InfiniteTimeSpan, period);
+            _remaining = dueTime;
+            return true;
+        }
+
+        public void Advance(int milliseconds)
+        {
+            _remaining -= TimeSpan.FromMilliseconds(milliseconds);
+            if (_remaining <= TimeSpan.Zero)
+            {
+                _remaining = null;
+                _callback!(null);
+            }
+        }
+
+        public void Dispose() => _remaining = null;
+        public ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
+    }
+
     [Theory]
     [InlineData("en")]
     [InlineData("de")]

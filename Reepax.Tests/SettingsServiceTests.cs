@@ -67,6 +67,21 @@ public class SettingsServiceTests : IDisposable
     }
 
     [Fact]
+    public void RequestSaveSettings_DefaultTimerPublishesBothVolumes()
+    {
+        string path = Path.Combine(_tempDirectory, "volumes.json");
+        var storage = new SettingsService(path);
+        storage.Settings.CompletionSoundVolume = 37;
+        storage.Settings.ErrorSoundVolume = 64;
+        storage.RequestSaveSettings();
+
+        Assert.True(SpinWait.SpinUntil(() => File.Exists(path), TimeSpan.FromSeconds(5)));
+        Assert.True(SecureAppDataStorage.IsEncrypted(File.ReadAllText(path)));
+        var reopened = new SettingsService(path).Settings;
+        Assert.Equal((37, 64), (reopened.CompletionSoundVolume, reopened.ErrorSoundVolume));
+    }
+
+    [Fact]
     public void AppearancePreferences_RoundTripThroughProtectedSettings()
     {
         var path = Path.Combine(_tempDirectory, "appearance.json");

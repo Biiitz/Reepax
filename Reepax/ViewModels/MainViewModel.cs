@@ -45,7 +45,7 @@ public enum SettingsCategory
 public partial class MainViewModel : ObservableObject
 {
     private readonly QueueManager _queueManager = QueueManager.Instance;
-    private readonly SettingsService _settingsService = SettingsService.Instance;
+    private readonly SettingsService _settingsService;
     private readonly System.Windows.Threading.DispatcherTimer? _statsTimer;
     private readonly System.Windows.Threading.DispatcherTimer? _updateTimer;
     private readonly SemaphoreSlim _metadataAnalysisGate = new(1, 1);
@@ -304,8 +304,10 @@ public partial class MainViewModel : ObservableObject
     }
 
     internal MainViewModel(Func<string, (string Name, long FreeBytes, long TotalBytes)?>? readDriveSpace = null,
-        Func<bool?>? readWindowsAutostart = null, Func<bool, bool>? setWindowsAutostart = null)
+        Func<bool?>? readWindowsAutostart = null, Func<bool, bool>? setWindowsAutostart = null,
+        SettingsService? settingsService = null)
     {
+        _settingsService = settingsService ?? SettingsService.Instance;
         _readDriveSpace = readDriveSpace ?? ReadDriveSpace;
         _readWindowsAutostart = readWindowsAutostart ?? WindowsStartupService.ReadAutostart;
         _setWindowsAutostart = setWindowsAutostart ?? WindowsStartupService.SetAutostart;
