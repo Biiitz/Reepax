@@ -59,9 +59,18 @@ public class AppSettings
     public PackageDoubleClickAction PackageDoubleClickAction { get; set; } = PackageDoubleClickAction.None;
     public bool StartWithWindows { get; set; } = false;
     public bool EnableCompletionNotifications { get; set; } = false;
+
+    public const int MaxSoundVolume = 150;
+    public bool EnableClickSound { get; set; }
+    public int ClickSoundVolume { get; set; } = 35;
+    public bool EnableToggleSound { get; set; }
+    public int ToggleSoundVolume { get; set; } = 35;
+    public bool EnableUntoggleSound { get; set; }
+    public int UntoggleSoundVolume { get; set; } = 35;
+
     public bool EnableCompletionSound { get; set; } = false;
     public CompletionSoundTrigger CompletionSoundTrigger { get; set; } = CompletionSoundTrigger.EntirePackage;
-    public string SelectedCompletionSound { get; set; } = "sounds/1.wav";
+    public string SelectedCompletionSound { get; set; } = Services.Audio.SoundCatalog.Completion.DefaultSound;
 
     private int _completionSoundVolume = 80;
     public int CompletionSoundVolume
@@ -75,7 +84,7 @@ public class AppSettings
     }
 
     public bool EnableErrorSound { get; set; } = false;
-    public string SelectedErrorSound { get; set; } = "sounds/1.wav";
+    public string SelectedErrorSound { get; set; } = Services.Audio.SoundCatalog.Failure.DefaultSound;
 
     private int _errorSoundVolume = 80;
     public int ErrorSoundVolume
@@ -276,19 +285,21 @@ public class AppSettings
         return list;
     }
 
-    public static string[] ValidCompletionSounds => Services.Audio.SoundCatalog.Default.Sounds.Select(sound => sound.Value).ToArray();
-    public static string[] ValidErrorSounds => ValidCompletionSounds;
+    public static string[] ValidCompletionSounds => Services.Audio.SoundCatalog.Completion.Sounds.Select(sound => sound.Value).ToArray();
+    public static string[] ValidErrorSounds => Services.Audio.SoundCatalog.Failure.Sounds.Select(sound => sound.Value).ToArray();
 
     public static void SanitizeSoundSettings(AppSettings? settings)
     {
         if (settings == null) return;
-        var catalog = Services.Audio.SoundCatalog.Default;
-        settings.SelectedCompletionSound = catalog.SanitizeSelection(settings.SelectedCompletionSound);
-        settings.SelectedErrorSound = catalog.SanitizeSelection(settings.SelectedErrorSound);
+        settings.SelectedCompletionSound = Services.Audio.SoundCatalog.Completion.SanitizeSelection(settings.SelectedCompletionSound);
+        settings.SelectedErrorSound = Services.Audio.SoundCatalog.Failure.SanitizeSelection(settings.SelectedErrorSound);
 
         // Volume clamping
-        settings.CompletionSoundVolume = Math.Clamp(settings.CompletionSoundVolume, 0, 100);
-        settings.ErrorSoundVolume = Math.Clamp(settings.ErrorSoundVolume, 0, 100);
+        settings.ClickSoundVolume = Math.Clamp(settings.ClickSoundVolume, 0, MaxSoundVolume);
+        settings.ToggleSoundVolume = Math.Clamp(settings.ToggleSoundVolume, 0, MaxSoundVolume);
+        settings.UntoggleSoundVolume = Math.Clamp(settings.UntoggleSoundVolume, 0, MaxSoundVolume);
+        settings.CompletionSoundVolume = Math.Clamp(settings.CompletionSoundVolume, 0, MaxSoundVolume);
+        settings.ErrorSoundVolume = Math.Clamp(settings.ErrorSoundVolume, 0, MaxSoundVolume);
     }
 }
 

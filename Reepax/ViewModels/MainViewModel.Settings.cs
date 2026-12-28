@@ -384,6 +384,7 @@ public partial class MainViewModel
     public void ToggleClipboardMonitor()
     {
         EnableClipboardMonitor = !EnableClipboardMonitor;
+        Services.Audio.AudioNotificationService.Instance.PlaySwitch(EnableClipboardMonitor);
     }
 
     public string ClipboardMonitorTooltip => EnableClipboardMonitor

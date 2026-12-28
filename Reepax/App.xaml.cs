@@ -102,6 +102,7 @@ public partial class App : Application
         });
 
         base.OnStartup(e);
+        Services.Audio.InteractionInput.Register();
 
         try
         {

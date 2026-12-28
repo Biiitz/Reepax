@@ -16,6 +16,91 @@ namespace Reepax.Tests;
 
 public class AudioNotificationTests
 {
+    [Fact]
+    public async Task CancellingVerification_DoesNotAnnounceSuccessOrFailure()
+    {
+        var settings = SettingsService.Instance.Settings;
+        var audio = AudioNotificationService.Instance;
+        var previous = (settings.CompletionSoundTrigger, settings.EnableChecksumVerification,
+            settings.EnableCompletionSound, settings.EnableErrorSound, audio.NotificationRequestedForTesting);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var queue = new QueueManager(false, async (_, token) =>
+        {
+            started.SetResult();
+            await Task.Delay(Timeout.Infinite, token);
+            throw new InvalidOperationException();
+        });
+        var item = new DownloadItem { FileName = "payload.bin", Status = DownloadStatus.Completed };
+        var sounds = new List<string>();
+        try
+        {
+            settings.CompletionSoundTrigger = CompletionSoundTrigger.IndividualFiles;
+            settings.EnableChecksumVerification = settings.EnableCompletionSound = settings.EnableErrorSound = true;
+            audio.NotificationRequestedForTesting = (category, _) => sounds.Add(category);
+            var completion = queue.HandleDownloadCompleted(item);
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await queue.StopCompletionsForRemovalAsync([item]).WaitAsync(TimeSpan.FromSeconds(10));
+            await completion;
+            await queue.ReleaseItemsFromRemovalAsync([item], removed: true);
+            Assert.Equal(DownloadStatus.Paused, item.Status);
+            Assert.Empty(sounds);
+        }
+        finally
+        {
+            (settings.CompletionSoundTrigger, settings.EnableChecksumVerification,
+                settings.EnableCompletionSound, settings.EnableErrorSound, audio.NotificationRequestedForTesting) = previous;
+        }
+    }
+
+    [Theory]
+    [InlineData(CompletionSoundTrigger.IndividualFiles, true, true)]
+    [InlineData(CompletionSoundTrigger.EntirePackage, true, true)]
+    [InlineData(CompletionSoundTrigger.IndividualFiles, false, true)]
+    [InlineData(CompletionSoundTrigger.IndividualFiles, true, false)]
+    public async Task RejectedArchive_OnlyReportsFinalFailure(CompletionSoundTrigger trigger, bool enabled, bool newTransfer)
+    {
+        var settings = SettingsService.Instance.Settings;
+        var audio = AudioNotificationService.Instance;
+        var previous = (settings.CompletionSoundTrigger, settings.EnableChecksumVerification,
+            settings.MaxAutoRetryOnCorruption, settings.EnableCompletionSound, settings.EnableErrorSound,
+            audio.NotificationRequestedForTesting);
+        var directory = Directory.CreateTempSubdirectory("RejectedAudio_");
+        var path = Path.Combine(directory.FullName, "payload.zip");
+        byte[] bytes = Enumerable.Range(0, 91).Select(i => (byte)i).ToArray();
+        var item = new DownloadItem { FileName = "payload.zip", SaveFilePath = path, TotalBytes = bytes.Length,
+            DownloadedBytes = bytes.Length, Status = DownloadStatus.Completed };
+        var queue = new QueueManager(false);
+        var sounds = new List<string>();
+        try
+        {
+            settings.CompletionSoundTrigger = trigger;
+            settings.EnableChecksumVerification = settings.EnableCompletionSound = true;
+            settings.EnableErrorSound = enabled;
+            settings.MaxAutoRetryOnCorruption = 1;
+            audio.NotificationRequestedForTesting = (category, _) => sounds.Add(category);
+            File.WriteAllBytes(path, bytes);
+            await queue.HandleDownloadCompleted(item, newTransfer).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(DownloadStatus.Queued, item.Status);
+            Assert.Equal(1, item.RetryCount);
+            Assert.Empty(sounds);
+            File.WriteAllBytes(path, bytes);
+            item.DownloadedBytes = bytes.Length;
+            item.Status = DownloadStatus.Completed;
+            await queue.HandleDownloadCompleted(item, newTransfer).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(DownloadStatus.Failed, item.Status);
+            Assert.Equal(DownloadFailureKind.InvalidArchive, item.FailureDetails?.Kind);
+            Assert.Equal(bytes, File.ReadAllBytes(path));
+            Assert.Equal(enabled && newTransfer ? new[] { "sounds_error" } : Array.Empty<string>(), sounds);
+        }
+        finally
+        {
+            (settings.CompletionSoundTrigger, settings.EnableChecksumVerification,
+                settings.MaxAutoRetryOnCorruption, settings.EnableCompletionSound, settings.EnableErrorSound,
+                audio.NotificationRequestedForTesting) = previous;
+            directory.Delete(recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData(CompletionSoundTrigger.IndividualFiles, true, true)]
     [InlineData(CompletionSoundTrigger.EntirePackage, true, true)]
@@ -154,7 +239,8 @@ public class AudioNotificationTests
     {
         var resolved = AudioNotificationService.ResolvePlayableSoundPath("sounds_done", fileName);
         Assert.NotNull(resolved);
-        Assert.Equal("1.wav", Path.GetFileName(resolved));
+        Assert.Equal("crest.wav", Path.GetFileName(resolved));
+        Assert.Equal("downlink.wav", Path.GetFileName(AudioNotificationService.ResolvePlayableSoundPath("sounds_error", fileName)));
         Assert.True(File.Exists(resolved));
         Assert.Null(AudioNotificationService.ResolvePlayableSoundPath("unavailable", fileName));
     }
@@ -282,6 +368,40 @@ public class AudioNotificationTests
         Assert.Equal(1, voices[1].PlayCalls);
     }
 
+    [Fact]
+    public void InteractionSounds_ReusePlayersWithoutThrottlingAndRecoverFromFailure()
+    {
+        var voices = new List<FakeAudioVoice>();
+        var source = SoundUri("click");
+        using var player = new InteractionVoice(() =>
+        {
+            var voice = new FakeAudioVoice();
+            voices.Add(voice);
+            return voice;
+        }, source);
+        double volume = 0.4;
+        player.Play(() => volume);
+        var first = Assert.Single(voices);
+        Assert.Equal(source, first.Source);
+        volume = 0;
+        first.RaiseOpened();
+        Assert.Equal(0, first.PlayCalls);
+        for (int i = 0; i < 10; i++) player.Play(() => 0.15);
+        Assert.Equal(10, first.PlayCalls);
+        Assert.Equal(0.15, first.Volume);
+        Assert.Equal(1, first.OpenCalls);
+        first.RaiseFailed();
+        Assert.Equal(1, first.DisposeCalls);
+        player.Play(() => 0.3);
+        Assert.Equal(2, voices.Count);
+        player.Dispose();
+        voices[1].OpenedSnapshot?.Invoke();
+        Assert.Equal(0, voices[1].PlayCalls);
+        Assert.Equal(1, voices[1].DisposeCalls);
+        player.Play(() => 0.4);
+        Assert.Equal(2, voices.Count);
+    }
+
     private static Uri SoundUri(string name) => new("https://example.invalid/" + name + ".mp3");
 
     private static AudioNotificationPlayback CreatePlayback(List<FakeAudioVoice> voices, Func<long> timestamp) => new(() =>
@@ -318,14 +438,18 @@ public class AudioNotificationTests
     }
 
     [Fact]
-    public void AudioAssets_AllRegisteredFilesExistForBothNotificationCategories()
+    public void AudioAssets_ResolveOnlyWithinTheirOwnCategory()
     {
-        Assert.NotEmpty(SoundCatalog.Default.Sounds);
-        foreach (var sound in SoundCatalog.Default.Sounds)
+        foreach (var category in new[] { "sounds_done", "sounds_error" })
         {
-            foreach (var category in new[] { "sounds_done", "sounds_error" })
+            var catalog = category == "sounds_done" ? SoundCatalog.Completion : SoundCatalog.Failure;
+            Assert.Equal(7, catalog.Sounds.Count);
+            foreach (var sound in catalog.Sounds)
+            {
                 Assert.Equal(sound.FullPath, AudioNotificationService.ResolveSoundPath(category, sound.Value));
-            Assert.True(File.Exists(sound.FullPath));
+                Assert.Null(AudioNotificationService.ResolveSoundPath(category == "sounds_done" ? "sounds_error" : "sounds_done", sound.Value));
+                Assert.True(File.Exists(sound.FullPath));
+            }
         }
     }
 
@@ -337,7 +461,9 @@ public class AudioNotificationTests
         bool completion = folder == "sounds_done";
         var catalog = completion ? AppSettings.ValidCompletionSounds : AppSettings.ValidErrorSounds;
         var project = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "Reepax"));
-        var files = Directory.GetFiles(Path.Combine(project, "Assets", "sounds"), "*.wav").Select(path => "sounds/" + Path.GetFileName(path)).ToArray();
+        var directory = completion ? "completion" : "failure";
+        var files = Directory.GetFiles(Path.Combine(project, "Assets", "sounds", directory), "*.wav")
+            .Select(path => $"sounds/{directory}/" + Path.GetFileName(path)).ToArray();
         Assert.Equal(catalog.OrderBy(name => name, StringComparer.Ordinal), files.OrderBy(name => name, StringComparer.Ordinal));
         var view = XDocument.Load(Path.Combine(project, "Views", "SettingsView.xaml"));
         XNamespace xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
@@ -346,12 +472,14 @@ public class AudioNotificationTests
         string prefix = completion ? "Completion" : "Error";
         Assert.Equal("{Binding Selected" + prefix + "Sound, Mode=TwoWay}", (string?)selector.Attribute("SelectedValue"));
         Assert.Equal(prefix + "Sound_SelectionCommitted", (string?)selector.Attribute("SelectionCommitted"));
-        Assert.Equal("{Binding SoundOptions}", (string?)selector.Attribute("ItemsSource"));
+        Assert.Equal("{Binding " + prefix + "SoundOptions}", (string?)selector.Attribute("ItemsSource"));
         Assert.Equal("7", (string?)selector.Attribute("MaxVisibleItems"));
-        Assert.Equal(AppSettings.ValidCompletionSounds, AppSettings.ValidErrorSounds);
+        Assert.Empty(AppSettings.ValidCompletionSounds.Intersect(AppSettings.ValidErrorSounds));
         foreach (var sound in catalog)
         {
-            var settings = new AppSettings { SelectedCompletionSound = completion ? sound : "sounds/1.wav", SelectedErrorSound = completion ? "sounds/1.wav" : sound };
+            var settings = new AppSettings();
+            if (completion) settings.SelectedCompletionSound = sound;
+            else settings.SelectedErrorSound = sound;
             var restored = JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(settings))!;
             AppSettings.SanitizeSoundSettings(restored);
             Assert.Equal(sound, completion ? restored.SelectedCompletionSound : restored.SelectedErrorSound);
@@ -363,10 +491,12 @@ public class AudioNotificationTests
     {
         var settings = new AppSettings();
 
+        Assert.False(settings.EnableClickSound || settings.EnableToggleSound || settings.EnableUntoggleSound);
+        Assert.Equal((35, 35, 35), (settings.ClickSoundVolume, settings.ToggleSoundVolume, settings.UntoggleSoundVolume));
         Assert.False(settings.EnableCompletionSound);
-        Assert.Equal("sounds/1.wav", settings.SelectedCompletionSound);
+        Assert.Equal("sounds/completion/crest.wav", settings.SelectedCompletionSound);
         Assert.False(settings.EnableErrorSound);
-        Assert.Equal("sounds/1.wav", settings.SelectedErrorSound);
+        Assert.Equal("sounds/failure/downlink.wav", settings.SelectedErrorSound);
         Assert.Equal(80, settings.SoundVolume);
         Assert.Equal(80, settings.CompletionSoundVolume);
         Assert.Equal(80, settings.ErrorSoundVolume);
@@ -378,9 +508,9 @@ public class AudioNotificationTests
         var original = new AppSettings
         {
             EnableCompletionSound = false,
-            SelectedCompletionSound = "sounds/4.wav",
+            SelectedCompletionSound = "sounds/completion/ripple.wav",
             EnableErrorSound = false,
-            SelectedErrorSound = "sounds/2.wav",
+            SelectedErrorSound = "sounds/failure/nightfall.wav",
             SoundVolume = 45,
             CompletionSoundVolume = 65,
             ErrorSoundVolume = 90
@@ -391,9 +521,9 @@ public class AudioNotificationTests
 
         Assert.NotNull(deserialized);
         Assert.False(deserialized.EnableCompletionSound);
-        Assert.Equal("sounds/4.wav", deserialized.SelectedCompletionSound);
+        Assert.Equal("sounds/completion/ripple.wav", deserialized.SelectedCompletionSound);
         Assert.False(deserialized.EnableErrorSound);
-        Assert.Equal("sounds/2.wav", deserialized.SelectedErrorSound);
+        Assert.Equal("sounds/failure/nightfall.wav", deserialized.SelectedErrorSound);
         Assert.Equal(65, deserialized.CompletionSoundVolume);
         Assert.Equal(90, deserialized.ErrorSoundVolume);
     }
@@ -421,10 +551,10 @@ public class AudioNotificationTests
         var ex2 = Record.Exception(() => service.PlayErrorSound());
         Assert.Null(ex2);
 
-        var ex3 = Record.Exception(() => service.PlayPreview("sounds_done", "sounds/1.wav", 50));
+        var ex3 = Record.Exception(() => service.PlayPreview("sounds_done", "sounds/completion/crest.wav", 50));
         Assert.Null(ex3);
 
-        var ex4 = Record.Exception(() => service.PlayPreview("sounds_error", "sounds/2.wav", 100));
+        var ex4 = Record.Exception(() => service.PlayPreview("sounds_error", "sounds/failure/nightfall.wav", 100));
         Assert.Null(ex4);
     }
 
@@ -433,7 +563,7 @@ public class AudioNotificationTests
     {
         Assert.Null(AudioNotificationService.ResolveSoundPath("", ""));
         Assert.Null(AudioNotificationService.ResolveSoundPath("sounds_done", ""));
-        Assert.Null(AudioNotificationService.ResolveSoundPath("", "sounds/1.wav"));
+        Assert.Null(AudioNotificationService.ResolveSoundPath("", "sounds/completion/crest.wav"));
 
         string? nonExistent = AudioNotificationService.ResolveSoundPath("non_existent_folder", "missing.mp3");
         Assert.Null(nonExistent);
@@ -451,6 +581,12 @@ public class AudioNotificationTests
     [InlineData("Settings_Sound_Trigger_Subtitle")]
     [InlineData("Settings_Sound_Trigger_EntirePackage")]
     [InlineData("Settings_Sound_Trigger_IndividualFiles")]
+    [InlineData("Settings_Sound_Click_Title")]
+    [InlineData("Settings_Sound_Click_Subtitle")]
+    [InlineData("Settings_Sound_Toggle_Title")]
+    [InlineData("Settings_Sound_Toggle_Subtitle")]
+    [InlineData("Settings_Sound_Untoggle_Title")]
+    [InlineData("Settings_Sound_Untoggle_Subtitle")]
     [InlineData("Settings_Sound_Error_Title")]
     [InlineData("Settings_Sound_Error_Subtitle")]
     [InlineData("Settings_Sound_Chip_ToolTip")]
@@ -465,14 +601,14 @@ public class AudioNotificationTests
     }
 
     [Theory]
-    [InlineData("sounds/1.wav", "Sound 1")]
-    [InlineData("sounds/2.wav", "Sound 2")]
-    [InlineData("sounds/3.wav", "Sound 3")]
-    [InlineData("sounds/4.wav", "Sound 4")]
-    [InlineData("sounds/5.wav", "Sound 5")]
-    [InlineData("sounds/6.wav", "Sound 6")]
-    [InlineData(null, "Sound 1")]
-    [InlineData("", "Sound 1")]
+    [InlineData("sounds/completion/crest.wav", "Crest")]
+    [InlineData("sounds/completion/ping.wav", "Ping")]
+    [InlineData("sounds/completion/release.wav", "Release")]
+    [InlineData("sounds/completion/ripple.wav", "Ripple")]
+    [InlineData("sounds/completion/signal.wav", "Signal")]
+    [InlineData("sounds/completion/summit.wav", "Summit")]
+    [InlineData(null, "Crest")]
+    [InlineData("", "Crest")]
     public void MainViewModel_SoundDisplayName_FormatsCorrectly(string? soundFile, string expected)
     {
         var vm = new ViewModels.MainViewModel();
@@ -481,7 +617,7 @@ public class AudioNotificationTests
     }
 
     [Fact]
-    public void MainViewModel_AreSoundEffectsEnabled_ReflectsBothSounds()
+    public void MainViewModel_AreSoundEffectsEnabled_ReflectsAllChannels()
     {
         var vm = new ViewModels.MainViewModel();
 
@@ -500,6 +636,16 @@ public class AudioNotificationTests
         vm.EnableCompletionSound = false;
         vm.EnableErrorSound = false;
         Assert.False(vm.AreSoundEffectsEnabled);
+        vm.EnableClickSound = true;
+        Assert.True(vm.AreSoundEffectsEnabled);
+        vm.EnableClickSound = false;
+        vm.EnableToggleSound = true;
+        Assert.True(vm.AreSoundEffectsEnabled);
+        vm.EnableToggleSound = false;
+        vm.EnableUntoggleSound = true;
+        Assert.True(vm.AreSoundEffectsEnabled);
+        vm.EnableUntoggleSound = false;
+        Assert.False(vm.AreSoundEffectsEnabled);
     }
 
     [Fact]
@@ -513,10 +659,10 @@ public class AudioNotificationTests
                 triggered.Add(e.PropertyName);
         };
 
-        vm.SelectedCompletionSound = "sounds/3.wav";
+        vm.SelectedCompletionSound = "sounds/completion/release.wav";
         Assert.Contains(nameof(vm.SelectedCompletionSoundDisplayName), triggered);
 
-        vm.SelectedErrorSound = "sounds/2.wav";
+        vm.SelectedErrorSound = "sounds/failure/nightfall.wav";
         Assert.Contains(nameof(vm.SelectedErrorSoundDisplayName), triggered);
 
         vm.EnableCompletionSound = true;
@@ -528,24 +674,24 @@ public class AudioNotificationTests
     {
         var vm = new ViewModels.MainViewModel
         {
-            SelectedCompletionSound = "sounds/1.wav"
+            SelectedCompletionSound = "sounds/completion/crest.wav"
         };
 
         // Forward cycling includes the newly registered sounds.
         vm.CycleCompletionSound(true);
-        Assert.Equal("sounds/2.wav", vm.SelectedCompletionSound);
+        Assert.Equal("sounds/completion/ping.wav", vm.SelectedCompletionSound);
 
         vm.CycleCompletionSound(true);
-        Assert.Equal("sounds/3.wav", vm.SelectedCompletionSound);
+        Assert.Equal("sounds/completion/release.wav", vm.SelectedCompletionSound);
 
-        vm.SelectedCompletionSound = "sounds/10.wav";
+        vm.SelectedCompletionSound = "sounds/completion/ripple.wav";
         vm.CycleCompletionSound(true);
-        Assert.Equal("sounds/11.wav", vm.SelectedCompletionSound);
+        Assert.Equal("sounds/completion/signal.wav", vm.SelectedCompletionSound);
         vm.CycleCompletionSound(true);
-        Assert.Equal("sounds/12.wav", vm.SelectedCompletionSound);
+        Assert.Equal("sounds/completion/summit.wav", vm.SelectedCompletionSound);
         vm.SelectedCompletionSound = AppSettings.ValidCompletionSounds[^1];
         vm.CycleCompletionSound(true);
-        Assert.Equal("sounds/1.wav", vm.SelectedCompletionSound);
+        Assert.Equal("sounds/completion/crest.wav", vm.SelectedCompletionSound);
 
         // Backward cycling wraps to the final registered sound.
         vm.CycleCompletionSound(false);
@@ -560,18 +706,18 @@ public class AudioNotificationTests
     {
         var vm = new ViewModels.MainViewModel
         {
-            SelectedErrorSound = "sounds/1.wav"
+            SelectedErrorSound = "sounds/failure/downlink.wav"
         };
 
         // Forward cycling includes the newly registered sounds.
         vm.CycleErrorSound(true);
-        Assert.Equal("sounds/2.wav", vm.SelectedErrorSound);
+        Assert.Equal("sounds/failure/nightfall.wav", vm.SelectedErrorSound);
 
         vm.CycleErrorSound(true);
-        Assert.Equal("sounds/3.wav", vm.SelectedErrorSound);
+        Assert.Equal("sounds/failure/nudge.wav", vm.SelectedErrorSound);
         vm.SelectedErrorSound = AppSettings.ValidErrorSounds[^1];
         vm.CycleErrorSound(true);
-        Assert.Equal("sounds/1.wav", vm.SelectedErrorSound);
+        Assert.Equal("sounds/failure/downlink.wav", vm.SelectedErrorSound);
 
         // Backward cycling wraps to the final registered sound.
         vm.CycleErrorSound(false);
@@ -586,17 +732,17 @@ public class AudioNotificationTests
     {
         var vm = new ViewModels.MainViewModel();
 
-        vm.SelectAndPreviewCompletionSound("sounds/7.wav");
-        Assert.Equal("sounds/7.wav", vm.SelectedCompletionSound);
-        Assert.Equal("Sound 7", vm.SelectedCompletionSoundDisplayName);
+        vm.SelectAndPreviewCompletionSound("sounds/completion/tine.wav");
+        Assert.Equal("sounds/completion/tine.wav", vm.SelectedCompletionSound);
+        Assert.Equal("Tine", vm.SelectedCompletionSoundDisplayName);
 
-        vm.SelectAndPreviewCompletionSound("sounds/10.wav");
-        Assert.Equal("sounds/10.wav", vm.SelectedCompletionSound);
-        Assert.Equal("Sound 10", vm.SelectedCompletionSoundDisplayName);
+        vm.SelectAndPreviewCompletionSound("sounds/completion/ripple.wav");
+        Assert.Equal("sounds/completion/ripple.wav", vm.SelectedCompletionSound);
+        Assert.Equal("Ripple", vm.SelectedCompletionSoundDisplayName);
 
-        vm.SelectAndPreviewErrorSound("sounds/2.wav");
-        Assert.Equal("sounds/2.wav", vm.SelectedErrorSound);
-        Assert.Equal("Sound 2", vm.SelectedErrorSoundDisplayName);
+        vm.SelectAndPreviewErrorSound("sounds/failure/nightfall.wav");
+        Assert.Equal("sounds/failure/nightfall.wav", vm.SelectedErrorSound);
+        Assert.Equal("Nightfall", vm.SelectedErrorSoundDisplayName);
     }
 
     [Fact]
@@ -608,7 +754,7 @@ public class AudioNotificationTests
         Assert.Equal(42, vm.CompletionSoundVolume);
 
         vm.CompletionSoundVolume = 150;
-        Assert.Equal(100, vm.CompletionSoundVolume);
+        Assert.Equal(150, vm.CompletionSoundVolume);
 
         vm.CompletionSoundVolume = -20;
         Assert.Equal(0, vm.CompletionSoundVolume);
@@ -617,7 +763,7 @@ public class AudioNotificationTests
         Assert.Equal(65, vm.ErrorSoundVolume);
 
         vm.ErrorSoundVolume = 200;
-        Assert.Equal(100, vm.ErrorSoundVolume);
+        Assert.Equal(150, vm.ErrorSoundVolume);
 
         vm.ErrorSoundVolume = -5;
         Assert.Equal(0, vm.ErrorSoundVolume);
@@ -657,17 +803,17 @@ public class AudioNotificationTests
     {
         var settings = new AppSettings
         {
-            SelectedCompletionSound = "3",
-            SelectedErrorSound = "2",
+            SelectedCompletionSound = "RELEASE",
+            SelectedErrorSound = "nightfall",
             CompletionSoundVolume = 150,
             ErrorSoundVolume = -25
         };
 
         AppSettings.SanitizeSoundSettings(settings);
 
-        Assert.Equal("sounds/3.wav", settings.SelectedCompletionSound);
-        Assert.Equal("sounds/2.wav", settings.SelectedErrorSound);
-        Assert.Equal(100, settings.CompletionSoundVolume);
+        Assert.Equal("sounds/completion/release.wav", settings.SelectedCompletionSound);
+        Assert.Equal("sounds/failure/nightfall.wav", settings.SelectedErrorSound);
+        Assert.Equal(150, settings.CompletionSoundVolume);
         Assert.Equal(0, settings.ErrorSoundVolume);
 
         // Fallback for invalid sound names
@@ -675,28 +821,25 @@ public class AudioNotificationTests
         settings.SelectedErrorSound = "non_existent.wav";
         AppSettings.SanitizeSoundSettings(settings);
 
-        Assert.Equal("sounds/1.wav", settings.SelectedCompletionSound);
-        Assert.Equal("sounds/1.wav", settings.SelectedErrorSound);
+        Assert.Equal("sounds/completion/crest.wav", settings.SelectedCompletionSound);
+        Assert.Equal("sounds/failure/downlink.wav", settings.SelectedErrorSound);
     }
 
     [Theory]
     [InlineData("sounds/1.wav")]
-    [InlineData("sounds/2.wav")]
-    [InlineData("sounds/3.wav")]
-    [InlineData("sounds/4.wav")]
-    [InlineData("sounds/5.wav")]
-    [InlineData("sounds/6.wav")]
-    [InlineData("sounds/7.wav")]
-    [InlineData("sounds/8.wav")]
-    [InlineData("sounds/9.wav")]
-    [InlineData("sounds/10.wav")]
-    [InlineData("sounds/11.wav")]
-    [InlineData("sounds/12.wav")]
-    public void AppSettings_AudioProperties_Sanitization_PreservesAllCompletionSounds(string sound)
+    [InlineData("sounds/31.wav")]
+    [InlineData("sounds/click/nib.wav")]
+    [InlineData("sounds/toggle-untoggle/toggle-Clasp.wav")]
+    [InlineData("../sounds/completion/ping.wav")]
+    [InlineData("12.mp3")]
+    [InlineData("3")]
+    [InlineData(null)]
+    public void ObsoleteOrUnrelatedSelections_FallBackWithinEachCategory(string? value)
     {
-        var settings = new AppSettings { SelectedCompletionSound = sound };
+        var settings = new AppSettings { SelectedCompletionSound = value!, SelectedErrorSound = value! };
         AppSettings.SanitizeSoundSettings(settings);
-        Assert.Equal(sound, settings.SelectedCompletionSound);
+        Assert.Equal("sounds/completion/crest.wav", settings.SelectedCompletionSound);
+        Assert.Equal("sounds/failure/downlink.wav", settings.SelectedErrorSound);
     }
 
     [Fact]
@@ -736,20 +879,14 @@ public class AudioNotificationTests
         Assert.Equal(0.0, AudioNotificationService.ConvertToMediaPlayerVolume(-10));
         Assert.Equal(0.99, AudioNotificationService.ConvertToMediaPlayerVolume(150));
 
-        // 100% must map to 0.99 (wpfgfx native 99, avoiding 100% drop to 50% default volume)
-        Assert.Equal(0.99, AudioNotificationService.ConvertToMediaPlayerVolume(100));
+        Assert.Equal(0.99, AudioNotificationService.ConvertToMediaPlayerVolume(151));
+        Assert.Equal(0.66, AudioNotificationService.ConvertToMediaPlayerVolume(100), 10);
 
-        // 99% must be strictly less than 100%
-        double vol99 = AudioNotificationService.ConvertToMediaPlayerVolume(99);
-        double vol100 = AudioNotificationService.ConvertToMediaPlayerVolume(100);
-        Assert.True(vol100 > vol99, $"100% ({vol100}) should be strictly greater than 99% ({vol99})");
-
-        // Monotonic non-decreasing across entire 0..100 range
         double prev = 0.0;
-        for (int p = 0; p <= 100; p++)
+        for (int p = 1; p <= 150; p++)
         {
             double current = AudioNotificationService.ConvertToMediaPlayerVolume(p);
-            Assert.True(current >= prev, $"Volume at {p}% ({current}) must be >= previous ({prev})");
+            Assert.True(current > prev, $"Volume at {p}% ({current}) must exceed previous ({prev})");
             Assert.True(current <= 0.99, $"Volume at {p}% ({current}) must never exceed 0.99");
             prev = current;
         }

@@ -5,6 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using Reepax.Services.Audio;
 using Reepax.ViewModels;
 
 namespace Reepax.Views;
@@ -17,6 +18,11 @@ public partial class SettingsView : UserControl
     public SettingsView()
     {
         InitializeComponent();
+        CompletionVolume.PreviewRequested += () => ViewModel?.PreviewCompletionVolumeSound();
+        ErrorVolume.PreviewRequested += () => ViewModel?.PreviewErrorVolumeSound();
+        ClickVolume.PreviewRequested += () => AudioNotificationService.Instance.PlayInteraction(InteractionSound.Click, ClickVolume.Volume);
+        ToggleVolume.PreviewRequested += () => AudioNotificationService.Instance.PlayInteraction(InteractionSound.Toggle, ToggleVolume.Volume);
+        UntoggleVolume.PreviewRequested += () => AudioNotificationService.Instance.PlayInteraction(InteractionSound.Untoggle, UntoggleVolume.Volume);
         SpeedLimitBox.LostKeyboardFocus += (_, _) => ViewModel?.RestoreInvalidSpeedLimit();
         SpeedLimitBox.IsVisibleChanged += (_, _) =>
         {
@@ -75,8 +81,7 @@ public partial class SettingsView : UserControl
         HookViewModel();
         BuildSettingsSearchIndex();
         Reepax.Services.Localization.LocalizationService.Instance.LanguageChanged += SettingsSearchLanguageChanged;
-        UpdateCompletionSoundVolumeVisibility(animate: false);
-        UpdateErrorSoundVolumeVisibility(animate: false);
+        UpdateSoundVolumes(animate: false);
 
         UpdateSpectrumThumbPosition();
 
@@ -100,8 +105,7 @@ public partial class SettingsView : UserControl
         CloseSettingsDropdowns();
         HookViewModel();
         BuildSettingsSearchIndex();
-        UpdateCompletionSoundVolumeVisibility(animate: false);
-        UpdateErrorSoundVolumeVisibility(animate: false);
+        UpdateSoundVolumes(animate: false);
 
         UpdateSpectrumThumbPosition();
         Dispatcher.BeginInvoke(new Action(() => UpdateCategoryBranches(animate: false)),
@@ -152,13 +156,10 @@ public partial class SettingsView : UserControl
         {
             UpdateSpectrumThumbPosition();
         }
-        else if (e.PropertyName == nameof(MainViewModel.EnableCompletionSound))
+        else if (e.PropertyName is nameof(MainViewModel.EnableCompletionSound) or nameof(MainViewModel.EnableErrorSound)
+            or nameof(MainViewModel.EnableClickSound) or nameof(MainViewModel.EnableToggleSound) or nameof(MainViewModel.EnableUntoggleSound))
         {
-            UpdateCompletionSoundVolumeVisibility(animate: true);
-        }
-        else if (e.PropertyName == nameof(MainViewModel.EnableErrorSound))
-        {
-            UpdateErrorSoundVolumeVisibility(animate: true);
+            UpdateSoundVolumes(animate: true);
         }
         else if (e.PropertyName == nameof(MainViewModel.SelectedSettingsCategory))
         {
@@ -414,26 +415,20 @@ public partial class SettingsView : UserControl
 
     #region Sound Settings Popups, Volume Animation & Controls
 
-    private bool _isCompletionSoundVolumeExpanded;
-    private bool _isErrorSoundVolumeExpanded;
+    private bool _completionExpanded, _errorExpanded, _clickExpanded, _toggleExpanded, _untoggleExpanded;
 
-
-    private void UpdateCompletionSoundVolumeVisibility(bool animate = true)
+    private void UpdateSoundVolumes(bool animate)
     {
-        if (CompletionSoundVolumeContainer == null || CompletionSoundVolumeContent == null || CompletionSoundVolumeTranslate == null)
-            return;
-
-        bool isEnabled = ViewModel?.EnableCompletionSound == true;
-        AnimateExpander(CompletionSoundVolumeContainer, CompletionSoundVolumeContent, CompletionSoundVolumeTranslate, ref _isCompletionSoundVolumeExpanded, isEnabled, animate, 78.0);
-    }
-
-    private void UpdateErrorSoundVolumeVisibility(bool animate = true)
-    {
-        if (ErrorSoundVolumeContainer == null || ErrorSoundVolumeContent == null || ErrorSoundVolumeTranslate == null)
-            return;
-
-        bool isEnabled = ViewModel?.EnableErrorSound == true;
-        AnimateExpander(ErrorSoundVolumeContainer, ErrorSoundVolumeContent, ErrorSoundVolumeTranslate, ref _isErrorSoundVolumeExpanded, isEnabled, animate, 42.0);
+        AnimateExpander(CompletionSoundVolumeContainer, CompletionSoundVolumeContent, CompletionSoundVolumeTranslate,
+            ref _completionExpanded, ViewModel?.EnableCompletionSound == true, animate, 78);
+        AnimateExpander(ErrorSoundVolumeContainer, ErrorSoundVolumeContent, ErrorSoundVolumeTranslate,
+            ref _errorExpanded, ViewModel?.EnableErrorSound == true, animate, 42);
+        AnimateExpander(ClickSoundVolumeContainer, ClickSoundVolumeContent, ClickSoundVolumeTranslate,
+            ref _clickExpanded, ViewModel?.EnableClickSound == true, animate, 42);
+        AnimateExpander(ToggleSoundVolumeContainer, ToggleSoundVolumeContent, ToggleSoundVolumeTranslate,
+            ref _toggleExpanded, ViewModel?.EnableToggleSound == true, animate, 42);
+        AnimateExpander(UntoggleSoundVolumeContainer, UntoggleSoundVolumeContent, UntoggleSoundVolumeTranslate,
+            ref _untoggleExpanded, ViewModel?.EnableUntoggleSound == true, animate, 42);
     }
 
     private static void AnimateExpander(Border container, FrameworkElement content, TranslateTransform translate, ref bool isExpanded, bool targetExpanded, bool animate, double fallbackHeight)
@@ -585,38 +580,6 @@ public partial class SettingsView : UserControl
 
     private void ErrorSound_SelectionCommitted(object? sender, EventArgs args) =>
         ViewModel?.SelectAndPreviewErrorSound(ErrorSoundButton.SelectedValue as string);
-
-    private void CompletionSoundVolumeSlider_PreviewMouseUp(object sender, MouseButtonEventArgs e)
-    {
-        ViewModel?.PreviewCompletionVolumeSound();
-    }
-
-    private void CompletionSoundVolumeSlider_MouseWheel(object sender, MouseWheelEventArgs e)
-    {
-        if (ViewModel != null && ViewModel.EnableCompletionSound)
-        {
-            int delta = e.Delta > 0 ? 5 : -5;
-            ViewModel.CompletionSoundVolume = Math.Clamp(ViewModel.CompletionSoundVolume + delta, 0, 100);
-            ViewModel.PreviewCompletionVolumeSound();
-            e.Handled = true;
-        }
-    }
-
-    private void ErrorSoundVolumeSlider_PreviewMouseUp(object sender, MouseButtonEventArgs e)
-    {
-        ViewModel?.PreviewErrorVolumeSound();
-    }
-
-    private void ErrorSoundVolumeSlider_MouseWheel(object sender, MouseWheelEventArgs e)
-    {
-        if (ViewModel != null && ViewModel.EnableErrorSound)
-        {
-            int delta = e.Delta > 0 ? 5 : -5;
-            ViewModel.ErrorSoundVolume = Math.Clamp(ViewModel.ErrorSoundVolume + delta, 0, 100);
-            ViewModel.PreviewErrorVolumeSound();
-            e.Handled = true;
-        }
-    }
 
     #endregion
 

@@ -736,7 +736,10 @@ public partial class DialogUiTests
             elements.All(element => !element.HasAnimatedProperties && !element.RenderTransform.HasAnimatedProperties) &&
             (view.DataContext is not MainViewModel model ||
                 (VolumeReady("CompletionSoundVolumeContainer", model.EnableCompletionSound) &&
-                 VolumeReady("ErrorSoundVolumeContainer", model.EnableErrorSound)));
+                 VolumeReady("ErrorSoundVolumeContainer", model.EnableErrorSound) &&
+                 VolumeReady("ClickSoundVolumeContainer", model.EnableClickSound) &&
+                 VolumeReady("ToggleSoundVolumeContainer", model.EnableToggleSound) &&
+                 VolumeReady("UntoggleSoundVolumeContainer", model.EnableUntoggleSound)));
         if (Settled()) return;
         var deadline = System.Diagnostics.Stopwatch.StartNew();
         var frame = new DispatcherFrame();

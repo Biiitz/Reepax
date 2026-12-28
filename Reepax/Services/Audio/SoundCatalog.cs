@@ -1,66 +1,49 @@
 using System.IO;
-using Reepax.Services.Storage;
 
 namespace Reepax.Services.Audio;
 
 public sealed record SoundOption(string Value, string Text, string FullPath);
 
+internal enum InteractionSound { Click, Toggle, Untoggle }
+
 public sealed class SoundCatalog
 {
-    public static SoundCatalog Default { get; } = new(Path.Combine(AppContext.BaseDirectory, "Assets"));
+    public static SoundCatalog Completion { get; } = new("completion", "Crest", "Ping", "Release", "Ripple", "Signal", "Summit", "Tine");
+    public static SoundCatalog Failure { get; } = new("failure", "Downlink", "Nightfall", "Nudge", "Shake", "Shrug", "Stack", "Wrap");
+
     public IReadOnlyList<SoundOption> Sounds { get; }
-    public string DefaultSound => Sounds.FirstOrDefault()?.Value ?? "1.wav";
+    public string DefaultSound => Sounds[0].Value;
 
-    internal SoundCatalog(string directory)
+    private SoundCatalog(string category, params string[] names)
     {
-        var sounds = new List<SoundOption>();
-        Collect(directory, directory, sounds);
-        Sounds = sounds.OrderBy(sound => int.TryParse(Path.GetFileNameWithoutExtension(sound.Value), out var number) ? number : int.MaxValue)
-            .ThenBy(sound => sound.Value, StringComparer.OrdinalIgnoreCase).ToArray();
+        Sounds = names.Select(name =>
+        {
+            string value = $"sounds/{category}/{name.ToLowerInvariant()}.wav";
+            return new SoundOption(value, name, Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "Assets", value)));
+        }).ToArray();
     }
 
-    private static void Collect(string root, string directory, List<SoundOption> sounds)
+    internal static string InteractionPath(InteractionSound sound) =>
+        Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "Assets", "sounds", sound switch
+        {
+            InteractionSound.Click => "click/nib.wav",
+            InteractionSound.Toggle => "toggle-untoggle/toggle-Clasp.wav",
+            InteractionSound.Untoggle => "toggle-untoggle/untoggle-Unclasp.wav",
+            _ => throw new ArgumentOutOfRangeException(nameof(sound))
+        }));
+
+    private SoundOption? Find(string? value)
     {
-        if (!Directory.Exists(directory)) return;
-        try
-        {
-            foreach (var file in Directory.EnumerateFiles(directory))
-            {
-                if (!new[] { ".wav", ".mp3", ".m4a", ".wma" }.Contains(Path.GetExtension(file), StringComparer.OrdinalIgnoreCase) ||
-                    (File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0) continue;
-                string value = Path.GetRelativePath(root, file).Replace('\\', '/');
-                string name = Path.GetFileNameWithoutExtension(file);
-                string text = int.TryParse(name, out _) ? "Sound " + name : name;
-                sounds.Add(new SoundOption(value, text, Path.GetFullPath(file)));
-            }
-            foreach (var child in Directory.EnumerateDirectories(directory))
-            {
-                if (new[] { "etc", "sounds_done", "sounds_error" }.Contains(Path.GetFileName(child), StringComparer.OrdinalIgnoreCase) ||
-                    (File.GetAttributes(child) & FileAttributes.ReparsePoint) != 0) continue;
-                Collect(root, child, sounds);
-            }
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            AppLogger.Warn("[Audio] Some sound assets could not be listed.");
-        }
+        string? normalized = value?.Trim().Replace('\\', '/');
+        return Sounds.FirstOrDefault(sound => string.Equals(sound.Value, normalized, StringComparison.OrdinalIgnoreCase));
     }
 
-    public string SanitizeSelection(string? value)
-    {
-        var normalized = value?.Trim().Replace('\\', '/');
-        var exact = Sounds.FirstOrDefault(sound => string.Equals(sound.Value, normalized, StringComparison.OrdinalIgnoreCase));
-        if (exact != null) return exact.Value;
-        // Migrate selections from the removed category folders and numbered MP3 catalog.
-        if (!string.IsNullOrWhiteSpace(normalized) && !normalized.Contains('/') && !normalized.Contains(':'))
-        {
-            var stem = Path.GetFileNameWithoutExtension(normalized);
-            var match = Sounds.FirstOrDefault(sound => string.Equals(Path.GetFileNameWithoutExtension(sound.Value), stem, StringComparison.OrdinalIgnoreCase));
-            if (match != null) return match.Value;
-        }
-        return DefaultSound;
-    }
+    internal string? Resolve(string? value) => Find(value)?.FullPath;
 
-    internal string? Resolve(string? value) => Sounds.FirstOrDefault(sound =>
-        string.Equals(sound.Value, value?.Replace('\\', '/'), StringComparison.OrdinalIgnoreCase))?.FullPath;
+    // Old numbered files have no equivalent in the new category-specific sets.
+    internal SoundOption Selection(string? value) => Find(value) ?? Sounds.FirstOrDefault(sound =>
+        string.Equals(sound.Text, value?.Trim(), StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(Path.GetFileName(sound.Value), value?.Trim(), StringComparison.OrdinalIgnoreCase)) ?? Sounds[0];
+
+    public string SanitizeSelection(string? value) => Selection(value).Value;
 }

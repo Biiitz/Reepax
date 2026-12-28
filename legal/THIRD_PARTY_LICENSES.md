@@ -18,11 +18,10 @@ See the [third-party notices](THIRD_PARTY_NOTICES.txt) and the [archive decoder 
 
 ## Audio files
 
-Reepax's MIT license does not grant rights to the audio files. The project maintainer identified [Pixabay](https://pixabay.com/sound-effects/search/notification/) and [React Bits Sound Lab](https://reactbits.dev/tools/sound-lab) as sources. The original author, source page and applicable license have not been verified for each file.
+Reepax's MIT license does not grant rights to the audio files. Reepax uses 17 volume-matched WAV exports from [React Bits Sound Lab](https://reactbits.dev/tools/sound-lab) by David Haz.
 
-- `Assets/sounds/1.wav` through `31.wav` are the notification sounds included in the desktop application.
-- `Assets/etc/toggle.wav` and `Assets/etc/untoggle.wav` are present in the source repository and excluded from the desktop build.
+- Completion — Crest, Ping, Release, Ripple, Signal, Summit, Tine.
+- Failure — Downlink, Nightfall, Nudge, Shake, Shrug, Stack, Wrap.
+- Left click, switch on and switch off — Nib, Clasp and Unclasp, respectively.
 
-The [Pixabay Content License](https://pixabay.com/service/terms/) restricts standalone distribution. The [React Bits license](https://github.com/DavidHDev/react-bits/blob/main/LICENSE.md) distinguishes use of exports in a product from redistribution of the sounds themselves. The React Bits notice is included in [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
-
-Before redistributing any of these files, verify permission for the intended use, including distribution in the application, the public repository and source archives.
+The [React Bits license](https://github.com/DavidHDev/react-bits/blob/main/LICENSE.md) allows use in applications and prohibits standalone redistribution of the sounds. See [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt) for the license text.

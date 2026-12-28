@@ -16,11 +16,10 @@ Die vollständigen Hinweise findest du unter **Lizenztexte** und **SharpCompress
 
 ## Audiodateien
 
-Die MIT-Lizenz von Reepax gewährt keine Rechte an den Audiodateien. Als Quellen wurden [Pixabay](https://pixabay.com/sound-effects/search/notification/) und [React Bits Sound Lab](https://reactbits.dev/tools/sound-lab) genannt. Urheber, Originalseite und Lizenz sind noch nicht für jede Datei bestätigt.
+Die MIT-Lizenz von Reepax gewährt keine Rechte an den Audiodateien. Reepax verwendet 17 WAV-Exporte aus [React Bits Sound Lab](https://reactbits.dev/tools/sound-lab) von David Haz mit angeglichener Lautstärke.
 
-- Die Anwendung enthält die 31 Benachrichtigungstöne unter `Assets/sounds`.
-- Die Dateien `Assets/etc/toggle.wav` und `Assets/etc/untoggle.wav` sind nur im Quellrepository enthalten.
+- Abschluss — Crest, Ping, Release, Ripple, Signal, Summit, Tine.
+- Fehler — Downlink, Nightfall, Nudge, Shake, Shrug, Stack, Wrap.
+- Linksklick — Nib. Einschalten — Clasp. Ausschalten — Unclasp.
 
-Die [Pixabay-Lizenz](https://pixabay.com/service/terms/) schränkt die eigenständige Weitergabe ein. Die [React-Bits-Lizenz](https://github.com/DavidHDev/react-bits/blob/main/LICENSE.md) unterscheidet zwischen der Nutzung von Exporten in einem Produkt und der Weitergabe der Töne selbst. Den Hinweis zu React Bits findest du unter **Lizenztexte**.
-
-Prüfe vor der Weitergabe jeder Datei, ob die beabsichtigte Verwendung in der App, im öffentlichen Repository und in Quellarchiven erlaubt ist.
+Die [React-Bits-Lizenz](https://github.com/DavidHDev/react-bits/blob/main/LICENSE.md) erlaubt die Verwendung in Anwendungen und untersagt die eigenständige Weitergabe der Töne. Den vollständigen Text findest du unter **Lizenztexte**.

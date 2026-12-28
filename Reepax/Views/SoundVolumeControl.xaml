@@ -1,0 +1,22 @@
+<UserControl x:Class="Reepax.Views.SoundVolumeControl"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    x:Name="Root" Focusable="False">
+    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+        <Path Data="{DynamicResource IconVolume}" Width="14" Height="14" Stretch="Uniform"
+              Fill="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,10,0" />
+        <Slider x:Name="VolumeSlider" Style="{DynamicResource ModernVolumeSliderStyle}"
+                Width="130" Minimum="0" SmallChange="5" LargeChange="10"
+                Value="{Binding Volume, ElementName=Root, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                AutomationProperties.Name="{Binding (AutomationProperties.Name), ElementName=Root}"
+                PreviewMouseUp="PreviewOnRelease" MouseWheel="ChangeVolume" PreviewKeyUp="PreviewOnKeyUp"
+                VerticalAlignment="Center" Cursor="Hand" />
+        <Border Background="{DynamicResource BgInputBrush}" BorderBrush="{DynamicResource BorderDarkBrush}"
+                BorderThickness="1" CornerRadius="{DynamicResource CompactCornerRadius}"
+                Width="46" Height="24" Margin="10,0,0,0" VerticalAlignment="Center">
+            <TextBlock Text="{Binding Volume, ElementName=Root, StringFormat='{}{0}%'}"
+                       FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"
+                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+        </Border>
+    </StackPanel>
+</UserControl>

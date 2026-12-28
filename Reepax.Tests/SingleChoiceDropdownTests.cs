@@ -18,7 +18,7 @@ public partial class DialogUiTests
     [Theory]
     [InlineData("en", ThemeCatalog.DefaultId)]
     [InlineData("de", ThemeCatalog.MacOSId)]
-    public void SoundSelectors_ShareAllOptionsAndScrollAfterSevenRows(string language, string theme)
+    public void SoundSelectors_SeparateSevenOptionsAndScrollOnlyForLongerLists(string language, string theme)
     {
         RunInSta(() =>
         {
@@ -46,7 +46,15 @@ public partial class DialogUiTests
                     PumpSettingsAnimations();
                     var scroll = Assert.Single(Descendants<ScrollViewer>(selector.DropdownPopup.Child));
                     var rows = Descendants<Button>(scroll).Where(button => button.CommandParameter is string).ToArray();
-                    Assert.Equal(model.SoundOptions.Count, rows.Length);
+                    var options = name == "CompletionSoundButton" ? model.CompletionSoundOptions : model.ErrorSoundOptions;
+                    Assert.Equal(options.Select(option => option.Value), rows.Select(row => (string)row.CommandParameter));
+                    Assert.Equal(7, rows.Length);
+                    Assert.Equal(0, scroll.ScrollableHeight, 1);
+                    selector.CloseDropdown();
+                    selector.ItemsSource = options.Concat(options).ToArray();
+                    selector.DropdownPopup.IsOpen = true;
+                    PumpSettingsAnimations();
+                    rows = Descendants<Button>(scroll).Where(button => button.CommandParameter is string).ToArray();
                     Assert.True(rows.Length > 7);
                     Assert.Equal(rows.Take(7).Sum(row => row.ActualHeight + row.Margin.Top + row.Margin.Bottom), scroll.ViewportHeight, 1);
                     Assert.True(scroll.ScrollableHeight > 0);

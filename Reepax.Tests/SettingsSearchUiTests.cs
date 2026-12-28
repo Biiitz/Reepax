@@ -66,9 +66,12 @@ public partial class DialogUiTests
                 Assert.Equal("Settings_Theme_Title", Assert.Single(realIndex.Search("White Mode")).Key);
                 Assert.Equal("Settings_Theme_Title", Assert.Single(realIndex.Search("Dark Mode")).Key);
                 Assert.Contains(realIndex.Search("PC herunterfahren"), entry => entry.Key == "Settings_PostDownload_Title");
-                var sound = Services.Audio.SoundCatalog.Default.Sounds.First();
+                var sound = Services.Audio.SoundCatalog.Completion.Sounds.First();
                 Assert.Contains(realIndex.Search(sound.Text), entry => entry.Key == "Settings_Sound_Completion_Title");
-                Assert.Contains(realIndex.Search(sound.Text), entry => entry.Key == "Settings_Sound_Error_Title");
+                Assert.DoesNotContain(realIndex.Search(sound.Text), entry => entry.Key == "Settings_Sound_Error_Title");
+                Assert.Contains(realIndex.Search("Downlink"), entry => entry.Key == "Settings_Sound_Error_Title");
+                foreach (string key in new[] { "Settings_Sound_Click_Title", "Settings_Sound_Toggle_Title", "Settings_Sound_Untoggle_Title" })
+                    Assert.Contains(realIndex.Search(Loc.Get(key)), entry => entry.Key == key);
                 Assert.All(view.SettingsSearchEntries.SelectMany(entry => entry.SearchKeys), key => Assert.True(Strings_en.Map.ContainsKey(key)));
                 double speed = model.SpeedLimitMBps;
                 bool extract = model.AutoExtractArchives;

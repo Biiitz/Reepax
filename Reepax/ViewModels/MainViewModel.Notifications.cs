@@ -1,4 +1,3 @@
-using System.IO;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Reepax.Models;
@@ -63,7 +62,7 @@ public partial class MainViewModel
     }
 
     [ObservableProperty]
-    private string _selectedCompletionSound = "sounds/1.wav";
+    private string _selectedCompletionSound = SoundCatalog.Completion.DefaultSound;
 
     partial void OnSelectedCompletionSoundChanged(string value)
     {
@@ -83,7 +82,7 @@ public partial class MainViewModel
     }
 
     [ObservableProperty]
-    private string _selectedErrorSound = "sounds/1.wav";
+    private string _selectedErrorSound = SoundCatalog.Failure.DefaultSound;
 
     partial void OnSelectedErrorSoundChanged(string value)
     {
@@ -92,17 +91,79 @@ public partial class MainViewModel
         OnPropertyChanged(nameof(SelectedErrorSoundDisplayName));
     }
 
-    public bool AreSoundEffectsEnabled => EnableCompletionSound || EnableErrorSound;
+    public bool AreSoundEffectsEnabled => EnableCompletionSound || EnableErrorSound ||
+        EnableClickSound || EnableToggleSound || EnableUntoggleSound;
 
-    public string SelectedCompletionSoundDisplayName => FormatSoundDisplayName(SelectedCompletionSound);
+    public string SelectedCompletionSoundDisplayName => SoundCatalog.Completion.Selection(SelectedCompletionSound).Text;
+    public string SelectedErrorSoundDisplayName => SoundCatalog.Failure.Selection(SelectedErrorSound).Text;
 
-    public string SelectedErrorSoundDisplayName => FormatSoundDisplayName(SelectedErrorSound);
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(AreSoundEffectsEnabled))]
+    private bool _enableClickSound;
 
-    private static string FormatSoundDisplayName(string? soundFileName)
+    partial void OnEnableClickSoundChanged(bool value)
     {
-        if (string.IsNullOrWhiteSpace(soundFileName)) return "Sound 1";
-        string name = Path.GetFileNameWithoutExtension(soundFileName);
-        return $"Sound {name}";
+        _settingsService.Settings.EnableClickSound = value;
+        _settingsService.SaveSettings();
+    }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(AreSoundEffectsEnabled))]
+    private bool _enableToggleSound;
+
+    partial void OnEnableToggleSoundChanged(bool value)
+    {
+        _settingsService.Settings.EnableToggleSound = value;
+        _settingsService.SaveSettings();
+    }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(AreSoundEffectsEnabled))]
+    private bool _enableUntoggleSound;
+
+    partial void OnEnableUntoggleSoundChanged(bool value)
+    {
+        _settingsService.Settings.EnableUntoggleSound = value;
+        _settingsService.SaveSettings();
+    }
+
+    private int _clickSoundVolume = 35;
+    public int ClickSoundVolume
+    {
+        get => _clickSoundVolume;
+        set
+        {
+            int volume = Math.Clamp(value, 0, AppSettings.MaxSoundVolume);
+            if (!SetProperty(ref _clickSoundVolume, volume)) return;
+            _settingsService.Settings.ClickSoundVolume = volume;
+            _settingsService.RequestSaveSettings();
+        }
+    }
+
+    private int _toggleSoundVolume = 35;
+    public int ToggleSoundVolume
+    {
+        get => _toggleSoundVolume;
+        set
+        {
+            int volume = Math.Clamp(value, 0, AppSettings.MaxSoundVolume);
+            if (!SetProperty(ref _toggleSoundVolume, volume)) return;
+            _settingsService.Settings.ToggleSoundVolume = volume;
+            _settingsService.RequestSaveSettings();
+        }
+    }
+
+    private int _untoggleSoundVolume = 35;
+    public int UntoggleSoundVolume
+    {
+        get => _untoggleSoundVolume;
+        set
+        {
+            int volume = Math.Clamp(value, 0, AppSettings.MaxSoundVolume);
+            if (!SetProperty(ref _untoggleSoundVolume, volume)) return;
+            _settingsService.Settings.UntoggleSoundVolume = volume;
+            _settingsService.RequestSaveSettings();
+        }
     }
 
     private int _completionSoundVolume = 80;
@@ -111,7 +172,7 @@ public partial class MainViewModel
         get => _completionSoundVolume;
         set
         {
-            int clamped = Math.Clamp(value, 0, 100);
+            int clamped = Math.Clamp(value, 0, AppSettings.MaxSoundVolume);
             if (SetProperty(ref _completionSoundVolume, clamped))
             {
                 _settingsService.Settings.CompletionSoundVolume = clamped;
@@ -126,7 +187,7 @@ public partial class MainViewModel
         get => _errorSoundVolume;
         set
         {
-            int clamped = Math.Clamp(value, 0, 100);
+            int clamped = Math.Clamp(value, 0, AppSettings.MaxSoundVolume);
             if (SetProperty(ref _errorSoundVolume, clamped))
             {
                 _settingsService.Settings.ErrorSoundVolume = clamped;
@@ -135,7 +196,8 @@ public partial class MainViewModel
         }
     }
 
-    public System.Collections.Generic.IReadOnlyList<SoundOption> SoundOptions => SoundCatalog.Default.Sounds;
+    public IReadOnlyList<SoundOption> CompletionSoundOptions => SoundCatalog.Completion.Sounds;
+    public IReadOnlyList<SoundOption> ErrorSoundOptions => SoundCatalog.Failure.Sounds;
     private static string[] AvailableCompletionSounds => AppSettings.ValidCompletionSounds;
     private static string[] AvailableErrorSounds => AppSettings.ValidErrorSounds;
 
@@ -143,16 +205,16 @@ public partial class MainViewModel
     public void SelectAndPreviewCompletionSound(string? soundFileName)
     {
         if (string.IsNullOrWhiteSpace(soundFileName)) return;
-        SelectedCompletionSound = soundFileName;
-        AudioNotificationService.Instance.PlayPreview("sounds_done", soundFileName, CompletionSoundVolume);
+        SelectedCompletionSound = SoundCatalog.Completion.SanitizeSelection(soundFileName);
+        AudioNotificationService.Instance.PlayPreview("sounds_done", SelectedCompletionSound, CompletionSoundVolume);
     }
 
     [RelayCommand]
     public void SelectAndPreviewErrorSound(string? soundFileName)
     {
         if (string.IsNullOrWhiteSpace(soundFileName)) return;
-        SelectedErrorSound = soundFileName;
-        AudioNotificationService.Instance.PlayPreview("sounds_error", soundFileName, ErrorSoundVolume);
+        SelectedErrorSound = SoundCatalog.Failure.SanitizeSelection(soundFileName);
+        AudioNotificationService.Instance.PlayPreview("sounds_error", SelectedErrorSound, ErrorSoundVolume);
     }
 
     [RelayCommand]
@@ -184,15 +246,13 @@ public partial class MainViewModel
     [RelayCommand]
     public void PreviewCompletionVolumeSound()
     {
-        string sound = !string.IsNullOrWhiteSpace(SelectedCompletionSound) ? SelectedCompletionSound : "sounds/1.wav";
-        AudioNotificationService.Instance.PlayPreview("sounds_done", sound, CompletionSoundVolume, updateVolumeOnlyIfPlaying: true);
+        AudioNotificationService.Instance.PlayPreview("sounds_done", SelectedCompletionSound, CompletionSoundVolume, updateVolumeOnlyIfPlaying: true);
     }
 
     [RelayCommand]
     public void PreviewErrorVolumeSound()
     {
-        string sound = !string.IsNullOrWhiteSpace(SelectedErrorSound) ? SelectedErrorSound : "sounds/1.wav";
-        AudioNotificationService.Instance.PlayPreview("sounds_error", sound, ErrorSoundVolume, updateVolumeOnlyIfPlaying: true);
+        AudioNotificationService.Instance.PlayPreview("sounds_error", SelectedErrorSound, ErrorSoundVolume, updateVolumeOnlyIfPlaying: true);
     }
 
     [RelayCommand]

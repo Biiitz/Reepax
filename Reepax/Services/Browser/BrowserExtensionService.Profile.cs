@@ -107,13 +107,14 @@ public partial class BrowserExtensionService
         }
     }
 
-    public async Task SetEnabledAsync(BrowserExtensionInfo extension, bool enabled)
+    public async Task<bool> SetEnabledAsync(BrowserExtensionInfo extension, bool enabled)
     {
-            await _profileGate.WaitAsync();
+        await _profileGate.WaitAsync();
         try
         {
             var current = FindCurrentExtension(extension);
-            if (current == null) return;
+            if (current == null) return false;
+            bool changed = current.IsEnabled != enabled;
             var states = LoadSavedStates();
             if (!states.TryGetValue(current.FolderName, out var state))
                 states[current.FolderName] = state = new ExtensionSavedState();
@@ -128,6 +129,7 @@ public partial class BrowserExtensionService
                 throw new IOException("Could not save extension activation state.");
             }
             current.IsEnabled = enabled;
+            return changed;
         }
         finally
         {

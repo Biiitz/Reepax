@@ -3,6 +3,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    xmlns:views="clr-namespace:Reepax.Views"
     xmlns:vm="clr-namespace:Reepax.ViewModels"
     xmlns:models="clr-namespace:Reepax.Models"
     xmlns:loc="clr-namespace:Reepax.Converters"
@@ -738,7 +739,7 @@
 
                             <Separator Background="{DynamicResource BorderDarkBrush}" Margin="0,14,0,14" />
 
-                            <!-- ==================== 1. COMPLETION SOUND ==================== -->
+                            <!-- Completion sound -->
                             <Grid Margin="0,0,0,8" MinHeight="32">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto" />
@@ -753,88 +754,39 @@
                                 </StackPanel>
                                 <CheckBox Grid.Column="2"
                                     HorizontalAlignment="Right" Margin="16,0,0,0"
-                                    IsChecked="{Binding EnableCompletionSound, Mode=TwoWay}"
+                                    AutomationProperties.Name="{loc:Loc Settings_Sound_Completion_Title}" IsChecked="{Binding EnableCompletionSound, Mode=TwoWay}"
                                     VerticalAlignment="Center"
                                     Cursor="Hand" />
 
                                 <Border x:Name="CompletionSoundVolumeContainer" Grid.Column="1"
                                     ClipToBounds="True"
                                     Focusable="False">
-                                    <WrapPanel HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0" x:Name="CompletionSoundVolumeContent" RenderTransformOrigin="0.5,0.5">
+                                    <WrapPanel HorizontalAlignment="Right" VerticalAlignment="Center" x:Name="CompletionSoundVolumeContent" RenderTransformOrigin="0.5,0.5">
                                         <WrapPanel.RenderTransform>
                                             <TranslateTransform x:Name="CompletionSoundVolumeTranslate" Y="0" />
                                         </WrapPanel.RenderTransform>
 
-                                        <!-- Completion scope -->
-                                        <helpers:SingleChoiceDropdown x:Name="CompletionSoundTriggerSelector" SelectedValue="{Binding CompletionSoundTrigger, Mode=TwoWay}" Margin="0,0,20,0" AutomationProperties.Name="{loc:Loc Settings_Sound_Completion_Title}">
-                                    <helpers:ChoiceOption Value="{x:Static models:CompletionSoundTrigger.EntirePackage}" Text="{loc:Loc Settings_Sound_Trigger_EntirePackage}" />
-                                    <helpers:ChoiceOption Value="{x:Static models:CompletionSoundTrigger.IndividualFiles}" Text="{loc:Loc Settings_Sound_Trigger_IndividualFiles}" />
-                                </helpers:SingleChoiceDropdown>
-
-                                        <!-- Top Sub-Row: Sound Selector & Volume Slider -->
-                                        <Grid>
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="Auto" />
-                                                <ColumnDefinition Width="20" />
-                                                <ColumnDefinition Width="Auto" />
-                                            </Grid.ColumnDefinitions>
-
-                                            <!-- Left: Sound Selector Dropdown & Popup -->
-                                            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                                                <helpers:SingleChoiceDropdown x:Name="CompletionSoundButton" SelectedValue="{Binding SelectedCompletionSound, Mode=TwoWay}" IsEnabled="{Binding EnableCompletionSound}" SelectionCommitted="CompletionSound_SelectionCommitted" ItemsSource="{Binding SoundOptions}" SelectedValuePath="Value" DisplayMemberPath="Text" MaxVisibleItems="7" />
-                                            </StackPanel>
-
-                                            <!-- Right: Volume Control with Speaker Icon, Slider & Percentage Badge -->
-                                            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                                                <!-- Speaker Icon -->
-                                                <Path Data="{StaticResource IconVolume}"
-                                                    Width="14"
-                                                    Height="14"
-                                                    Stretch="Uniform"
-                                                    Fill="{DynamicResource TextSecondaryBrush}"
-                                                    VerticalAlignment="Center"
-                                                    Margin="0,0,10,0" />
-
-                                                <!-- Sleek Fluent Slider -->
-                                                <Slider Style="{StaticResource ModernVolumeSliderStyle}"
-                                                    Width="130"
-                                                    Minimum="0"
-                                                    Maximum="100"
-                                                    SmallChange="5"
-                                                    LargeChange="10"
-                                                    Value="{Binding CompletionSoundVolume, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                                    PreviewMouseUp="CompletionSoundVolumeSlider_PreviewMouseUp"
-                                                    MouseWheel="CompletionSoundVolumeSlider_MouseWheel"
-                                                    VerticalAlignment="Center"
-                                                    Cursor="Hand" />
-
-                                                <!-- Percentage Value Badge -->
-                                                <Border Background="{DynamicResource BgInputBrush}"
-                                                    BorderBrush="{DynamicResource BorderDarkBrush}"
-                                                    BorderThickness="1"
-                                                    CornerRadius="{DynamicResource CompactCornerRadius}"
-                                                    Width="46"
-                                                    Height="24"
-                                                    Margin="10,0,0,0"
-                                                    VerticalAlignment="Center">
-                                                    <TextBlock Text="{Binding CompletionSoundVolume, StringFormat='{}{0}%'}"
-                                                        FontSize="11"
-                                                        FontWeight="SemiBold"
-                                                        Foreground="{DynamicResource TextPrimaryBrush}"
-                                                        HorizontalAlignment="Center"
-                                                        VerticalAlignment="Center" />
-                                                </Border>
-                                            </StackPanel>
-                                        </Grid>
-
-
+                                        <helpers:SingleChoiceDropdown x:Name="CompletionSoundTriggerSelector"
+                                                SelectedValue="{Binding CompletionSoundTrigger, Mode=TwoWay}" Margin="0,4,20,4"
+                                                AutomationProperties.Name="{loc:Loc Settings_Sound_Trigger_Title}">
+                                            <helpers:ChoiceOption Value="{x:Static models:CompletionSoundTrigger.EntirePackage}" Text="{loc:Loc Settings_Sound_Trigger_EntirePackage}" />
+                                            <helpers:ChoiceOption Value="{x:Static models:CompletionSoundTrigger.IndividualFiles}" Text="{loc:Loc Settings_Sound_Trigger_IndividualFiles}" />
+                                        </helpers:SingleChoiceDropdown>
+                                        <StackPanel Orientation="Horizontal" Margin="0,4">
+                                            <helpers:SingleChoiceDropdown x:Name="CompletionSoundButton" Width="106" Margin="0,0,20,0"
+                                                SelectedValue="{Binding SelectedCompletionSound, Mode=TwoWay}" IsEnabled="{Binding EnableCompletionSound}"
+                                                SelectionCommitted="CompletionSound_SelectionCommitted" ItemsSource="{Binding CompletionSoundOptions}"
+                                                SelectedValuePath="Value" DisplayMemberPath="Text" MaxVisibleItems="7" />
+                                            <views:SoundVolumeControl x:Name="CompletionVolume" Volume="{Binding CompletionSoundVolume}"
+                                                IsEnabled="{Binding EnableCompletionSound}" AutomationProperties.Name="{loc:Loc Settings_Sound_Completion_Title}" />
+                                        </StackPanel>
                                     </WrapPanel>
                                 </Border>
                             </Grid>
 
                             <Separator Background="{DynamicResource BorderDarkBrush}" Margin="0,14,0,14" />
 
-                            <!-- ==================== 2. FEHLGESCHLAGEN-SOUND ==================== -->
+                            <!-- Failure sound -->
                             <Grid Margin="0,0,0,8" MinHeight="32">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
@@ -849,69 +801,107 @@
                                 </StackPanel>
                                 <CheckBox Grid.Column="2"
                                     HorizontalAlignment="Right" Margin="16,0,0,0"
-                                    IsChecked="{Binding EnableErrorSound, Mode=TwoWay}"
+                                    AutomationProperties.Name="{loc:Loc Settings_Sound_Error_Title}" IsChecked="{Binding EnableErrorSound, Mode=TwoWay}"
                                     VerticalAlignment="Center"
                                     Cursor="Hand" />
 
                                 <Border x:Name="ErrorSoundVolumeContainer" Grid.Column="1"
                                     ClipToBounds="True"
                                     Focusable="False">
-                                    <Grid Margin="0" x:Name="ErrorSoundVolumeContent" RenderTransformOrigin="0.5,0.5">
+                                    <StackPanel Orientation="Horizontal" x:Name="ErrorSoundVolumeContent">
+                                        <StackPanel.RenderTransform>
+                                            <TranslateTransform x:Name="ErrorSoundVolumeTranslate" />
+                                        </StackPanel.RenderTransform>
+                                        <helpers:SingleChoiceDropdown x:Name="ErrorSoundButton" Width="106" Margin="0,0,20,0"
+                                            SelectedValue="{Binding SelectedErrorSound, Mode=TwoWay}" IsEnabled="{Binding EnableErrorSound}"
+                                            SelectionCommitted="ErrorSound_SelectionCommitted" ItemsSource="{Binding ErrorSoundOptions}"
+                                            SelectedValuePath="Value" DisplayMemberPath="Text" MaxVisibleItems="7" />
+                                        <views:SoundVolumeControl x:Name="ErrorVolume" Volume="{Binding ErrorSoundVolume}"
+                                            IsEnabled="{Binding EnableErrorSound}" AutomationProperties.Name="{loc:Loc Settings_Sound_Error_Title}" />
+                                    </StackPanel>
+                                </Border>
+                            </Grid>
+
+                            <Separator Background="{DynamicResource BorderDarkBrush}" Margin="0,14,0,14" />
+                            <Grid Margin="0,0,0,8" MinHeight="32">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="{loc:Loc Settings_Sound_Click_Title}" FontWeight="SemiBold" FontSize="13"
+                                               Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
+                                    <Border Style="{StaticResource SettingInfoIconStyle}" ToolTip="{loc:Loc Settings_Sound_Click_Subtitle}">
+                                        <Path Style="{StaticResource SettingInfoPathStyle}" />
+                                    </Border>
+                                </StackPanel>
+                                <CheckBox Grid.Column="2" HorizontalAlignment="Right" Margin="16,0,0,0" VerticalAlignment="Center"
+                                          AutomationProperties.Name="{loc:Loc Settings_Sound_Click_Title}"
+                                          IsChecked="{Binding EnableClickSound, Mode=TwoWay}" Cursor="Hand" />
+                                <Border x:Name="ClickSoundVolumeContainer" Grid.Column="1" ClipToBounds="True">
+                                    <Grid x:Name="ClickSoundVolumeContent">
                                         <Grid.RenderTransform>
-                                            <TranslateTransform x:Name="ErrorSoundVolumeTranslate" Y="0" />
+                                            <TranslateTransform x:Name="ClickSoundVolumeTranslate" />
                                         </Grid.RenderTransform>
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="20" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
+                                        <views:SoundVolumeControl x:Name="ClickVolume" Volume="{Binding ClickSoundVolume}"
+                                            IsEnabled="{Binding EnableClickSound}" AutomationProperties.Name="{loc:Loc Settings_Sound_Click_Title}" />
+                                    </Grid>
+                                </Border>
+                            </Grid>
 
-                                        <!-- Left: Sound Selector Dropdown & Popup -->
-                                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                                            <helpers:SingleChoiceDropdown x:Name="ErrorSoundButton" SelectedValue="{Binding SelectedErrorSound, Mode=TwoWay}" IsEnabled="{Binding EnableErrorSound}" SelectionCommitted="ErrorSound_SelectionCommitted" ItemsSource="{Binding SoundOptions}" SelectedValuePath="Value" DisplayMemberPath="Text" MaxVisibleItems="7" />
-                                        </StackPanel>
+                            <Separator Background="{DynamicResource BorderDarkBrush}" Margin="0,14,0,14" />
+                            <Grid Margin="0,0,0,8" MinHeight="32">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="{loc:Loc Settings_Sound_Toggle_Title}" FontWeight="SemiBold" FontSize="13"
+                                               Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
+                                    <Border Style="{StaticResource SettingInfoIconStyle}" ToolTip="{loc:Loc Settings_Sound_Toggle_Subtitle}">
+                                        <Path Style="{StaticResource SettingInfoPathStyle}" />
+                                    </Border>
+                                </StackPanel>
+                                <CheckBox Grid.Column="2" HorizontalAlignment="Right" Margin="16,0,0,0" VerticalAlignment="Center"
+                                          AutomationProperties.Name="{loc:Loc Settings_Sound_Toggle_Title}"
+                                          IsChecked="{Binding EnableToggleSound, Mode=TwoWay}" Cursor="Hand" />
+                                <Border x:Name="ToggleSoundVolumeContainer" Grid.Column="1" ClipToBounds="True">
+                                    <Grid x:Name="ToggleSoundVolumeContent">
+                                        <Grid.RenderTransform>
+                                            <TranslateTransform x:Name="ToggleSoundVolumeTranslate" />
+                                        </Grid.RenderTransform>
+                                        <views:SoundVolumeControl x:Name="ToggleVolume" Volume="{Binding ToggleSoundVolume}"
+                                            IsEnabled="{Binding EnableToggleSound}" AutomationProperties.Name="{loc:Loc Settings_Sound_Toggle_Title}" />
+                                    </Grid>
+                                </Border>
+                            </Grid>
 
-                                        <!-- Right: Volume Control with Speaker Icon, Slider & Percentage Badge -->
-                                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                                            <!-- Speaker Icon -->
-                                            <Path Data="{StaticResource IconVolume}"
-                                                Width="14"
-                                                Height="14"
-                                                Stretch="Uniform"
-                                                Fill="{DynamicResource TextSecondaryBrush}"
-                                                VerticalAlignment="Center"
-                                                Margin="0,0,10,0" />
-
-                                            <!-- Sleek Fluent Slider -->
-                                            <Slider Style="{StaticResource ModernVolumeSliderStyle}"
-                                                Width="130"
-                                                Minimum="0"
-                                                Maximum="100"
-                                                SmallChange="5"
-                                                LargeChange="10"
-                                                Value="{Binding ErrorSoundVolume, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                                PreviewMouseUp="ErrorSoundVolumeSlider_PreviewMouseUp"
-                                                MouseWheel="ErrorSoundVolumeSlider_MouseWheel"
-                                                VerticalAlignment="Center"
-                                                Cursor="Hand" />
-
-                                            <!-- Percentage Value Badge -->
-                                            <Border Background="{DynamicResource BgInputBrush}"
-                                                BorderBrush="{DynamicResource BorderDarkBrush}"
-                                                BorderThickness="1"
-                                                CornerRadius="{DynamicResource CompactCornerRadius}"
-                                                Width="46"
-                                                Height="24"
-                                                Margin="10,0,0,0"
-                                                VerticalAlignment="Center">
-                                                <TextBlock Text="{Binding ErrorSoundVolume, StringFormat='{}{0}%'}"
-                                                    FontSize="11"
-                                                    FontWeight="SemiBold"
-                                                    Foreground="{DynamicResource TextPrimaryBrush}"
-                                                    HorizontalAlignment="Center"
-                                                    VerticalAlignment="Center" />
-                                            </Border>
-                                        </StackPanel>
+                            <Separator Background="{DynamicResource BorderDarkBrush}" Margin="0,14,0,14" />
+                            <Grid Margin="0,0,0,8" MinHeight="32">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="{loc:Loc Settings_Sound_Untoggle_Title}" FontWeight="SemiBold" FontSize="13"
+                                               Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
+                                    <Border Style="{StaticResource SettingInfoIconStyle}" ToolTip="{loc:Loc Settings_Sound_Untoggle_Subtitle}">
+                                        <Path Style="{StaticResource SettingInfoPathStyle}" />
+                                    </Border>
+                                </StackPanel>
+                                <CheckBox Grid.Column="2" HorizontalAlignment="Right" Margin="16,0,0,0" VerticalAlignment="Center"
+                                          AutomationProperties.Name="{loc:Loc Settings_Sound_Untoggle_Title}"
+                                          IsChecked="{Binding EnableUntoggleSound, Mode=TwoWay}" Cursor="Hand" />
+                                <Border x:Name="UntoggleSoundVolumeContainer" Grid.Column="1" ClipToBounds="True">
+                                    <Grid x:Name="UntoggleSoundVolumeContent">
+                                        <Grid.RenderTransform>
+                                            <TranslateTransform x:Name="UntoggleSoundVolumeTranslate" />
+                                        </Grid.RenderTransform>
+                                        <views:SoundVolumeControl x:Name="UntoggleVolume" Volume="{Binding UntoggleSoundVolume}"
+                                            IsEnabled="{Binding EnableUntoggleSound}" AutomationProperties.Name="{loc:Loc Settings_Sound_Untoggle_Title}" />
                                     </Grid>
                                 </Border>
                             </Grid>

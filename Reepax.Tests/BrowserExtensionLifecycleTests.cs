@@ -75,7 +75,8 @@ public sealed class BrowserExtensionLifecycleTests : IDisposable
                 await service.InstallIntoProfileAsync(profile);
                 var original = Assert.Single(service.Extensions);
                 string id = Assert.IsType<string>(original.InstalledExtensionId);
-                await service.SetEnabledAsync(original, false);
+                Assert.True(await service.SetEnabledAsync(original, false));
+                Assert.False(await service.SetEnabledAsync(original, false));
 
                 await host.ReopenControllerAsync();
                 service = new BrowserExtensionService();
@@ -84,7 +85,7 @@ public sealed class BrowserExtensionLifecycleTests : IDisposable
                 Assert.Equal(id, rediscovered.InstalledExtensionId);
                 Assert.False(rediscovered.IsEnabled);
                 Assert.False(Assert.IsType<Microsoft.Web.WebView2.Core.CoreWebView2BrowserExtension>(rediscovered.NativeExtension).IsEnabled);
-                await service.SetEnabledAsync(rediscovered, true);
+                Assert.True(await service.SetEnabledAsync(rediscovered, true));
                 Assert.True(Assert.Single(await host.Core.Profile.GetBrowserExtensionsAsync(), ext => ext.Id == id).IsEnabled);
 
                 var states = BrowserExtensionService.LoadSavedStates();

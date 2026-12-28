@@ -1596,8 +1596,6 @@ public partial class QueueManager
         try
         {
             item.IsVerifyingIntegrity = true;
-            if (isNewTransfer && SettingsService.Instance.Settings.CompletionSoundTrigger == CompletionSoundTrigger.IndividualFiles)
-                AudioNotificationService.Instance.PlayCompletionSound();
         }
         catch
         {
@@ -1678,6 +1676,7 @@ public partial class QueueManager
                                 var failure = verification.FailureDetails ?? new DownloadFailure();
                                 failure.RetryBlocked = item.RetryCount < maxRetries;
                                 item.SetDownloadFailure(failure);
+                                if (isNewTransfer) AudioNotificationService.Instance.PlayErrorSound();
                                 item.CurrentSlot = null;
                                 item.IsVerifyingIntegrity = false;
                             });
@@ -1703,8 +1702,10 @@ public partial class QueueManager
                     item.SpeedBytesPerSecond = 0;
                     item.RemainingSeconds = 0;
                     item.CurrentSlot = null;
-                    item.IsVerifyingIntegrity = false;
                     item.PendingVerification = null;
+                    if (isNewTransfer && SettingsService.Instance.Settings.CompletionSoundTrigger == CompletionSoundTrigger.IndividualFiles)
+                        AudioNotificationService.Instance.PlayCompletionSound();
+                    item.IsVerifyingIntegrity = false;
                 });
 
                 // Trigger Auto-Extract if enabled in settings and package contains extractable archives
@@ -1741,6 +1742,7 @@ public partial class QueueManager
                             return;
                         item.Status = DownloadStatus.Failed;
                         item.SetDownloadFailure(DownloadFailure.FromException(ex));
+                        if (isNewTransfer) AudioNotificationService.Instance.PlayErrorSound();
                         item.CurrentSlot = null;
                         item.IsVerifyingIntegrity = false;
                     });
@@ -1775,7 +1777,6 @@ public partial class QueueManager
     {
         if (item.IsUnavailableForProcessing)
             return;
-        AudioNotificationService.Instance.PlayErrorSound();
         AppLogger.Error($"[QueueManager] Download failed. Item={item.Id}; retry={item.RetryCount}.", ex);
         if (ex is DownloadIntegrityException)
         {
@@ -1803,6 +1804,7 @@ public partial class QueueManager
                     var failure = DownloadFailure.FromException(ex);
                     failure.RetryBlocked = item.RetryCount < maxRetries;
                     item.SetDownloadFailure(failure);
+                    AudioNotificationService.Instance.PlayErrorSound();
                 }
             });
             ProcessQueue();
@@ -1842,6 +1844,7 @@ public partial class QueueManager
                 return;
             item.Status = DownloadStatus.Failed;
             item.SetDownloadFailure(DownloadFailure.FromException(ex));
+            AudioNotificationService.Instance.PlayErrorSound();
             item.SpeedBytesPerSecond = 0;
             item.RemainingSeconds = 0;
             item.CurrentSlot = null;

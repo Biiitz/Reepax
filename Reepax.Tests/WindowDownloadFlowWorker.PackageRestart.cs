@@ -249,15 +249,19 @@ internal static partial class WindowDownloadFlowWorker
             Assert.True(item.IsVerifyingIntegrity);
             Assert.False(completion.IsCompleted);
 
-            // Confirming exit must flush both pending slider values immediately.
+            // Confirming exit must flush all pending sound levels immediately.
             var model = (MainViewModel)main.DataContext;
             model.CompletionSoundVolume = 23;
-            model.ErrorSoundVolume = 61;
+            model.ErrorSoundVolume = 150;
+            model.ClickSoundVolume = 11;
+            model.ToggleSoundVolume = 34;
+            model.UntoggleSoundVolume = 122;
             main.Close();
             Assert.False(main.IsVisible);
             Assert.Equal(2, confirmations);
             var settings = new SettingsService(Path.Combine(SettingsService.AppDataDirectory, "settings.json")).Settings;
-            Assert.Equal((23, 61), (settings.CompletionSoundVolume, settings.ErrorSoundVolume));
+            Assert.Equal((11, 34, 122), (settings.ClickSoundVolume, settings.ToggleSoundVolume, settings.UntoggleSoundVolume));
+            Assert.Equal((23, 150), (settings.CompletionSoundVolume, settings.ErrorSoundVolume));
             var saved = Assert.Single(Assert.Single(DownloadPersistenceService.Instance.LoadDownloads()).Items);
             Assert.Equal(DownloadStatus.Paused, saved.Status);
             Assert.NotNull(saved.PendingVerification?.FileIdentity);

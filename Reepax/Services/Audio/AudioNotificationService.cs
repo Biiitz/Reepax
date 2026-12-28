@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Windows;
 using System.Windows.Media;
+using Reepax.Models;
 using Reepax.Services.Storage;
 
 namespace Reepax.Services.Audio;
@@ -36,11 +37,7 @@ public sealed class AudioNotificationService
             return;
         }
 
-        string fileName = !string.IsNullOrWhiteSpace(settings.SelectedCompletionSound)
-            ? settings.SelectedCompletionSound
-            : SoundCatalog.Default.DefaultSound;
-
-        PlaySoundInternal("sounds_done", fileName, settings.CompletionSoundVolume, isPreview);
+        PlaySoundInternal("sounds_done", settings.SelectedCompletionSound, settings.CompletionSoundVolume, isPreview);
     }
 
     /// <summary>
@@ -54,11 +51,7 @@ public sealed class AudioNotificationService
             return;
         }
 
-        string fileName = !string.IsNullOrWhiteSpace(settings.SelectedErrorSound)
-            ? settings.SelectedErrorSound
-            : SoundCatalog.Default.DefaultSound;
-
-        PlaySoundInternal("sounds_error", fileName, settings.ErrorSoundVolume, isPreview);
+        PlaySoundInternal("sounds_error", settings.SelectedErrorSound, settings.ErrorSoundVolume, isPreview);
     }
 
     /// <summary>
@@ -73,37 +66,67 @@ public sealed class AudioNotificationService
         PlaySoundInternal(folder, fileName, effectiveVolume, isPreview: true, updateVolumeOnlyIfPlaying);
     }
 
-    /// <summary>
-    /// Resolves the physical path of an audio asset from the BaseDirectory or fallback locations.
-    /// </summary>
-    public static string? ResolveSoundPath(string folder, string fileName)
+    private static SoundCatalog? CatalogFor(string folder) => folder switch
     {
-        if (string.IsNullOrWhiteSpace(folder) || string.IsNullOrWhiteSpace(fileName))
-        {
-            return null;
-        }
+        "sounds_done" => SoundCatalog.Completion,
+        "sounds_error" => SoundCatalog.Failure,
+        _ => null
+    };
 
-        if (folder is not ("sounds" or "sounds_done" or "sounds_error")) return null;
-        return SoundCatalog.Default.Resolve(fileName);
-    }
+    public static string? ResolveSoundPath(string folder, string fileName) => CatalogFor(folder)?.Resolve(fileName);
 
     public static double ConvertToMediaPlayerVolume(int volumePercent)
     {
-        return Math.Clamp((volumePercent * 0.99) / 100.0, 0.0, 0.99);
+        // WAVs include 1.5x gain so 100% keeps the reference level and 150% stays within WPF's safe range.
+        return 0.99 * Math.Clamp(volumePercent, 0, AppSettings.MaxSoundVolume) / AppSettings.MaxSoundVolume;
     }
 
     internal static string? ResolvePlayableSoundPath(string folder, string fileName)
     {
-        foreach (var candidate in new[] { fileName, SoundCatalog.Default.DefaultSound })
+        var catalog = CatalogFor(folder);
+        var path = catalog?.Resolve(fileName);
+        return File.Exists(path) ? path : catalog?.Sounds.FirstOrDefault(sound => File.Exists(sound.FullPath))?.FullPath;
+    }
+
+    private readonly Dictionary<InteractionSound, InteractionVoice> _interactions = new();
+
+    internal void PlaySwitch(bool enabled) => PlayInteraction(enabled ? InteractionSound.Toggle : InteractionSound.Untoggle);
+
+    internal void PlayInteraction(InteractionSound sound, int? previewVolume = null)
+    {
+        var settings = SettingsService.Instance.Settings;
+        int CurrentVolume() => sound switch
         {
-            try
-            {
-                var path = ResolveSoundPath(folder, candidate);
-                if (path != null && File.Exists(path)) return path;
-            }
-            catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException) { }
+            InteractionSound.Click when settings.EnableClickSound => settings.ClickSoundVolume,
+            InteractionSound.Toggle when settings.EnableToggleSound => settings.ToggleSoundVolume,
+            InteractionSound.Untoggle when settings.EnableUntoggleSound => settings.UntoggleSoundVolume,
+            _ => 0
+        };
+        int volume = previewVolume ?? CurrentVolume();
+        if (volume <= 0) return;
+        if (DownloadPersistenceService.IsTestEnvironment)
+        {
+            (previewVolume.HasValue ? PreviewRequestedForTesting : NotificationRequestedForTesting)?.Invoke(sound.ToString(), volume);
+            return;
         }
-        return null;
+
+        // All input and slider events run on the WPF dispatcher.
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher == null || !dispatcher.CheckAccess() || dispatcher.HasShutdownStarted) return;
+        try
+        {
+            if (!_interactions.TryGetValue(sound, out var player))
+            {
+                player = new InteractionVoice(() => new MediaAudioVoice(), new Uri(SoundCatalog.InteractionPath(sound)));
+                _interactions.Add(sound, player);
+                dispatcher.ShutdownStarted += (_, _) => player.Dispose();
+            }
+            player.Play(() => ConvertToMediaPlayerVolume(previewVolume ?? CurrentVolume()));
+        }
+        catch (Exception)
+        {
+            AppLogger.Warn("[Audio] Could not play interaction sound.");
+        }
     }
 
     private void PlaySoundInternal(string folder, string fileName, int volumePercent, bool isPreview, bool updateVolumeOnlyIfPlaying = false)
@@ -182,7 +205,11 @@ public sealed class AudioNotificationService
         private void OnEnded(object? sender, EventArgs args) => Ended?.Invoke();
         private void OnFailed(object? sender, ExceptionEventArgs args) => Failed?.Invoke();
         public void Open(Uri source) => _player.Open(source);
-        public void Play() => _player.Play();
+        public void Play()
+        {
+            _player.Position = TimeSpan.Zero;
+            _player.Play();
+        }
 
         public void Dispose()
         {

@@ -538,7 +538,9 @@ public sealed class LocalDownloadIntegrityTests : IDisposable
     public void IntegrityRetry_IsBoundedAndPreservesTheOriginalDestination(int attempts)
     {
         var settings = Reepax.Services.Storage.SettingsService.Instance.Settings;
-        int previousRetries = settings.MaxAutoRetryOnCorruption;
+        var audio = Services.Audio.AudioNotificationService.Instance;
+        var previous = (settings.MaxAutoRetryOnCorruption, settings.EnableErrorSound, audio.NotificationRequestedForTesting);
+        var sounds = new List<string>();
         string path = Path.Combine(_root, "retry.bin");
         File.WriteAllText(path, "original");
         File.WriteAllText(path + ".part", "corrupt");
@@ -546,17 +548,23 @@ public sealed class LocalDownloadIntegrityTests : IDisposable
         try
         {
             settings.MaxAutoRetryOnCorruption = 3;
+            settings.EnableErrorSound = true;
+            audio.NotificationRequestedForTesting = (category, _) => sounds.Add(category);
             var queue = new QueueManager(subscribeToDownloadEvents: false);
             var item = Item(path, 7);
             item.RetryCount = attempts;
             queue.OnBackgroundDownloadFailed(item, new DownloadIntegrityException("Mismatch", new InvalidDataException()));
+            Assert.Equal(attempts < 3 ? Array.Empty<string>() : new[] { "sounds_error" }, sounds);
             Assert.Equal(attempts < 3 ? DownloadStatus.Queued : DownloadStatus.Failed, item.Status);
             Assert.Equal(Math.Min(3, attempts + 1), item.RetryCount);
             Assert.Equal("original", File.ReadAllText(path));
             Assert.Equal(attempts >= 3, File.Exists(path + ".part"));
             Assert.Equal(attempts >= 3, File.Exists(path + ".part.segments"));
         }
-        finally { settings.MaxAutoRetryOnCorruption = previousRetries; }
+        finally
+        {
+            (settings.MaxAutoRetryOnCorruption, settings.EnableErrorSound, audio.NotificationRequestedForTesting) = previous;
+        }
     }
 
     [Theory]

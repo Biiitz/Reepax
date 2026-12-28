@@ -67,17 +67,21 @@ public class SettingsServiceTests : IDisposable
     }
 
     [Fact]
-    public void RequestSaveSettings_DefaultTimerPublishesBothVolumes()
+    public void RequestSaveSettings_DefaultTimerPublishesAllSoundVolumes()
     {
         string path = Path.Combine(_tempDirectory, "volumes.json");
         var storage = new SettingsService(path);
         storage.Settings.CompletionSoundVolume = 37;
         storage.Settings.ErrorSoundVolume = 64;
+        storage.Settings.ClickSoundVolume = 31;
+        storage.Settings.ToggleSoundVolume = 17;
+        storage.Settings.UntoggleSoundVolume = 22;
         storage.RequestSaveSettings();
 
         Assert.True(SpinWait.SpinUntil(() => File.Exists(path), TimeSpan.FromSeconds(5)));
         Assert.True(SecureAppDataStorage.IsEncrypted(File.ReadAllText(path)));
         var reopened = new SettingsService(path).Settings;
+        Assert.Equal((31, 17, 22), (reopened.ClickSoundVolume, reopened.ToggleSoundVolume, reopened.UntoggleSoundVolume));
         Assert.Equal((37, 64), (reopened.CompletionSoundVolume, reopened.ErrorSoundVolume));
     }
 
@@ -165,7 +169,7 @@ public class SettingsServiceTests : IDisposable
 
         // Must successfully restore from backup
         Assert.False(service.HasSettingsLoadFailed);
-        Assert.Equal("sounds/5.wav", service.Settings.SelectedCompletionSound);
+        Assert.Equal("sounds/completion/crest.wav", service.Settings.SelectedCompletionSound);
         Assert.Equal(95, service.Settings.CompletionSoundVolume);
     }
 
@@ -195,7 +199,7 @@ public class SettingsServiceTests : IDisposable
         // Primary settings file should now be valid encrypted json with the new setting
         var reloadedService = new SettingsService(settingsPath);
         Assert.False(reloadedService.HasSettingsLoadFailed);
-        Assert.Equal("sounds/3.wav", reloadedService.Settings.SelectedErrorSound);
+        Assert.Equal("sounds/failure/downlink.wav", reloadedService.Settings.SelectedErrorSound);
     }
 
     [Fact]
@@ -207,13 +211,13 @@ public class SettingsServiceTests : IDisposable
         var service = new SettingsService(settingsPath);
         Assert.False(service.HasSettingsLoadFailed);
 
-        service.Settings.SelectedCompletionSound = "4.mp3";
+        service.Settings.SelectedCompletionSound = "sounds/completion/ripple.wav";
         service.SaveSettings();
 
         Assert.True(File.Exists(settingsPath));
         var reloadedService = new SettingsService(settingsPath);
         Assert.False(reloadedService.HasSettingsLoadFailed);
-        Assert.Equal("sounds/4.wav", reloadedService.Settings.SelectedCompletionSound);
+        Assert.Equal("sounds/completion/ripple.wav", reloadedService.Settings.SelectedCompletionSound);
     }
 
     [Theory]

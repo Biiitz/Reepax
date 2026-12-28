@@ -300,7 +300,9 @@ public partial class BrowserWindow : Window
         {
             try
             {
-                await BrowserExtensionService.Instance.SetEnabledAsync(ext, !ext.IsEnabled);
+                bool enabled = !ext.IsEnabled;
+                if (await BrowserExtensionService.Instance.SetEnabledAsync(ext, enabled))
+                    Services.Audio.AudioNotificationService.Instance.PlaySwitch(enabled);
             }
             catch (Exception ex)
             {

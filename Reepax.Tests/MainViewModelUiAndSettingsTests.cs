@@ -310,7 +310,7 @@ public class MainViewModelUiAndSettingsTests
     }
 
     [Fact]
-    public void SoundVolumeSliders_ClampBetween0And100()
+    public void SoundVolumeSliders_ClampBetween0And150()
     {
         var vm = new MainViewModel();
 
@@ -319,7 +319,7 @@ public class MainViewModelUiAndSettingsTests
         Assert.Equal(50, vm.CompletionSoundVolume);
 
         vm.CompletionSoundVolume = 150;
-        Assert.Equal(100, vm.CompletionSoundVolume);
+        Assert.Equal(150, vm.CompletionSoundVolume);
 
         vm.CompletionSoundVolume = -20;
         Assert.Equal(0, vm.CompletionSoundVolume);
@@ -329,7 +329,7 @@ public class MainViewModelUiAndSettingsTests
         Assert.Equal(70, vm.ErrorSoundVolume);
 
         vm.ErrorSoundVolume = 200;
-        Assert.Equal(100, vm.ErrorSoundVolume);
+        Assert.Equal(150, vm.ErrorSoundVolume);
 
         vm.ErrorSoundVolume = -5;
         Assert.Equal(0, vm.ErrorSoundVolume);
@@ -362,16 +362,16 @@ public class MainViewModelUiAndSettingsTests
     public void CycleCompletionSound_ForwardAndBackward_WrapsCorrectly()
     {
         var vm = new MainViewModel();
-        vm.SelectedCompletionSound = "sounds/1.wav";
-        Assert.Equal("Sound 1", vm.SelectedCompletionSoundDisplayName);
+        vm.SelectedCompletionSound = "sounds/completion/crest.wav";
+        Assert.Equal("Crest", vm.SelectedCompletionSoundDisplayName);
 
         // Cycle forward
         vm.CycleCompletionSound(forward: true);
-        Assert.Equal("sounds/2.wav", vm.SelectedCompletionSound);
+        Assert.Equal("sounds/completion/ping.wav", vm.SelectedCompletionSound);
 
         // Cycle backwards
         vm.CycleCompletionSound(forward: false);
-        Assert.Equal("sounds/1.wav", vm.SelectedCompletionSound);
+        Assert.Equal("sounds/completion/crest.wav", vm.SelectedCompletionSound);
 
         // Cycling backward wraps to the final registered sound.
         vm.CycleCompletionSound(forward: false);
@@ -379,30 +379,30 @@ public class MainViewModelUiAndSettingsTests
 
         // Cycling forward from the final sound restores the first sound.
         vm.CycleCompletionSound(forward: true);
-        Assert.Equal("sounds/1.wav", vm.SelectedCompletionSound);
+        Assert.Equal("sounds/completion/crest.wav", vm.SelectedCompletionSound);
     }
 
     [Fact]
     public void CycleErrorSound_ForwardAndBackward_WrapsCorrectly()
     {
         var vm = new MainViewModel();
-        vm.SelectedErrorSound = "sounds/1.wav";
-        Assert.Equal("Sound 1", vm.SelectedErrorSoundDisplayName);
+        vm.SelectedErrorSound = "sounds/failure/downlink.wav";
+        Assert.Equal("Downlink", vm.SelectedErrorSoundDisplayName);
 
-        // Cycle forward to 2.mp3
+        // Cycle forward to Nightfall
         vm.CycleErrorSound(forward: true);
-        Assert.Equal("sounds/2.wav", vm.SelectedErrorSound);
+        Assert.Equal("sounds/failure/nightfall.wav", vm.SelectedErrorSound);
 
         vm.SelectedErrorSound = AppSettings.ValidErrorSounds[^1];
         vm.CycleErrorSound(forward: true);
-        Assert.Equal("sounds/1.wav", vm.SelectedErrorSound);
+        Assert.Equal("sounds/failure/downlink.wav", vm.SelectedErrorSound);
 
         // Cycling backward wraps to the final registered sound.
         vm.CycleErrorSound(forward: false);
         Assert.Equal(AppSettings.ValidErrorSounds[^1], vm.SelectedErrorSound);
 
         // Restore default
-        vm.SelectedErrorSound = "sounds/1.wav";
+        vm.SelectedErrorSound = "sounds/failure/downlink.wav";
     }
 
     [Fact]
@@ -411,12 +411,12 @@ public class MainViewModelUiAndSettingsTests
         var vm = new MainViewModel();
 
         // Preview completion sound command
-        vm.SelectAndPreviewCompletionSound("sounds/3.wav");
-        Assert.Equal("sounds/3.wav", vm.SelectedCompletionSound);
+        vm.SelectAndPreviewCompletionSound("sounds/completion/release.wav");
+        Assert.Equal("sounds/completion/release.wav", vm.SelectedCompletionSound);
 
         // Preview error sound command
-        vm.SelectAndPreviewErrorSound("sounds/2.wav");
-        Assert.Equal("sounds/2.wav", vm.SelectedErrorSound);
+        vm.SelectAndPreviewErrorSound("sounds/failure/nightfall.wav");
+        Assert.Equal("sounds/failure/nightfall.wav", vm.SelectedErrorSound);
 
         // Volume preview commands
         vm.PreviewCompletionVolumeSound();
@@ -425,14 +425,14 @@ public class MainViewModelUiAndSettingsTests
 
         // Empty/null input guards
         vm.SelectAndPreviewCompletionSound(null);
-        Assert.Equal("sounds/3.wav", vm.SelectedCompletionSound);
+        Assert.Equal("sounds/completion/release.wav", vm.SelectedCompletionSound);
 
         vm.SelectAndPreviewErrorSound("");
-        Assert.Equal("sounds/2.wav", vm.SelectedErrorSound);
+        Assert.Equal("sounds/failure/nightfall.wav", vm.SelectedErrorSound);
 
         // Restore defaults
-        vm.SelectedCompletionSound = "sounds/1.wav";
-        vm.SelectedErrorSound = "sounds/1.wav";
+        vm.SelectedCompletionSound = "sounds/completion/crest.wav";
+        vm.SelectedErrorSound = "sounds/failure/downlink.wav";
     }
 
     // =========================================================================
