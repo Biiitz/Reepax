@@ -68,11 +68,13 @@ public sealed class PostDownloadActionService
                 if (CurrentAction == value) return;
 
                 SettingsService.Instance.Settings.PostDownloadAction = value;
-                SettingsService.Instance.SaveSettings();
-                OnStateChanged();
-
                 if (value == PostDownloadAction.None)
                     CancelCountdown(manual: true);
+                else
+                    PauseCountdownForRecheck();
+
+                SettingsService.Instance.SaveSettings();
+                OnStateChanged();
             }
         }
     }
@@ -112,7 +114,7 @@ public sealed class PostDownloadActionService
                 return;
             }
 
-            if (CurrentAction == PostDownloadAction.None || (!_hadActiveWork && !_restartCountdownWhenReady && !IsCountdownActive))
+            if (!_hadActiveWork && !_restartCountdownWhenReady && !IsCountdownActive)
                 return;
 
             if (!ArePackagesReady(packageList))
@@ -127,8 +129,10 @@ public sealed class PostDownloadActionService
 
             if (!IsCountdownActive)
             {
+                // Consume this completion even if no action is selected.
                 _hadActiveWork = false;
                 _restartCountdownWhenReady = false;
+                if (CurrentAction == PostDownloadAction.None) return;
                 StartCountdown(() =>
                 {
                     var currentPackages = packages.ToList();
@@ -170,13 +174,16 @@ public sealed class PostDownloadActionService
         lock (_lock)
         {
             _countdownSuspensions++;
-            if (IsCountdownActive)
-            {
-                _restartCountdownWhenReady = true;
-                CancelCountdown(manual: false);
-            }
+            PauseCountdownForRecheck();
         }
         return new CountdownSuspension(this);
+    }
+
+    private void PauseCountdownForRecheck()
+    {
+        if (!IsCountdownActive) return;
+        _restartCountdownWhenReady = true;
+        CancelCountdown(manual: false);
     }
 
     private sealed class CountdownSuspension : IDisposable
@@ -245,7 +252,8 @@ public sealed class PostDownloadActionService
     {
         lock (_lock)
         {
-            if (_countdownSuspensions > 0 || IsCountdownActive || CurrentAction == PostDownloadAction.None ||
+            var action = CurrentAction;
+            if (_countdownSuspensions > 0 || IsCountdownActive || action == PostDownloadAction.None ||
                 Par2RepairService.Instance.IsExitPending) return;
 
             _countdownCts?.Cancel();
@@ -254,9 +262,10 @@ public sealed class PostDownloadActionService
             var token = _countdownCts.Token;
 
             IsCountdownActive = true;
+            if (token.IsCancellationRequested) return;
             RemainingSeconds = 10;
 
-            AppLogger.Info($"[PostDownloadAction] Starting 10-second cooldown countdown for action: {CurrentAction}");
+            AppLogger.Info($"[PostDownloadAction] Starting 10-second cooldown countdown for action: {action}");
 
             _ = Task.Run(async () =>
             {
@@ -270,9 +279,12 @@ public sealed class PostDownloadActionService
                         var current = i;
                         SafeInvoke(() =>
                         {
-                            if (token.IsCancellationRequested) return;
-                            RemainingSeconds = current;
-                            CountdownTick?.Invoke(current);
+                            lock (_lock)
+                            {
+                                if (token.IsCancellationRequested) return;
+                                RemainingSeconds = current;
+                                if (!token.IsCancellationRequested) CountdownTick?.Invoke(current);
+                            }
                         });
 
                         if (i > 0)
@@ -298,9 +310,12 @@ public sealed class PostDownloadActionService
                                 return;
                             }
                             IsCountdownActive = false;
+                            CountdownFinished?.Invoke();
+                            // Observers may cancel or change the selection at the last tick.
+                            if (token.IsCancellationRequested || CurrentAction != action) return;
+                            CurrentAction = PostDownloadAction.None;
                         }
-                        CountdownFinished?.Invoke();
-                        ExecuteArmedAction();
+                        ExecuteArmedAction(action);
                     });
                 }
                 catch (OperationCanceledException)
@@ -346,11 +361,8 @@ public sealed class PostDownloadActionService
         }
     }
 
-    private void ExecuteArmedAction()
+    private static void ExecuteArmedAction(PostDownloadAction actionToExecute)
     {
-        var actionToExecute = CurrentAction;
-        CurrentAction = PostDownloadAction.None; // Reset after triggering
-
         AppLogger.Info($"[PostDownloadAction] 10-second cooldown elapsed. Executing armed action: {actionToExecute}");
 
         switch (actionToExecute)

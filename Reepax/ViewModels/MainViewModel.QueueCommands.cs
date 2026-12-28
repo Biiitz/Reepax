@@ -93,7 +93,6 @@ public partial class MainViewModel
         }
         Services.Extractor.ArchiveExtractionService.Instance.ResumeAllExtractions();
         _queueManager.StartQueue();
-        PostDownloadActionService.Instance.NotifyWorkStarted();
         StatusSummary = Loc.Format("Status_DownloadsStarted", MaxConcurrentDownloads);
         RecalculateGlobalStats();
     }

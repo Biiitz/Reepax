@@ -184,10 +184,11 @@ public partial class QueueManager
 
     public void StartQueue()
     {
+        DownloadPackage[] packageSnapshot;
         lock (_lock)
         {
             IsRunning = true;
-            var packageSnapshot = Packages.ToArray();
+            packageSnapshot = Packages.ToArray();
             foreach (var pkg in packageSnapshot)
             {
                 if (!pkg.IsEnabled)
@@ -224,8 +225,10 @@ public partial class QueueManager
                 SafeInvoke(() => pkg.RecalculateAggregates());
             }
         }
+        // Resume can be requested from the tray even when every package is complete.
+        if (PostDownloadActionService.CheckHasActiveWork(packageSnapshot))
+            PostDownloadActionService.Instance.NotifyWorkStarted();
         ProcessQueue();
-        SystemIntegration.PostDownloadActionService.Instance.NotifyWorkStarted();
     }
 
     private static int _shutdownState = 0;

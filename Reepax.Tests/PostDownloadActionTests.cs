@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
 using System.Threading;
+using System.Threading.Channels;
 using System.Threading.Tasks;
 using Reepax.Models;
 using Reepax.Services.Download;
@@ -418,6 +419,169 @@ public class PostDownloadActionTests : IDisposable
         service.Evaluate(new List<DownloadPackage> { pkg });
 
         Assert.False(service.IsCountdownActive);
+    }
+
+    [Fact]
+    public void StartQueue_OnlyArmsAnActionWhenThereIsWorkToResume()
+    {
+        var service = PostDownloadActionService.Instance;
+        var queue = new QueueManager(subscribeToDownloadEvents: false);
+        var package = CreateCompletedPackage();
+        package.AutoExtractArchives = false;
+        package.HasCompletedNotified = true;
+        queue.Packages.Clear();
+        queue.Packages.Add(package);
+        try
+        {
+            service.Evaluate(queue.Packages);
+            service.CurrentAction = PostDownloadAction.Sleep;
+            queue.StartQueue();
+            service.Evaluate(queue.Packages);
+            Assert.False(service.IsCountdownActive);
+            Assert.Equal(PostDownloadAction.Sleep, service.CurrentAction);
+
+            // Resume one real item, but keep the test independent of the network.
+            queue.ActiveDownloadsCountOverride = () => queue.MaxConcurrentDownloads;
+            package.Items[0].Status = DownloadStatus.Paused;
+            queue.StartQueue();
+            Assert.Equal(DownloadStatus.Queued, package.Items[0].Status);
+            package.Items[0].Status = DownloadStatus.Completed;
+            package.RecalculateAggregates(force: true);
+            service.Evaluate(queue.Packages);
+            Assert.True(service.IsCountdownActive);
+            Assert.Equal(10, service.RemainingSeconds);
+        }
+        finally
+        {
+            service.CancelCountdown();
+            service.CurrentAction = PostDownloadAction.None;
+            queue.StopQueue();
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Evaluate_ActionSelectionOnlyCountsWorkThatHasNotAlreadyFinished(bool selectDuringWork)
+    {
+        var service = new PostDownloadActionService(Timeout.InfiniteTimeSpan);
+        var package = CreateCompletedPackage();
+        DownloadPackage[] packages = [package];
+        try
+        {
+            package.Items[0].Status = DownloadStatus.Downloading;
+            service.Evaluate(packages);
+            if (selectDuringWork) service.CurrentAction = PostDownloadAction.Shutdown;
+            package.Items[0].Status = DownloadStatus.Completed;
+            service.Evaluate(packages);
+            if (!selectDuringWork)
+            {
+                Assert.False(service.IsCountdownActive);
+                service.CurrentAction = PostDownloadAction.Shutdown;
+                service.Evaluate(packages);
+                Assert.False(service.IsCountdownActive);
+
+                // Only a new start can arm the next completion, including very short jobs.
+                service.NotifyWorkStarted();
+                service.Evaluate(packages);
+            }
+
+            Assert.True(service.IsCountdownActive);
+            Assert.Equal(10, service.RemainingSeconds);
+            Assert.Equal(PostDownloadAction.Shutdown, service.CurrentAction);
+        }
+        finally
+        {
+            service.CancelCountdown();
+            service.CurrentAction = PostDownloadAction.None;
+        }
+    }
+
+    [Theory]
+    [InlineData(1, false, false)]
+    [InlineData(0, false, false)]
+    [InlineData(1, true, false)]
+    [InlineData(0, true, false)]
+    [InlineData(1, true, true)]
+    public async Task Countdown_SwitchRequiresFreshEligibilityAndTenNewTicks(int switchAt, bool retry, bool cancel)
+    {
+        using var clock = new SemaphoreSlim(0);
+        var service = new PostDownloadActionService(token => clock.WaitAsync(token));
+        var package = CreateCompletedPackage();
+        DownloadPackage[] packages = [package];
+        var ticks = Channel.CreateUnbounded<(PostDownloadAction, int)>();
+        var finished = new TaskCompletionSource<PostDownloadAction>(TaskCreationOptions.RunContinuationsAsynchronously);
+        service.CountdownTick += seconds =>
+        {
+            var action = service.CurrentAction;
+            if (action == PostDownloadAction.ExitApp && seconds == switchAt)
+                service.CurrentAction = PostDownloadAction.Shutdown;
+            ticks.Writer.TryWrite((action, seconds));
+        };
+        service.CountdownFinished += () =>
+        {
+            var action = service.CurrentAction;
+            service.CurrentAction = PostDownloadAction.None;
+            finished.TrySetResult(action);
+        };
+
+        async Task ReadCountdown(PostDownloadAction expected, int stopAt)
+        {
+            for (int seconds = 10; seconds >= stopAt; seconds--)
+            {
+                if (seconds < 10) clock.Release();
+                var tick = await ticks.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.Equal((expected, seconds), tick);
+            }
+        }
+
+        try
+        {
+            await OnUiAsync(() =>
+            {
+                service.CurrentAction = PostDownloadAction.ExitApp;
+                service.NotifyWorkStarted();
+                service.Evaluate(packages);
+            });
+            await ReadCountdown(PostDownloadAction.ExitApp, switchAt);
+
+            await OnUiAsync(() =>
+            {
+                Assert.False(service.IsCountdownActive);
+                Assert.Equal(0, service.RemainingSeconds);
+                Assert.False(finished.Task.IsCompleted);
+                Assert.Equal(PostDownloadAction.Shutdown, service.CurrentAction);
+                if (cancel)
+                {
+                    service.CancelCountdown();
+                    Assert.Equal(PostDownloadAction.None, service.CurrentAction);
+                    service.CurrentAction = PostDownloadAction.Shutdown;
+                }
+                if (retry)
+                {
+                    package.SetNextTaskFailed("Extract");
+                    service.Evaluate(packages);
+                    Assert.False(service.IsCountdownActive);
+                    package.SetNextTaskDone("Extract");
+                }
+                service.Evaluate(packages);
+                Assert.Equal(!cancel, service.IsCountdownActive);
+            });
+
+            if (cancel) return;
+            await ReadCountdown(PostDownloadAction.Shutdown, 0);
+            Assert.Equal(PostDownloadAction.Shutdown, await finished.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.Equal(PostDownloadAction.None, service.CurrentAction);
+            Assert.False(service.IsCountdownActive);
+        }
+        finally
+        {
+            await OnUiAsync(() =>
+            {
+                service.CancelCountdown();
+                service.CurrentAction = PostDownloadAction.None;
+            });
+        }
     }
 
     [Theory]
