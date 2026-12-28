@@ -948,8 +948,8 @@
                                       VerticalAlignment="Center"
                                       Visibility="{Binding IsClipped, Converter={StaticResource BoolToVisConverter}}" />
 
-                                <!-- Expander Toggle Button with smooth rotation animation -->
-                                <ToggleButton IsChecked="{Binding IsExpanded, Mode=TwoWay}" 
+                                <!-- Keep the full hit area transparent over tinted package rows. -->
+                                <ToggleButton IsChecked="{Binding IsExpanded, Mode=TwoWay}" FocusVisualStyle="{x:Null}"
                                               Cursor="Hand"
                                               Background="Transparent"
                                               BorderThickness="0">
@@ -970,12 +970,6 @@
                                     <ToggleButton.Template>
                                         <ControlTemplate TargetType="ToggleButton">
                                             <Grid Background="Transparent">
-                                                <!-- Subtle Rounded Hover Background -->
-                                                <Border x:Name="HoverOverlay" Width="{TemplateBinding Width}" Height="{TemplateBinding Height}" CornerRadius="{DynamicResource CompactCornerRadius}"
-                                                        Background="{DynamicResource BgCardAltBrush}" 
-                                                        BorderBrush="{DynamicResource BorderDarkBrush}" 
-                                                        BorderThickness="1" 
-                                                        Opacity="0" />
                                                 <Path x:Name="Arrow" 
                                                       Data="{StaticResource IconChevronRight}" 
                                                       Fill="{DynamicResource TextSecondaryBrush}" 
@@ -998,21 +992,12 @@
                                                     </Setter>
                                                     <Setter TargetName="Arrow" Property="Fill" Value="{DynamicResource TextPrimaryBrush}" />
                                                 </Trigger>
+                                                <Trigger Property="IsKeyboardFocused" Value="True">
+                                                    <Setter TargetName="Arrow" Property="Fill" Value="{DynamicResource TextPrimaryBrush}" />
+                                                    <Setter TargetName="Arrow" Property="Width" Value="11" />
+                                                    <Setter TargetName="Arrow" Property="Height" Value="11" />
+                                                </Trigger>
                                                 <Trigger Property="IsMouseOver" Value="True">
-                                                    <Trigger.EnterActions>
-                                                        <BeginStoryboard>
-                                                            <Storyboard>
-                                                                <DoubleAnimation Storyboard.TargetName="HoverOverlay" Storyboard.TargetProperty="Opacity" To="1.0" Duration="0:0:0.12" />
-                                                            </Storyboard>
-                                                        </BeginStoryboard>
-                                                    </Trigger.EnterActions>
-                                                    <Trigger.ExitActions>
-                                                        <BeginStoryboard>
-                                                            <Storyboard>
-                                                                <DoubleAnimation Storyboard.TargetName="HoverOverlay" Storyboard.TargetProperty="Opacity" To="0.0" Duration="0:0:0.15" />
-                                                            </Storyboard>
-                                                        </BeginStoryboard>
-                                                    </Trigger.ExitActions>
                                                     <Setter TargetName="Arrow" Property="Fill" Value="{DynamicResource TextPrimaryBrush}" />
                                                 </Trigger>
                                             </ControlTemplate.Triggers>

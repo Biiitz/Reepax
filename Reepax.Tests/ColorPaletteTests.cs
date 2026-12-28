@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Windows.Media;
 using Reepax.Helpers;
+using Reepax.Models;
 using Reepax.Services;
 using Reepax.Services.Localization;
 using Reepax.ViewModels;
@@ -11,6 +12,56 @@ namespace Reepax.Tests;
 
 public class ColorPaletteTests
 {
+    [Theory]
+    [InlineData("#000000", "Black", "Schwarz")]
+    [InlineData("#fefefe", "White", "Weiß")]
+    [InlineData("#7f807f", "Gray", "Grau")]
+    [InlineData("#ff0000", "Red", "Rot")]
+    [InlineData("#FFFF00", "Yellow", "Gelb")]
+    [InlineData("#00ff00", "Green", "Grün")]
+    [InlineData("#0000ff", "Blue", "Blau")]
+    [InlineData("#00FFFF", "Cyan", "Cyan")]
+    [InlineData("#ff00ff", "Magenta", "Magenta")]
+    [InlineData("#8B4513", "Brown", "Braun")]
+    [InlineData("#F5DEB3", "Beige", "Beige")]
+    [InlineData("#569AD3", "Sky blue", "Himmelblau")]
+    [InlineData("#234567", "Dark blue", "Dunkelblau")]
+    [InlineData("#ffb6c1", "Rose", "Rosa")]
+    [InlineData("#800080", "Purple", "Purpur")]
+    [InlineData("#FFA500", "Orange", "Orange")]
+    [InlineData("#FFD700", "Gold", "Gold")]
+    [InlineData("#008080", "Teal", "Türkis")]
+    [InlineData("#87CEEB", "Sky blue", "Himmelblau")]
+    [InlineData("#F5F5DC", "Beige", "Beige")]
+    [InlineData("#4B0082", "Indigo", "Indigo")]
+    [InlineData("#FFC0CB", "Rose", "Rosa")]
+    [InlineData("#303030", "Dark gray", "Dunkelgrau")]
+    [InlineData("#AABBFF", "Light blue", "Hellblau")]
+    [InlineData("#D3D3D3", "Light gray", "Hellgrau")]
+    [InlineData("#8B0000", "Dark red", "Dunkelrot")]
+    [InlineData("#FF7F50", "Coral", "Koralle")]
+    [InlineData("#FFDAB9", "Peach", "Pfirsich")]
+    [InlineData("#808000", "Olive", "Olivgrün")]
+    [InlineData("#7FFF00", "Lime", "Limettengrün")]
+    [InlineData("#2F743B", "Dark green", "Dunkelgrün")]
+    [InlineData("#90EE90", "Light green", "Hellgrün")]
+    [InlineData("#98FFCC", "Mint", "Mintgrün")]
+    [InlineData("#00444C", "Petrol blue", "Petrol")]
+    [InlineData("#D2B9FB", "Lavender", "Lavendel")]
+    [InlineData("#A456DC", "Violet", "Violett")]
+    [InlineData("#F74EAF", "Pink", "Pink")]
+    [InlineData("#800020", "Burgundy", "Bordeauxrot")]
+    public void QuickColorName_UsesTheActualShadeRegardlessOfSlot(string hex, string english, string german)
+    {
+        Assert.True(ColorHelper.TryParseHex(hex, out var color));
+        string key = "PackageColor_" + ColorHelper.ShadeName(color);
+        Assert.Equal(english, Strings_en.Map[key]);
+        Assert.Equal(german, Strings_de.Map[key]);
+        string expected = LocalizationService.Instance.CurrentLanguage == "de" ? german : english;
+        Assert.Equal(expected, ThemeService.QuickColorName(PackageColor.Orange, hex));
+        Assert.Equal(expected, ThemeService.QuickColorName(PackageColor.Blue, hex));
+    }
+
     [Fact]
     public void FromHsv_ComputesCorrectPrimaryColors()
     {

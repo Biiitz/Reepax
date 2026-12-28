@@ -622,6 +622,16 @@ public partial class SettingsView : UserControl
 
     #region Accent Color Palette
 
+    private void QuickColor_RightClick(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is Button { DataContext: QuickColorOption color } button && ViewModel is { } model)
+        {
+            button.Focus();
+            model.EditQuickColorCommand.Execute(color.Key);
+            e.Handled = true;
+        }
+    }
+
     private void SpectrumBox_MouseDown(object sender, MouseButtonEventArgs e)
     {
         if (SpectrumBox == null || ViewModel == null)
@@ -683,8 +693,9 @@ public partial class SettingsView : UserControl
         double thumbWidth = SpectrumThumb.ActualWidth > 0 ? SpectrumThumb.ActualWidth : 14.0;
         double thumbHeight = SpectrumThumb.ActualHeight > 0 ? SpectrumThumb.ActualHeight : 14.0;
 
-        double x = Math.Clamp(s * width - (thumbWidth / 2.0), -thumbWidth / 2.0, width - thumbWidth / 2.0);
-        double y = Math.Clamp((1.0 - v) * height - (thumbHeight / 2.0), -thumbHeight / 2.0, height - thumbHeight / 2.0);
+        // Keep the entire marker visible at the edges without changing the selected color.
+        double x = Math.Clamp(s * width - thumbWidth / 2, 0, Math.Max(0, width - thumbWidth));
+        double y = Math.Clamp((1.0 - v) * height - thumbHeight / 2, 0, Math.Max(0, height - thumbHeight));
 
         Canvas.SetLeft(SpectrumThumb, x);
         Canvas.SetTop(SpectrumThumb, y);

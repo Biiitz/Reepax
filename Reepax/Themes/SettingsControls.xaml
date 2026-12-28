@@ -80,30 +80,51 @@
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
     </Style>
 
-    <Style x:Key="AccentColorButtonStyle" TargetType="Button" BasedOn="{StaticResource SettingsActionButtonStyle}">
-        <Setter Property="Background" Value="Transparent" />
-        <Setter Property="BorderThickness" Value="0" />
+    <Style x:Key="AccentColorButtonStyle" TargetType="Button" BasedOn="{StaticResource SoundDropdownButtonStyle}" />
+
+    <Style x:Key="AccentPresetButtonStyle" TargetType="Button">
+        <Setter Property="helpers:ControlMotion.PressFeedback" Value="True" />
+        <Setter Property="Command" Value="{Binding DataContext.SelectAccentColorCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}" />
+        <Setter Property="CommandParameter" Value="{Binding Hex}" />
+        <Setter Property="ToolTip" Value="{Binding Label}" />
+        <Setter Property="AutomationProperties.Name" Value="{Binding Label}" />
+        <Setter Property="Background" Value="{Binding Hex, Converter={StaticResource HexToBrushConverter}}" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+        <Setter Property="Height" Value="32" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
-                    <Border Background="Transparent" Padding="{TemplateBinding Padding}" CornerRadius="{DynamicResource SubtleCornerRadius}">
-                        <ContentPresenter x:Name="SwatchContent" HorizontalAlignment="Center" VerticalAlignment="Center" Opacity="0.8" />
+                    <Border Background="Transparent">
+                        <Border x:Name="Swatch" Background="{TemplateBinding Background}" Margin="4,0"
+                            CornerRadius="{DynamicResource ControlCornerRadius}">
+                            <Grid>
+                                <Border BorderBrush="{Binding SwatchEdge}" BorderThickness="1" />
+                                <Path Data="{StaticResource IconCheck}" Width="13" Height="11" Stretch="Uniform"
+                                    Fill="{Binding CheckBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                    Visibility="{Binding IsMarked, Converter={StaticResource BoolToVisConverter}}" />
+                                <Border x:Name="FocusLine" Width="12" Height="2" VerticalAlignment="Bottom"
+                                    Margin="0,0,0,3" Background="{Binding CheckBrush}" Opacity="0" />
+                            </Grid>
+                        </Border>
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="SwatchContent" Property="Opacity" Value="1" />
+                            <Setter TargetName="FocusLine" Property="Opacity" Value="0.5" />
                         </Trigger>
                         <Trigger Property="IsKeyboardFocused" Value="True">
-                            <Setter TargetName="SwatchContent" Property="Opacity" Value="1" />
-                            <Setter TargetName="SwatchContent" Property="TextElement.Foreground" Value="{DynamicResource AccentBlueBrush}" />
-                        </Trigger>
-                        <Trigger Property="IsEnabled" Value="False">
-                            <Setter TargetName="SwatchContent" Property="Opacity" Value="0.4" />
+                            <Setter TargetName="FocusLine" Property="Opacity" Value="1" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
+        <Style.Triggers>
+            <DataTrigger Binding="{Binding DataContext.IsEditingQuickColors, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="True">
+                <Setter Property="Command" Value="{Binding DataContext.EditQuickColorCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}" />
+                <Setter Property="CommandParameter" Value="{Binding Key}" />
+            </DataTrigger>
+        </Style.Triggers>
     </Style>
 
     <!-- Archive Passwords Saved Count Toggle Button Style -->

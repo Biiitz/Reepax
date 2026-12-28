@@ -357,13 +357,11 @@
                                 <Button Grid.Column="1"
                                     Command="{Binding ToggleColorPaletteCommand}"
                                     Style="{StaticResource AccentColorButtonStyle}"
-                                    Height="30"
-                                    Padding="8,4"
-                                    Cursor="Hand"
+                                    AutomationProperties.Name="{loc:Loc Settings_AccentColor_Title}"
                                     ToolTip="{loc:Loc Settings_AccentColor_ToggleTooltip}">
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                         <Border Width="16" Height="16" CornerRadius="{DynamicResource SurfaceCornerRadius}" Background="{Binding CurrentAccentBrush}" BorderBrush="{DynamicResource BorderDarkBrush}" BorderThickness="1" Margin="0,0,8,0" />
-                                        <TextBlock Text="{Binding CurrentAccentColor}" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                        <TextBlock Text="{Binding CurrentAccentColor}" FontWeight="SemiBold" FontSize="13" FontFamily="Consolas, monospace" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" Margin="0,0,8,0" />
                                         <Path helpers:ControlMotion.IsExpanded="{Binding IsColorPaletteOpen}" Data="M 0 0 L 3.5 3.5 L 7 0 Z" Fill="{DynamicResource TextSecondaryBrush}" Stretch="Uniform" Width="7" Height="4" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </Button>
@@ -372,20 +370,26 @@
                             <!-- Expandable Color Palette Panel -->
                             <helpers:AnimatedExpansionDecorator IsExpanded="{Binding IsColorPaletteOpen}" EnableAnimation="True"
                                 Visibility="{Binding CanCustomizeAccent, Converter={StaticResource BoolToVisConverter}}">
-                                <Border x:Name="ColorPaletteContainer" Padding="0,12,0,8">
-                                    <Grid>
+                                <Border x:Name="ColorPaletteContainer" Padding="0,8,0,8" UseLayoutRounding="True" SnapsToDevicePixels="True">
+                                    <Grid Grid.IsSharedSizeScope="True">
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" />
+                                        </Grid.RowDefinitions>
                                         <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="1.25*" />
+                                            <ColumnDefinition Width="*" MinWidth="280" MaxWidth="392" />
                                         </Grid.ColumnDefinitions>
 
                                         <!-- Left: 2D Saturation / Value Box + Rainbow Hue Slider -->
-                                        <StackPanel Grid.Column="0" Margin="0,0,24,0">
-                                            <Border CornerRadius="{DynamicResource ControlCornerRadius}" ClipToBounds="True" BorderBrush="{DynamicResource BorderDarkBrush}" BorderThickness="1">
-                                                <Grid x:Name="SpectrumBox"
-                                                    Width="260"
-                                                    Height="150"
-                                                    ClipToBounds="True"
+                                        <Grid Margin="0,0,20,0">
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="*" />
+                                                <RowDefinition Height="Auto" SharedSizeGroup="ColorValueRow" />
+                                            </Grid.RowDefinitions>
+                                            <Border Margin="0,10,0,8" CornerRadius="{DynamicResource ControlCornerRadius}"
+                                                BorderBrush="{DynamicResource BorderDarkBrush}" BorderThickness="1">
+                                                <Grid x:Name="SpectrumBox" MinHeight="100"
                                                     Cursor="Cross"
                                                     Background="Transparent"
                                                     MouseDown="SpectrumBox_MouseDown"
@@ -412,7 +416,7 @@
                                                         </Rectangle.Fill>
                                                     </Rectangle>
                                                     <!-- Draggable color marker. -->
-                                                    <Canvas IsHitTestVisible="False">
+                                                    <Canvas IsHitTestVisible="False" ClipToBounds="True">
                                                         <Rectangle x:Name="SpectrumThumb" Width="14" Height="14"
                                                             Stroke="White" StrokeThickness="2">
                                                             <Rectangle.Effect>
@@ -423,9 +427,9 @@
                                                 </Grid>
                                             </Border>
 
-                                            <!-- Hue Slider with Rainbow Track -->
-                                            <Grid Margin="0,12,0,0">
-                                                <Border Height="12" CornerRadius="{DynamicResource ControlCornerRadius}" ClipToBounds="True">
+                                            <!-- Share the entire visible row with the numeric fields. -->
+                                            <Grid Grid.Row="1" ClipToBounds="True">
+                                                <Border CornerRadius="{DynamicResource ControlCornerRadius}">
                                                     <Border.Background>
                                                         <LinearGradientBrush StartPoint="0,0.5" EndPoint="1,0.5">
                                                             <GradientStop Color="#FF0000" Offset="0.0" />
@@ -443,136 +447,119 @@
                                                     Minimum="0" Maximum="360"
                                                     Value="{Binding PickerHue, Mode=TwoWay}"
                                                     IsMoveToPointEnabled="True"
-                                                    Height="20"
-                                                    VerticalAlignment="Center" />
+                                                    Margin="-7,0"
+                                                    AutomationProperties.Name="{loc:Loc Settings_AccentColor_Hue}" />
                                             </Grid>
-                                        </StackPanel>
+                                        </Grid>
 
-                                        <!-- Color values and reset -->
-                                        <Grid Grid.Column="1" Height="150" VerticalAlignment="Top">
+                                        <!-- Quick choices and precise values -->
+                                        <Grid Grid.Column="1">
                                             <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto" />
+                                                <RowDefinition Height="Auto" />
                                                 <RowDefinition Height="*" />
                                                 <RowDefinition Height="Auto" />
                                             </Grid.RowDefinitions>
-
-                                            <!-- Color Values: HEX & RGB side-by-side -->
-                                            <Grid Grid.Row="0" VerticalAlignment="Center">
+                                            <Grid Margin="0,0,0,6">
                                                 <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="86" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Left">
+                                                    <TextBlock Text="{Binding QuickColorHeading}" Foreground="{DynamicResource TextSecondaryBrush}"
+                                                        FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                                    <Button Command="{Binding EditQuickColorCommand}" Style="{StaticResource SettingsActionButtonStyle}"
+                                                        Visibility="{Binding IsEditingQuickColors, Converter={StaticResource InverseBoolToVisConverter}}"
+                                                        Background="Transparent" BorderThickness="0" Padding="6,2,6,0" Height="26" Margin="2,0,0,0"
+                                                        ToolTip="{loc:Loc Settings_QuickColors_Edit}" AutomationProperties.Name="{loc:Loc Settings_QuickColors_Edit}">
+                                                        <Path Data="{StaticResource IconEdit}" Width="10" Height="10" Stretch="Uniform"
+                                                            Fill="{DynamicResource TextSecondaryBrush}" />
+                                                    </Button>
+                                                </StackPanel>
+                                                <Button Grid.Column="1" Command="{Binding ResetAccentColorCommand}" Style="{StaticResource SettingsActionButtonStyle}"
+                                                    Visibility="{Binding IsEditingQuickColors, Converter={StaticResource InverseBoolToVisConverter}}"
+                                                    Background="Transparent" BorderThickness="0" HorizontalAlignment="Right" Padding="6,0" Height="28" FontSize="12"
+                                                    Margin="0,0,-6,0" ToolTip="{loc:Loc Settings_AccentColor_Reset}"
+                                                    AutomationProperties.Name="{loc:Loc Settings_AccentColor_Reset}">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <Path Data="{StaticResource IconUpdate}" Fill="{DynamicResource TextSecondaryBrush}"
+                                                            Width="10" Height="10" Stretch="Uniform" Margin="0,2,6,0" VerticalAlignment="Center" />
+                                                        <TextBlock Text="{loc:Loc Settings_AccentColor_Reset}" VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                </Button>
+                                                <Button Grid.Column="1" Command="{Binding ResetQuickColorCommand}" Style="{StaticResource SettingsActionButtonStyle}"
+                                                    Visibility="{Binding IsEditingQuickColors, Converter={StaticResource BoolToVisConverter}}"
+                                                    Background="Transparent" BorderThickness="0" HorizontalAlignment="Right" Padding="6,0" Height="28" FontSize="12"
+                                                    Margin="0,0,-6,0" Content="{loc:Loc Settings_QuickColors_Reset}" />
+                                            </Grid>
+                                            <ItemsControl Grid.Row="1" ItemsSource="{Binding QuickColors}" Margin="-4,0,-4,0" Focusable="False">
+                                                <ItemsControl.ItemsPanel>
+                                                    <ItemsPanelTemplate><UniformGrid Rows="1" /></ItemsPanelTemplate>
+                                                </ItemsControl.ItemsPanel>
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <Button Style="{StaticResource AccentPresetButtonStyle}" PreviewMouseRightButtonDown="QuickColor_RightClick" />
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                            <Border Grid.Row="2" Height="1" Margin="0,16" VerticalAlignment="Center" Background="{DynamicResource BorderDarkBrush}" />
+                                            <Grid Grid.Row="3">
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" SharedSizeGroup="ColorValueRow" />
+                                                </Grid.RowDefinitions>
+                                                <Grid.Resources>
+                                                    <Style TargetType="TextBlock">
+                                                        <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+                                                        <Setter Property="FontWeight" Value="SemiBold" />
+                                                        <Setter Property="FontSize" Value="11" />
+                                                        <Setter Property="HorizontalAlignment" Value="Center" />
+                                                        <Setter Property="Margin" Value="0,0,0,6" />
+                                                    </Style>
+                                                    <Style TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
+                                                        <Setter Property="Height" Value="32" />
+                                                        <Setter Property="Padding" Value="2,0" />
+                                                        <Setter Property="FontSize" Value="13" />
+                                                        <Setter Property="FontFamily" Value="Consolas, monospace" />
+                                                        <Setter Property="FontWeight" Value="SemiBold" />
+                                                        <Setter Property="HorizontalContentAlignment" Value="Center" />
+                                                        <Setter Property="VerticalContentAlignment" Value="Center" />
+                                                    </Style>
+                                                </Grid.Resources>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="1.7*" MinWidth="84" />
+                                                    <ColumnDefinition Width="8" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="8" />
+                                                    <ColumnDefinition Width="*" />
                                                     <ColumnDefinition Width="8" />
                                                     <ColumnDefinition Width="*" />
                                                 </Grid.ColumnDefinitions>
-
-                                                <!-- HEX Input -->
-                                                <StackPanel Grid.Column="0">
-                                                    <TextBlock Text="{loc:Loc Settings_AccentColor_HexLabel}"
-                                                        FontSize="11"
-                                                        FontWeight="SemiBold"
-                                                        Foreground="{DynamicResource TextSecondaryBrush}"
-                                                        HorizontalAlignment="Center"
-                                                        Margin="0,0,0,4" />
-                                                    <TextBox Text="{Binding CustomAccentColorHex, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
-                                                        KeyDown="HexTextBox_KeyDown"
-                                                        Height="28"
-                                                        FontFamily="Consolas, monospace"
-                                                        FontWeight="SemiBold"
-                                                        FontSize="12"
-                                                        Padding="4,0"
-                                                        HorizontalContentAlignment="Center"
-                                                        VerticalContentAlignment="Center" />
-                                                </StackPanel>
-
-                                                <!-- RGB Inputs (R, G, B) -->
-                                                <Grid Grid.Column="2">
-                                                    <Grid.RowDefinitions>
-                                                        <RowDefinition Height="Auto" />
-                                                        <RowDefinition Height="Auto" />
-                                                    </Grid.RowDefinitions>
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="*" />
-                                                        <ColumnDefinition Width="8" />
-                                                        <ColumnDefinition Width="*" />
-                                                        <ColumnDefinition Width="8" />
-                                                        <ColumnDefinition Width="*" />
-                                                    </Grid.ColumnDefinitions>
-
-                                                    <!-- Labels R, G, B -->
-                                                    <TextBlock Grid.Row="0" Grid.Column="0"
-                                                        Text="{loc:Loc Settings_AccentColor_RedLabel}"
-                                                        FontSize="11"
-                                                        FontWeight="SemiBold"
-                                                        Foreground="{DynamicResource TextSecondaryBrush}"
-                                                        HorizontalAlignment="Center"
-                                                        Margin="0,0,0,4" />
-                                                    <TextBlock Grid.Row="0" Grid.Column="2"
-                                                        Text="{loc:Loc Settings_AccentColor_GreenLabel}"
-                                                        FontSize="11"
-                                                        FontWeight="SemiBold"
-                                                        Foreground="{DynamicResource TextSecondaryBrush}"
-                                                        HorizontalAlignment="Center"
-                                                        Margin="0,0,0,4" />
-                                                    <TextBlock Grid.Row="0" Grid.Column="4"
-                                                        Text="{loc:Loc Settings_AccentColor_BlueLabel}"
-                                                        FontSize="11"
-                                                        FontWeight="SemiBold"
-                                                        Foreground="{DynamicResource TextSecondaryBrush}"
-                                                        HorizontalAlignment="Center"
-                                                        Margin="0,0,0,4" />
-
-                                                    <!-- TextBoxes for R, G, B -->
-                                                    <TextBox Grid.Row="1" Grid.Column="0"
-                                                        Text="{Binding ColorR, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
-                                                        KeyDown="RgbTextBox_KeyDown"
-                                                        Height="28"
-                                                        FontSize="12"
-                                                        FontWeight="SemiBold"
-                                                        HorizontalContentAlignment="Center"
-                                                        VerticalContentAlignment="Center"
-                                                        Padding="0" />
-                                                    <TextBox Grid.Row="1" Grid.Column="2"
-                                                        Text="{Binding ColorG, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
-                                                        KeyDown="RgbTextBox_KeyDown"
-                                                        Height="28"
-                                                        FontSize="12"
-                                                        FontWeight="SemiBold"
-                                                        HorizontalContentAlignment="Center"
-                                                        VerticalContentAlignment="Center"
-                                                        Padding="0" />
-                                                    <TextBox Grid.Row="1" Grid.Column="4"
-                                                        Text="{Binding ColorB, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
-                                                        KeyDown="RgbTextBox_KeyDown"
-                                                        Height="28"
-                                                        FontSize="12"
-                                                        FontWeight="SemiBold"
-                                                        HorizontalContentAlignment="Center"
-                                                        VerticalContentAlignment="Center"
-                                                        Padding="0" />
-                                                </Grid>
+                                                <TextBlock Grid.Column="0" Text="{loc:Loc Settings_AccentColor_HexLabel}" />
+                                                <TextBox Grid.Row="1" Grid.Column="0" Text="{Binding CustomAccentColorHex, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
+                                                    KeyDown="HexTextBox_KeyDown" AutomationProperties.Name="{loc:Loc Settings_AccentColor_HexLabel}" />
+                                                <TextBlock Grid.Column="2" Text="{loc:Loc Settings_AccentColor_RedLabel}" />
+                                                <TextBox Grid.Row="1" Grid.Column="2" Text="{Binding ColorR, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
+                                                    KeyDown="RgbTextBox_KeyDown" AutomationProperties.Name="{loc:Loc Settings_AccentColor_RedLabel}" />
+                                                <TextBlock Grid.Column="4" Text="{loc:Loc Settings_AccentColor_GreenLabel}" />
+                                                <TextBox Grid.Row="1" Grid.Column="4" Text="{Binding ColorG, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
+                                                    KeyDown="RgbTextBox_KeyDown" AutomationProperties.Name="{loc:Loc Settings_AccentColor_GreenLabel}" />
+                                                <TextBlock Grid.Column="6" Text="{loc:Loc Settings_AccentColor_BlueLabel}" />
+                                                <TextBox Grid.Row="1" Grid.Column="6" Text="{Binding ColorB, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
+                                                    KeyDown="RgbTextBox_KeyDown" AutomationProperties.Name="{loc:Loc Settings_AccentColor_BlueLabel}" />
                                             </Grid>
-
-                                            <!-- Reset to Default Button -->
-                                            <Button Grid.Row="1"
-                                                Command="{Binding ResetAccentColorCommand}"
-                                                Style="{StaticResource SettingsActionButtonStyle}"
-                                                Height="30"
-                                                HorizontalAlignment="Stretch"
-                                                Cursor="Hand"
-                                                ToolTip="{loc:Loc Settings_AccentColor_Reset}">
-                                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                                    <Path Data="{StaticResource IconUpdate}"
-                                                        Fill="{DynamicResource TextSecondaryBrush}"
-                                                        Width="12" Height="12"
-                                                        Stretch="Uniform"
-                                                        Margin="0,0,8,0"
-                                                        VerticalAlignment="Center" />
-                                                    <TextBlock Text="{loc:Loc Settings_AccentColor_Reset}"
-                                                        FontSize="11.5"
-                                                        FontWeight="SemiBold"
-                                                        Foreground="{DynamicResource TextPrimaryBrush}"
-                                                        VerticalAlignment="Center" />
-                                                </StackPanel>
-                                            </Button>
                                         </Grid>
+                                        <DockPanel Grid.Row="1" Grid.ColumnSpan="2" Margin="0,16,0,0"
+                                            Visibility="{Binding IsEditingQuickColors, Converter={StaticResource BoolToVisConverter}}">
+                                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                                <Button Command="{Binding CancelQuickColorsCommand}" Style="{StaticResource SettingsActionButtonStyle}"
+                                                    Content="{loc:Loc Settings_QuickColors_Cancel}" Margin="0,0,8,0" />
+                                                <Button Command="{Binding SaveQuickColorsCommand}" Style="{StaticResource AccentButtonStyle}"
+                                                    Content="{loc:Loc Settings_QuickColors_Save}" Padding="14,6" FontSize="11.5" />
+                                            </StackPanel>
+                                            <TextBlock Text="{loc:Loc Settings_QuickColors_Hint}" TextWrapping="Wrap" FontSize="12"
+                                                Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,16,0" />
+                                        </DockPanel>
                                     </Grid>
                                 </Border>
                             </helpers:AnimatedExpansionDecorator>

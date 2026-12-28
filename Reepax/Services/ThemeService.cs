@@ -178,6 +178,8 @@ public partial class ThemeService
             foreach (var key in _themeResourceKeys) app.Resources.Remove(key);
             _themeResourceKeys.Clear();
             CopyResources(dictionary, app.Resources);
+            _themeDefaults = dictionary;
+            ApplyQuickColors();
         }
         CurrentTheme = theme;
         var settings = SettingsService.Instance.Settings;

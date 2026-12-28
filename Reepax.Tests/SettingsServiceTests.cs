@@ -91,6 +91,7 @@ public class SettingsServiceTests : IDisposable
             ["default"] = new() { Hex = "#A855F7", Hue = 271, Saturation = 0.66, Value = 0.97 },
             ["macos"] = new() { Hex = "#000000", Hue = 120, Saturation = 0, Value = 0 }
         };
+        service.Settings.QuickColors["Blue"] = "#225588";
         service.Settings.DownloadSelectionOpacity = 0.35;
         Assert.False(service.Settings.ShowPixelProgressBars);
         Assert.False(JsonSerializer.Deserialize<AppSettings>("{}")!.ShowPixelProgressBars);
@@ -102,6 +103,7 @@ public class SettingsServiceTests : IDisposable
         Assert.Equal(0.35, stored.DownloadSelectionOpacity);
         var reopened = new SettingsService(path);
         Assert.False(reopened.HasSettingsLoadFailed);
+        Assert.Equal("#225588", reopened.Settings.QuickColors["Blue"]);
         Assert.Equal("#A855F7", reopened.Settings.ThemeAccents["default"].Hex);
         var darkColor = reopened.Settings.ThemeAccents["macos"];
         Assert.Equal("#000000", darkColor.Hex);

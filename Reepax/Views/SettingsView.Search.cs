@@ -176,6 +176,14 @@ public partial class SettingsView
             SettingsSearch_Clear(sender, args);
             args.Handled = true;
         }
+        else if (args.Key == Key.Escape && ViewModel is { IsEditingQuickColors: true } model)
+        {
+            // Discard uncommitted input before the picker switches back to editing the accent.
+            if (Keyboard.FocusedElement is TextBox input && ColorPaletteContainer.IsAncestorOf(input))
+                input.GetBindingExpression(TextBox.TextProperty)?.UpdateTarget();
+            model.CancelQuickColorsCommand.Execute(null);
+            args.Handled = true;
+        }
         else if (_isSearchingSettings && args.Key == Key.Enter && SettingsSearchResultList.SelectedItem is SettingsSearchEntry entry)
         {
             OpenSettingsSearchResult(entry);

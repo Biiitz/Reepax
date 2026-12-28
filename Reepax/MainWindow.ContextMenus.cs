@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using Reepax.Models;
+using Reepax.Services;
 using Reepax.Services.Localization;
 using Reepax.Services.Storage;
 using Reepax.Services.SystemIntegration;
@@ -265,14 +266,17 @@ public partial class MainWindow
         menu.IsEnabled = targets.Length > 0;
         PackageColor? common = targets.Length > 0 && targets.All(p => p.MarkerColor == targets[0].MarkerColor)
             ? targets[0].MarkerColor : null;
-        menu.InputGestureText = common.HasValue ? Loc.Get($"PackageColor_{common}") : Loc.Get("PackageColor_Mixed");
+        static string Label(PackageColor slot) => ThemeService.QuickColorName(slot, ThemeService.CustomQuickColor(slot));
+        menu.InputGestureText = common.HasValue ? Label(common.Value) : Loc.Get("PackageColor_Mixed");
         if (menu.Icon is System.Windows.Shapes.Path tag)
             tag.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, common is null or PackageColor.None
                 ? "TextPrimaryBrush" : Helpers.PackageColorMarker.BrushKey(common.Value));
 
         foreach (MenuItem choice in menu.Items)
         {
-            choice.Header = Loc.Get($"PackageColor_{choice.Tag}");
+            choice.Header = Label((PackageColor)choice.Tag);
+            if (choice.Icon is System.Windows.Shapes.Ellipse { Fill: SolidColorBrush fill } dot)
+                dot.Stroke = Helpers.ColorHelper.NeedsSwatchEdge(fill.Color) ? Brushes.Gray : null;
             choice.IsChecked = (PackageColor)choice.Tag == common;
         }
     }

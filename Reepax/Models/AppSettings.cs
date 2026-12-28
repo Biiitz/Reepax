@@ -25,6 +25,7 @@ public class AppSettings
     public double? AccentColorSaturation { get; set; } = 0.76;
     public double? AccentColorValue { get; set; } = 0.96;
     public Dictionary<string, ThemeAccentSettings> ThemeAccents { get; set; } = new();
+    public Dictionary<string, string> QuickColors { get; set; } = new();
     public double DownloadSelectionOpacity { get; set; } = 1;
     public bool ShowPixelProgressBars { get; set; } = false;
     public DownloadOverviewSettings DownloadOverview { get; set; } = new();

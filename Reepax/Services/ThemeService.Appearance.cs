@@ -1,6 +1,8 @@
 using System.Windows;
+using System.Windows.Media;
 using Reepax.Helpers;
 using Reepax.Models;
+using Reepax.Services.Localization;
 using Reepax.Services.Storage;
 
 namespace Reepax.Services;
@@ -40,6 +42,53 @@ public partial class ThemeService
         settings.AccentColorHue = accent.Hue;
         settings.AccentColorSaturation = accent.Saturation;
         settings.AccentColorValue = accent.Value;
+    }
+
+    private ResourceDictionary? _themeDefaults;
+
+    internal static string? CustomQuickColor(PackageColor slot)
+    {
+        var colors = SettingsService.Instance.Settings.QuickColors;
+        return slot != PackageColor.None && colors != null && colors.TryGetValue(slot.ToString(), out var hex) &&
+            ColorHelper.TryParseHex(hex, out var color) && color.A == 255 ? ColorHelper.ToHex(color) : null;
+    }
+
+    internal static string QuickColorName(PackageColor slot, string? customHex)
+    {
+        var name = slot != PackageColor.None && customHex != null && ColorHelper.TryParseHex(customHex, out var color)
+            ? ColorHelper.ShadeName(color) : slot.ToString();
+        return Loc.Get($"PackageColor_{name}");
+    }
+
+    internal string DefaultQuickColor(PackageColor slot)
+    {
+        var key = PackageColorMarker.BrushKey(slot);
+        var brush = (SolidColorBrush)(_themeDefaults?[key] ?? Application.Current.FindResource(key));
+        return ColorHelper.ToHex(brush.Color);
+    }
+
+    private void ApplyQuickColors()
+    {
+        if (Application.Current is not { } app) return;
+        foreach (var slot in Enum.GetValues<PackageColor>())
+        {
+            if (slot == PackageColor.None) continue;
+            var key = PackageColorMarker.BrushKey(slot);
+            var hex = CustomQuickColor(slot) ?? DefaultQuickColor(slot);
+            if (app.TryFindResource(key) is SolidColorBrush current && ColorHelper.ToHex(current.Color) == hex)
+                continue;
+            var brush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
+            brush.Freeze();
+            app.Resources[key] = brush;
+        }
+    }
+
+    internal void SaveQuickColors(Dictionary<string, string> colors)
+    {
+        var service = SettingsService.Instance;
+        service.Settings.QuickColors = colors;
+        ApplyQuickColors();
+        service.RequestSaveSettings();
     }
 
     internal static double NormalizeSelectionOpacity(double opacity) =>

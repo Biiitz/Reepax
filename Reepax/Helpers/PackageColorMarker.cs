@@ -86,6 +86,11 @@ public sealed class PackageColorMarker : FrameworkElement
 
         var tint = new LinearGradientBrush(color with { A = (byte)(color.A * 0.14) }, color with { A = 0 }, 0);
         context.DrawRectangle(tint, null, new Rect(0, 0, Math.Min(190, ActualWidth), ActualHeight));
+        if (ColorHelper.NeedsSwatchEdge(color) && ActualHeight > 8)
+        {
+            var edge = new SolidColorBrush(Colors.Gray with { A = (byte)(color.A * 0.8) });
+            context.DrawRoundedRectangle(edge, null, new Rect(1, 2, 5, ActualHeight - 4), 2.5, 2.5);
+        }
         context.DrawRoundedRectangle(new SolidColorBrush(color), null, new Rect(2, 3, 3, ActualHeight - 6), 1.5, 1.5);
     }
 }

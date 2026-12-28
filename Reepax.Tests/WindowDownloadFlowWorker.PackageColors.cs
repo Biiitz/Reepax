@@ -11,6 +11,8 @@ using Reepax.Models;
 using Reepax.Services;
 using Reepax.Services.Download;
 using Reepax.Services.Localization;
+using Reepax.ViewModels;
+using Reepax.Views;
 using Xunit;
 
 namespace Reepax.Tests;
@@ -50,6 +52,31 @@ internal static partial class WindowDownloadFlowWorker
             Assert.Equal(PackageColor.Violet, first.MarkerColor);
             Assert.Equal(PackageColor.Orange, second.MarkerColor);
             await Settled(second, PackageColor.Orange);
+            // The row tint must remain visible through the entire expander hit area.
+            var toggle = Assert.Single(Descendants<ToggleButton>(Row(second)), b => b.GetType() == typeof(ToggleButton));
+            var hover = (DependencyPropertyKey)typeof(UIElement).GetField("IsMouseOverPropertyKey",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetValue(null)!;
+            toggle.SetValue(hover, true);
+            await IdleAsync();
+            Assert.True((bool)toggle.GetValue(UIElement.IsMouseOverProperty));
+            var surface = Assert.IsType<Grid>(VisualTreeHelper.GetChild(toggle, 0));
+            Assert.Equal(0, Assert.IsType<SolidColorBrush>(surface.Background).Color.A);
+            Assert.DoesNotContain(Descendants<Border>(toggle), b => b.Background != null || b.BorderThickness != new Thickness(0));
+            var arrow = Assert.IsType<System.Windows.Shapes.Path>(toggle.Template.FindName("Arrow", toggle));
+            Assert.True(arrow.IsVisible && toggle.IsHitTestVisible && toggle.ActualWidth >= 16);
+            DialogUiTests.SaveOverviewPreview(main.DownloadRowsList, "PackageArrow-" + language);
+            var peer = new ToggleButtonAutomationPeer(toggle);
+            var action = Assert.IsAssignableFrom<IToggleProvider>(peer.GetPattern(PatternInterface.Toggle));
+            action.Toggle();
+            await IdleAsync();
+            Assert.False(second.IsExpanded);
+            Assert.Equal(0, Assert.IsType<RotateTransform>(arrow.RenderTransform).Angle);
+            action.Toggle();
+            await IdleAsync();
+            Assert.True(second.IsExpanded);
+            Assert.Equal(90, Assert.IsType<RotateTransform>(arrow.RenderTransform).Angle);
+            toggle.SetValue(hover, false);
+            Assert.Equal(PackageColor.Orange, second.MarkerColor);
             var previous = Marker(second).DisplayColor;
             DialogUiTests.SaveOverviewPreview(main.DownloadRowsList, "PackageColors-" + language);
             model.SelectedThemeId = language == "de" ? ThemeCatalog.DefaultId : ThemeCatalog.MacOSId;
@@ -59,6 +86,44 @@ internal static partial class WindowDownloadFlowWorker
 
             await Choose(first, PackageColor.None, PackageColor.Violet);
             await Settled(first, PackageColor.None);
+            Assert.Equal(PackageColor.None, first.MarkerColor);
+            Assert.Equal(PackageColor.Orange, second.MarkerColor);
+
+            // Edit a slot that is already used by the row and its cached context menu.
+            var accent = model.CurrentAccentColor;
+            model.IsColorPaletteOpen = true;
+            model.EditQuickColorCommand.Execute(nameof(PackageColor.Orange));
+            model.CustomAccentColorHex = "#569AD3";
+            Assert.NotEqual("#569AD3", ColorHelper.ToHex(Marker(second).DisplayColor));
+            model.SaveQuickColorsCommand.Execute(null);
+            await IdleAsync();
+            await Settled(second, PackageColor.Orange);
+            Assert.Equal("#569AD3", ColorHelper.ToHex(Marker(second).DisplayColor));
+            Assert.Equal(accent, model.CurrentAccentColor);
+            // A cancelled draft cannot leak into the accent or the download list.
+            model.SelectedMainTab = AppMainTab.Settings;
+            await IdleAsync();
+            model.EditQuickColorCommand.Execute(nameof(PackageColor.Orange));
+            model.CustomAccentColorHex = "#EF1357";
+            var settings = (SettingsView)main.FindName("SettingsTabContent");
+            var escape = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(settings), 0, Key.Escape)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+            settings.RaiseEvent(escape);
+            Assert.True(escape.Handled);
+            Assert.False(model.IsEditingQuickColors);
+            Assert.Equal(accent, model.CustomAccentColorHex);
+            model.EditQuickColorCommand.Execute(nameof(PackageColor.Orange));
+            model.CustomAccentColorHex = "#234567";
+            model.SelectedMainTab = AppMainTab.Downloads;
+            await IdleAsync();
+            Assert.False(model.IsEditingQuickColors);
+            Assert.Equal(accent, model.CustomAccentColorHex);
+            await Settled(second, PackageColor.Orange);
+            Assert.Equal("#569AD3", ColorHelper.ToHex(Marker(second).DisplayColor));
+            await Choose(first, PackageColor.Orange, PackageColor.None);
+            await Settled(first, PackageColor.Orange);
+            Assert.Equal(Marker(second).DisplayColor, Marker(first).DisplayColor);
+            await Choose(first, PackageColor.None, PackageColor.Orange);
             Assert.Equal(PackageColor.None, first.MarkerColor);
             Assert.Equal(PackageColor.Orange, second.MarkerColor);
             Assert.Equal(PackageColor.Teal, other.MarkerColor);
@@ -115,7 +180,9 @@ internal static partial class WindowDownloadFlowWorker
             await IdleAsync();
             var header = Assert.Single(menu.Items.OfType<MenuItem>(), item => Equals(item.Tag, "PackageColor"));
             Assert.Equal(language == "de" ? "Paketfarbe" : "Package color", header.Header);
-            Assert.Equal(expected.HasValue ? Loc.Get("PackageColor_" + expected) : Loc.Get("PackageColor_Mixed"), header.InputGestureText);
+            string customLabel = language == "de" ? "Himmelblau" : "Sky blue";
+            Assert.Equal(expected == PackageColor.Orange ? customLabel :
+                expected.HasValue ? Loc.Get("PackageColor_" + expected) : Loc.Get("PackageColor_Mixed"), header.InputGestureText);
             if (keyboard) PressKey(header, Key.Right);
             else header.IsSubmenuOpen = true;
             await IdleAsync();
@@ -131,6 +198,8 @@ internal static partial class WindowDownloadFlowWorker
                 Assert.Equal(expected == value, choice.IsChecked);
                 Assert.True(choice.IsVisible && choice.IsEnabled && choice.ActualHeight > 0);
                 Assert.DoesNotContain("PackageColor_", (string)choice.Header);
+                if (value == PackageColor.Orange && (expected == PackageColor.Orange || expected == PackageColor.None))
+                    Assert.Equal(customLabel, choice.Header);
                 if (value != PackageColor.None)
                     Assert.Equal(((SolidColorBrush)main.FindResource(PackageColorMarker.BrushKey(value))).Color,
                         ((SolidColorBrush)((System.Windows.Shapes.Ellipse)choice.Icon).Fill).Color);

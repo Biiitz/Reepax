@@ -88,6 +88,7 @@ public partial class MainViewModel : ObservableObject
     partial void OnSelectedMainTabChanged(AppMainTab value)
     {
         CancelRecordingShortcut();
+        CancelQuickColors();
         DeleteSelectedCommand.NotifyCanExecuteChanged();
         ToggleExpandCollapseAllCommand.NotifyCanExecuteChanged();
         ExpandAllCommand.NotifyCanExecuteChanged();
@@ -110,6 +111,7 @@ public partial class MainViewModel : ObservableObject
     partial void OnSelectedSettingsCategoryChanged(SettingsCategory value)
     {
         CancelRecordingShortcut();
+        CancelQuickColors();
         if (!_isApplyingNavigation && SelectedMainTab == AppMainTab.Settings)
         {
             _navManager.Record(new NavigationState(SelectedMainTab, value));
@@ -465,6 +467,9 @@ public partial class MainViewModel : ObservableObject
             {
                 RefreshArchivePasswordEntries();
                 Overview.RefreshLanguage();
+                OnPropertyChanged(nameof(QuickColorHeading));
+                if (_quickColors != null)
+                    foreach (var color in _quickColors) color.RefreshLanguage();
                 if (IsAnalyzingMetadata)
                     BusyMessage = Loc.Format("Busy_AnalyzingMetadata", MetadataAnalysisCompleted, MetadataAnalysisTotal);
                 else if (_webPageExtractionProgress is { } progress)

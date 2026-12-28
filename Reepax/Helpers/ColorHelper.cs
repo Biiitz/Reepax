@@ -5,6 +5,53 @@ namespace Reepax.Helpers;
 
 public static class ColorHelper
 {
+    // Keep near-black and near-white samples visible on either theme without tinting the chosen color.
+    internal static bool NeedsSwatchEdge(Color color) =>
+        color is { R: < 64, G: < 64, B: < 64 } or { R: > 212, G: > 212, B: > 212 };
+
+    // Hue alone is unreliable for near-neutral colors. Handle those and the light/dark variants first.
+    internal static string ShadeName(Color color)
+    {
+        ToHsv(color, out double hue, out double saturation, out double value);
+        if (value < 0.075) return "Black";
+        if (saturation < 0.075)
+            return value switch { < 0.34 => "DarkGray", < 0.7 => "Gray", < 0.95 => "LightGray", _ => "White" };
+
+        bool dark = value < 0.56;
+        bool pastel = saturation < 0.43 && value >= 0.75;
+        return hue switch
+        {
+            < 12 or >= 348 when pastel => "Rose",
+            < 12 or >= 348 when dark => "DarkRed",
+            < 12 or >= 348 => value > 0.85 && saturation < 0.67 ? "Coral" : "Red",
+            < 48 when value < 0.72 => "Brown",
+            <= 60 when pastel => hue < 30 ? "Peach" : "Beige",
+            < 21 when saturation < 0.8 => "Coral",
+            < 41 => "Orange",
+            < 78 when value < 0.7 => "Olive",
+            < 52 => "Gold",
+            < 68 => "Yellow",
+            < 94 => "Lime",
+            < 150 when dark => "DarkGreen",
+            < 143 => pastel ? "LightGreen" : "Green",
+            < 165 when value > 0.72 => "Mint",
+            < 185 when value < 0.45 => "Petrol",
+            < 185 when dark => "Teal",
+            < 203 when dark => "Petrol",
+            < 175 => "Teal",
+            < 192 => "Cyan",
+            < 250 when dark => "DarkBlue",
+            < 215 when saturation is >= 0.38 and < 0.8 && value > 0.72 => "SkyBlue",
+            < 250 when pastel => "LightBlue",
+            < 249 => "Blue",
+            < 308 when pastel => "Lavender",
+            < 282 when dark => "Indigo",
+            < 285 => "Violet",
+            < 317 => dark ? "Purple" : "Magenta",
+            _ => dark ? "Burgundy" : pastel ? "Rose" : "Pink"
+        };
+    }
+
     public static Color GetContrastForeground(Color background)
     {
         static double Linear(byte value)

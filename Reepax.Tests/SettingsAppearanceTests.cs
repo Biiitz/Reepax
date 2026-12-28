@@ -7,12 +7,14 @@ using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Data;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Markup;
 using System.Windows.Threading;
 using System.Xml.Linq;
 using Reepax.Helpers;
+using Reepax.Models;
 using Reepax.Services;
 using Reepax.Services.Localization;
 using Reepax.Services.Storage;
@@ -130,6 +132,310 @@ public partial class DialogUiTests
                 vm.IsArchivePasswordsExpanded = previousPasswordsExpanded;
                 ThemeService.Instance.SetAccentColor(previousAccent, save: false);
                 Application.Current.ShutdownMode = shutdownMode;
+            }
+        });
+    }
+
+    [Fact]
+    public void AccentPalette_ToggleKeepsTheSettingsBorderWhenFocused()
+    {
+        RunInSta(() =>
+        {
+            EnsureSettingsTheme();
+            var model = new MainViewModel();
+            var view = new SettingsView { DataContext = model };
+            RenderSettings(view, "AccentClosed");
+            var toggle = Assert.Single(Descendants<Button>(view), b => b.Command == model.ToggleColorPaletteCommand);
+            var border = Assert.IsType<Border>(VisualTreeHelper.GetChild(toggle, 0));
+            var original = border.BorderBrush;
+            var focus = (DependencyPropertyKey)typeof(UIElement).GetField("IsKeyboardFocusedPropertyKey",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetValue(null)!;
+            toggle.SetValue(focus, true);
+            model.ToggleColorPalette();
+            RenderSettings(view, "AccentFocused");
+            Assert.True((bool)toggle.GetValue(UIElement.IsKeyboardFocusedProperty));
+            Assert.Same(original, border.BorderBrush);
+            Assert.Same(view.FindResource("BorderDarkBrush"), border.BorderBrush);
+        });
+    }
+
+    [Theory]
+    [InlineData(ThemeCatalog.DefaultId, "de")]
+    [InlineData(ThemeCatalog.DefaultId, "en")]
+    [InlineData(ThemeCatalog.MacOSId, "de")]
+    [InlineData(ThemeCatalog.MacOSId, "en")]
+    public void AccentPalette_AlignsVisibleEdgesAndInputCentersWhenResized(string theme, string language)
+    {
+        RunInSta(() =>
+        {
+            EnsureSettingsTheme();
+            var service = ThemeService.Instance;
+            var settings = SettingsService.Instance.Settings;
+            var previous = (service.CurrentTheme.Id, settings.ThemeId, settings.Language, LocalizationService.Instance.CurrentLanguage);
+            try
+            {
+                settings.ThemeId = theme;
+                service.SelectTheme(theme, save: false);
+                settings.Language = language;
+                var model = new MainViewModel { IsColorPaletteOpen = true };
+                var view = new SettingsView { DataContext = model, UseLayoutRounding = true, SnapsToDevicePixels = true };
+                using var source = new HwndSource(new HwndSourceParameters("PaletteAlignment")
+                {
+                    Width = 1380, Height = 680, PositionX = -32000, PositionY = -32000,
+                    WindowStyle = unchecked((int)0x80000000)
+                });
+                source.RootVisual = view;
+                foreach (int width in new[] { 900, 1380 })
+                {
+                    view.Width = width;
+                    RenderSettings(view, $"Palette-{theme}-{language}-{width}", width);
+                    Assert.Equal(width, view.ActualWidth);
+                    Assert.Equal(theme, ((SingleChoiceDropdown)view.FindName("ThemeSelector")).SelectedValue);
+                    var palette = Assert.IsType<Border>(view.FindName("ColorPaletteContainer"));
+                    var spectrum = Assert.IsType<Grid>(view.FindName("SpectrumBox"));
+                    var fields = Descendants<TextBox>(palette).ToArray();
+                    var presets = Descendants<Button>(palette).Where(b => b.Command == model.SelectAccentColorCommand).ToArray();
+                    var label = Assert.Single(Descendants<TextBlock>(palette), text => text.Text == Loc.Get("Settings_AccentColor_Presets"));
+                    Assert.Equal(4, fields.Length);
+                    Assert.Equal(8, presets.Length);
+                    var slider = Assert.IsType<Slider>(view.FindName("HueSlider"));
+                    double CenterY(FrameworkElement element) => element.TranslatePoint(new Point(0, element.ActualHeight / 2), palette).Y;
+                    double Left(FrameworkElement element) => element.TranslatePoint(new Point(), palette).X;
+                    double Top(FrameworkElement element) => element.TranslatePoint(new Point(), palette).Y;
+                    double Bottom(FrameworkElement element) => Top(element) + element.ActualHeight;
+                    Assert.All(fields, input => Assert.InRange(Math.Abs(CenterY(input) - CenterY(slider)), 0, 1));
+
+                    // Compare the painted gradient and frame, not the slider's invisible hit area.
+                    var frame = Assert.IsType<Border>(spectrum.Parent);
+                    var rainbow = Assert.Single(Descendants<Border>((Grid)slider.Parent), b => b.Background is LinearGradientBrush);
+                    Assert.Equal(Left(frame), Left(rainbow), 3);
+                    Assert.Equal(frame.ActualWidth, rainbow.ActualWidth, 3);
+                    Assert.All(fields, input =>
+                    {
+                        Assert.Equal(Bottom(input), Bottom(rainbow), 3);
+                        Assert.Equal(Top(input), Top(rainbow), 3);
+                    });
+                    var track = Assert.IsType<Track>(slider.Template.FindName("PART_Track", slider));
+                    Assert.Equal(Top(rainbow), Top(track), 3);
+                    Assert.Equal(Bottom(rainbow), Bottom(track), 3);
+                    foreach (double y in new[] { Top(rainbow) + 1, Bottom(rainbow) - 1 })
+                    {
+                        var point = new Point(Left(rainbow) + rainbow.ActualWidth / 2, y);
+                        var hit = Assert.IsAssignableFrom<DependencyObject>(palette.InputHitTest(point));
+                        Assert.True(slider.IsAncestorOf(hit));
+                    }
+
+                    var swatchesInRow = presets.Select(b => (Border)b.Template.FindName("Swatch", b)).ToArray();
+                    Assert.InRange(Math.Abs(Left(fields[0]) - Left(swatchesInRow[0])), 0, 1);
+                    Assert.InRange(Math.Abs(Left(fields[^1]) + fields[^1].ActualWidth - Left(swatchesInRow[^1]) - swatchesInRow[^1].ActualWidth), 0, 1);
+                    // The user sees the glyphs below the font's built-in top padding.
+                    var title = new FormattedText(label.Text, System.Globalization.CultureInfo.CurrentCulture, label.FlowDirection,
+                        new Typeface(label.FontFamily, label.FontStyle, label.FontWeight, label.FontStretch),
+                        label.FontSize, label.Foreground, VisualTreeHelper.GetDpi(label).PixelsPerDip);
+                    double titleTop = label.TranslatePoint(new Point(), palette).Y + title.BuildGeometry(new Point()).Bounds.Top;
+                    Assert.InRange(Math.Abs(titleTop - spectrum.TranslatePoint(new Point(), palette).Y), 0, 1.5);
+                    Assert.Equal(Left(swatchesInRow[0]), Left(label), 3);
+                    var image = new RenderTargetBitmap((int)palette.ActualWidth, (int)Bottom(label), 96, 96, PixelFormats.Pbgra32);
+                    image.Render(palette);
+                    int FirstPaintedRow(FrameworkElement element)
+                    {
+                        var area = new Int32Rect((int)Left(element), 0, (int)element.ActualWidth, image.PixelHeight);
+                        var pixels = new uint[area.Width * area.Height];
+                        image.CopyPixels(area, pixels, area.Width * 4, 0);
+                        int firstInk = Array.FindIndex(pixels, pixel => (pixel >> 24) >= 32);
+                        Assert.True(firstInk >= 0);
+                        return firstInk / area.Width;
+                    }
+                    Assert.Equal(FirstPaintedRow(frame), FirstPaintedRow(label));
+                    for (int i = 1; i < swatchesInRow.Length; i++)
+                        Assert.InRange(Left(swatchesInRow[i]) - Left(swatchesInRow[i - 1]) - swatchesInRow[i - 1].ActualWidth, 7, 9);
+                }
+            }
+            finally
+            {
+                settings.ThemeId = previous.ThemeId;
+                settings.Language = previous.Language;
+                LocalizationService.Instance.CurrentLanguage = previous.CurrentLanguage;
+                service.SelectTheme(previous.Id, save: false);
+            }
+        });
+    }
+
+    [Theory]
+    [InlineData(ThemeCatalog.DefaultId, "en", 1380)]
+    [InlineData(ThemeCatalog.MacOSId, "de", 900)]
+    public void AccentPalette_PresetsAndCustomInputsStayInSyncAtDifferentWidths(string theme, string language, int width)
+    {
+        RunInSta(() =>
+        {
+            EnsureSettingsTheme();
+            var service = ThemeService.Instance;
+            var settings = SettingsService.Instance.Settings;
+            var previous = (settings.ThemeId, settings.AccentColorHex, settings.AccentColorHue,
+                settings.AccentColorSaturation, settings.AccentColorValue, settings.IsDarkMode, settings.ThemeAccents, settings.Language, settings.QuickColors);
+            string previousLanguage = LocalizationService.Instance.CurrentLanguage;
+            var shutdown = Application.Current.ShutdownMode;
+            Application.Current.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            var host = new Window { Width = width, Height = 680 };
+            try
+            {
+                settings.ThemeAccents = new();
+                settings.QuickColors = new();
+                settings.Language = language;
+                service.SelectTheme(theme);
+                service.SetAccentColor(service.CurrentTheme.AccentColor, save: false);
+                var model = new MainViewModel();
+                var view = new SettingsView { DataContext = model };
+                host.Content = view;
+                model.ToggleColorPalette();
+                RenderSettings(view, $"Accent-{theme}", width);
+                var palette = Assert.IsType<Border>(view.FindName("ColorPaletteContainer"));
+                var spectrum = Assert.IsType<Grid>(view.FindName("SpectrumBox"));
+                var fields = Descendants<TextBox>(palette).ToArray();
+                var presets = Descendants<Button>(palette).Where(b => b.Command == model.SelectAccentColorCommand).ToArray();
+                var reset = Assert.Single(Descendants<Button>(palette), b => b.Command == model.ResetAccentColorCommand);
+                var label = Assert.Single(Descendants<TextBlock>(palette), text => text.Text == Loc.Get("Settings_AccentColor_Presets"));
+                Assert.True(label.TranslatePoint(new Point(label.ActualWidth, 0), palette).X < reset.TranslatePoint(new Point(), palette).X);
+                Assert.Equal(4, fields.Length);
+                Assert.Equal(8, presets.Select(b => b.CommandParameter).Distinct().Count());
+                var slots = Enum.GetValues<PackageColor>().Where(slot => slot != PackageColor.None);
+                Assert.Equal(slots.Select(slot => ColorHelper.ToHex(((SolidColorBrush)view.FindResource(PackageColorMarker.BrushKey(slot))).Color)),
+                    presets.Select(b => (string)b.CommandParameter));
+                Assert.All(fields, field => Assert.InRange(field.ActualWidth, 40, 140));
+                Assert.True(spectrum.ActualWidth >= palette.ActualWidth * 0.45);
+                foreach (var preset in presets)
+                {
+                    Assert.True(preset.Focusable && preset.ActualWidth >= 24);
+                    string hex = Assert.IsType<string>(preset.CommandParameter);
+                    Assert.True(ColorHelper.TryParseHex(hex, out var color));
+                    Assert.Equal(color, Assert.IsType<SolidColorBrush>(preset.Background).Color);
+                    Invoke(preset);
+                    Assert.Equal(hex, service.CurrentAccentColorHex);
+                    Assert.Equal(new[] { hex, color.R.ToString(), color.G.ToString(), color.B.ToString() }, fields.Select(f => f.Text));
+                    Assert.Same(preset, Assert.Single(presets, IsMarked));
+                }
+                RenderSettings(view, $"AccentSelected-{theme}", width);
+                fields[0].SetCurrentValue(TextBox.TextProperty, "#FFFFFF");
+                fields[0].GetBindingExpression(TextBox.TextProperty)!.UpdateSource();
+                RenderSettings(view, $"AccentWhite-{theme}", width);
+                Assert.Equal("#FFFFFF", model.CurrentAccentColor);
+                var marker = Assert.IsType<System.Windows.Shapes.Rectangle>(view.FindName("SpectrumThumb"));
+                Assert.Equal(0, Canvas.GetLeft(marker));
+                Assert.Equal(0, Canvas.GetTop(marker));
+                Assert.DoesNotContain(presets, IsMarked);
+                fields[1].SetCurrentValue(TextBox.TextProperty, "0");
+                fields[1].GetBindingExpression(TextBox.TextProperty)!.UpdateSource();
+                Assert.Equal("#00FFFF", fields[0].Text);
+                var hue = Assert.IsType<Slider>(view.FindName("HueSlider"));
+                Assert.Equal(180, hue.Value, precision: 1);
+                hue.SetCurrentValue(RangeBase.ValueProperty, 120d);
+                Assert.Equal("#00FF00", fields[0].Text);
+                Assert.Equal(spectrum.ActualWidth, Canvas.GetLeft(marker) + marker.ActualWidth, 3);
+                Invoke(reset);
+                Assert.Equal(service.CurrentTheme.AccentColor, fields[0].Text);
+                Assert.Equal(service.CurrentTheme.AccentColor, service.CurrentAccentColorHex);
+
+                var edit = Assert.Single(Descendants<Button>(palette), b => b.Command == model.EditQuickColorCommand);
+                Assert.True(edit.TranslatePoint(new Point(edit.ActualWidth, 0), palette).X <= reset.TranslatePoint(new Point(), palette).X);
+                Invoke(edit);
+                Assert.True(model.IsEditingQuickColors);
+                var cancel = Assert.Single(Descendants<Button>(palette), b => b.Command == model.CancelQuickColorsCommand);
+                var save = Assert.Single(Descendants<Button>(palette), b => b.Command == model.SaveQuickColorsCommand);
+                var restore = Assert.Single(Descendants<Button>(palette), b => b.Command == model.ResetQuickColorCommand);
+                string accent = service.CurrentAccentColorHex;
+                Invoke(presets[1]);
+                Assert.Equal(PackageColor.Orange, model.EditingQuickColor!.Slot);
+                hue.SetCurrentValue(RangeBase.ValueProperty, 210d);
+                Assert.Equal(accent, service.CurrentAccentColorHex);
+                Invoke(cancel);
+                Assert.Empty(settings.QuickColors);
+                Assert.False(model.IsEditingQuickColors);
+                Assert.Equal(accent, fields[0].Text);
+
+                RenderSettings(view, $"QuickColors-{theme}", width);
+                var swatches = Descendants<Button>(palette).Where(b => b.Command == model.SelectAccentColorCommand).ToArray();
+                var rightClick = new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice, 0,
+                    System.Windows.Input.MouseButton.Right) { RoutedEvent = UIElement.PreviewMouseRightButtonDownEvent };
+                swatches[3].RaiseEvent(rightClick);
+                Assert.True(rightClick.Handled);
+                Assert.Equal(PackageColor.Green, model.EditingQuickColor!.Slot);
+                string original = fields[0].Text;
+                fields[0].SetCurrentValue(TextBox.TextProperty, "#234567");
+                fields[0].GetBindingExpression(TextBox.TextProperty)!.UpdateSource();
+                Invoke(swatches[6]);
+                model.UpdateFromHsv(120, 1, 1);
+                Invoke(swatches[1]);
+                model.CustomAccentColorHex = service.IsDarkMode ? "#1A1A1A" : "#FFFFFF";
+                Assert.NotNull(model.EditingQuickColor!.SwatchEdge);
+                Invoke(restore);
+                Invoke(swatches[6]);
+                RenderSettings(view, $"QuickColors-Edit-{theme}", width);
+                Assert.Same(swatches[6], Assert.Single(swatches, IsMarked));
+                string green = language == "de" ? "Grün" : "Green";
+                Assert.Equal(green, swatches[6].ToolTip);
+                Assert.Contains(green, label.Text);
+                model.CustomAccentColorHex = "#569AD3";
+                RenderSettings(view, $"QuickColors-Sky-{theme}", width);
+                string sky = language == "de" ? "Himmelblau" : "Sky blue";
+                Assert.Equal(sky, swatches[6].ToolTip);
+                Assert.Contains(sky, label.Text);
+                LocalizationService.Instance.CurrentLanguage = language == "de" ? "en" : "de";
+                Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                string translated = language == "de" ? "Sky blue" : "Himmelblau";
+                Assert.Equal(translated, swatches[6].ToolTip);
+                Assert.Contains(translated, label.Text);
+                LocalizationService.Instance.CurrentLanguage = language;
+                model.UpdateFromHsv(120, 1, 1);
+                Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                Assert.Equal(green, swatches[6].ToolTip);
+                Assert.Contains(green, label.Text);
+                Assert.Equal(language == "de" ? "Dunkelblau" : "Dark blue", swatches[3].ToolTip);
+                Assert.True(label.TranslatePoint(new Point(label.ActualWidth, 0), palette).X < restore.TranslatePoint(new Point(), palette).X);
+                Assert.Equal(original, ColorHelper.ToHex(((SolidColorBrush)view.FindResource("PackageColorGreenBrush")).Color));
+                Assert.Equal(accent, model.CurrentAccentColor);
+                Invoke(save);
+                Assert.False(model.IsEditingQuickColors);
+                Assert.Equal(accent, service.CurrentAccentColorHex);
+                Assert.Equal("#234567", settings.QuickColors["Green"]);
+                Assert.Equal("#00FF00", settings.QuickColors["Violet"]);
+                Assert.Equal("#234567", ColorHelper.ToHex(((SolidColorBrush)view.FindResource("PackageColorGreenBrush")).Color));
+
+                service.Initialize();
+                model.SelectedThemeId = theme == ThemeCatalog.DefaultId ? ThemeCatalog.MacOSId : ThemeCatalog.DefaultId;
+                Assert.Equal("#234567", model.QuickColors.Single(c => c.Slot == PackageColor.Green).Hex);
+                Assert.Equal("#234567", ColorHelper.ToHex(((SolidColorBrush)view.FindResource("PackageColorGreenBrush")).Color));
+                model.IsColorPaletteOpen = true;
+                RenderSettings(view, $"QuickColors-Restored-{theme}", width);
+                Invoke(edit);
+                Invoke(Descendants<Button>(palette).Single(b => b.DataContext is QuickColorOption { Slot: PackageColor.Green }));
+                Invoke(restore);
+                Invoke(save);
+                Assert.False(settings.QuickColors.ContainsKey("Orange"));
+                Assert.False(settings.QuickColors.ContainsKey("Green"));
+                Assert.Equal("#00FF00", settings.QuickColors["Violet"]);
+                Assert.Equal(ThemeService.Instance.DefaultQuickColor(PackageColor.Green),
+                    ColorHelper.ToHex(((SolidColorBrush)view.FindResource("PackageColorGreenBrush")).Color));
+            }
+            finally
+            {
+                host.Content = null;
+                host.Close();
+                Application.Current.ShutdownMode = shutdown;
+                LocalizationService.Instance.CurrentLanguage = previousLanguage;
+                (settings.ThemeId, settings.AccentColorHex, settings.AccentColorHue,
+                    settings.AccentColorSaturation, settings.AccentColorValue, settings.IsDarkMode, settings.ThemeAccents, settings.Language, settings.QuickColors) = previous;
+                service.Initialize();
+            }
+
+            static bool IsMarked(Button button) =>
+                Assert.Single(Descendants<System.Windows.Shapes.Path>(button)).Visibility == Visibility.Visible;
+
+            static void Invoke(Button button)
+            {
+                var peer = new ButtonAutomationPeer(button);
+                Assert.False(string.IsNullOrWhiteSpace(peer.GetName()));
+                ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
+                Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
             }
         });
     }

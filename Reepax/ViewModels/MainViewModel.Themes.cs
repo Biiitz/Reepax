@@ -55,6 +55,7 @@ public partial class MainViewModel
         SetProperty(ref _selectedThemeId, id, nameof(SelectedThemeId));
         OnPropertyChanged(nameof(CanCustomizeAccent));
         IsColorPaletteOpen = false;
+        ReloadQuickColors();
         SyncAccentColorState(ThemeService.Instance.CurrentAccentColorHex);
     }
 
@@ -172,31 +173,10 @@ public partial class MainViewModel
             PickerValue = Math.Clamp(value, 0, 1);
 
             var color = Helpers.ColorHelper.FromHsv(PickerHue, PickerSaturation, PickerValue);
-            var pureColor = Helpers.ColorHelper.FromHsv(PickerHue, 1.0, 1.0);
-
             ColorR = color.R;
             ColorG = color.G;
             ColorB = color.B;
-
-            var hex = Helpers.ColorHelper.ToHex(color);
-            CurrentAccentColor = hex;
-            if (updateHexText)
-            {
-                CustomAccentColorHex = hex;
-            }
-
-            var pureBrush = new SolidColorBrush(pureColor);
-            pureBrush.Freeze();
-            PureHueBrush = pureBrush;
-
-            var accentBrush = new SolidColorBrush(color);
-            accentBrush.Freeze();
-            CurrentAccentBrush = accentBrush;
-
-            if (applyToTheme)
-            {
-                ThemeService.Instance.SetAccentColor(hex, save: true, hue: PickerHue, sat: PickerSaturation, val: PickerValue);
-            }
+            UpdatePickerColor(color, updateHexText, applyToTheme);
         }
         finally
         {
@@ -220,31 +200,37 @@ public partial class MainViewModel
             PickerSaturation = Math.Clamp(s, 0, 1);
             PickerValue = Math.Clamp(v, 0, 1);
 
-            var pureColor = Helpers.ColorHelper.FromHsv(PickerHue, 1.0, 1.0);
-            var hex = Helpers.ColorHelper.ToHex(color);
-            CurrentAccentColor = hex;
-            if (updateHexText)
-            {
-                CustomAccentColorHex = hex;
-            }
-
-            var pureBrush = new SolidColorBrush(pureColor);
-            pureBrush.Freeze();
-            PureHueBrush = pureBrush;
-
-            var accentBrush = new SolidColorBrush(color);
-            accentBrush.Freeze();
-            CurrentAccentBrush = accentBrush;
-
-            if (applyToTheme)
-            {
-                ThemeService.Instance.SetAccentColor(hex, save: true, hue: PickerHue, sat: PickerSaturation, val: PickerValue);
-            }
+            UpdatePickerColor(color, updateHexText, applyToTheme);
         }
         finally
         {
             _isUpdatingColorInternally = false;
         }
+    }
+
+    private void UpdatePickerColor(Color color, bool updateHexText, bool applyToTheme)
+    {
+        var hex = Helpers.ColorHelper.ToHex(color);
+        if (updateHexText) CustomAccentColorHex = hex;
+        var pureBrush = new SolidColorBrush(Helpers.ColorHelper.FromHsv(PickerHue, 1, 1));
+        pureBrush.Freeze();
+        PureHueBrush = pureBrush;
+
+        // A palette draft must never change the active accent or recolor packages before saving.
+        if (EditingQuickColor is { } option)
+        {
+            if (applyToTheme && option.Hex != hex)
+                option.CustomHex = hex;
+            OnPropertyChanged(nameof(QuickColorHeading));
+            return;
+        }
+
+        CurrentAccentColor = hex;
+        var accentBrush = new SolidColorBrush(color);
+        accentBrush.Freeze();
+        CurrentAccentBrush = accentBrush;
+        if (applyToTheme)
+            ThemeService.Instance.SetAccentColor(hex, save: true, hue: PickerHue, sat: PickerSaturation, val: PickerValue);
     }
 
     public void SyncAccentColorState(string hex)
