@@ -273,7 +273,7 @@ public partial class DialogUiTests
     }
     private static void PressOverviewButton(Button button) =>
         typeof(Button).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(button, null);
-    private static void SaveOverviewPreview(FrameworkElement view, string name)
+    internal static void SaveOverviewPreview(FrameworkElement view, string name)
     {
         string? directory = Environment.GetEnvironmentVariable("REEPAX_UI_PREVIEW_DIRECTORY");
         if (string.IsNullOrWhiteSpace(directory)) return;

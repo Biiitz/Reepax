@@ -47,6 +47,12 @@ public sealed class WindowDownloadFlowTests
         => await RunWindowWorkerAsync(language, "--item-menu-window-worker", "Item context menu passed", extraArguments: [input]);
 
     [Theory]
+    [InlineData("color-mouse", "de")]
+    [InlineData("color-keyboard", "en")]
+    public async Task PackageColor_MenuMarksVisibleSelectionAndClearsWithoutChangingDownloads(string input, string language)
+        => await RunWindowWorkerAsync(language, "--item-menu-window-worker", "Package colors passed", extraArguments: [input]);
+
+    [Theory]
     [InlineData("extract-mouse", "de")]
     [InlineData("extract-keyboard", "en")]
     public async Task ItemContextMenu_LabelsAndConfirmsPackageExtraction(string input, string language)

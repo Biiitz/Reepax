@@ -81,6 +81,8 @@ public class DownloadPackageDto
     public Dictionary<string, JsonElement>? ExtensionData { get; set; }
     public bool IsExpanded { get; set; } = true;
     public string PackageIconKey { get; set; } = "Archive";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? MarkerColor { get; set; }
     public long TotalBytes { get; set; }
     public long DownloadedBytes { get; set; }
     public double ProgressPercentage { get; set; }
@@ -670,6 +672,7 @@ public class DownloadPersistenceService : IDisposable
             nameof(DownloadPackage.AutoPar2Repair) or
             nameof(DownloadPackage.IsCustomName) or
             nameof(DownloadPackage.PackageIconKey) or
+            nameof(DownloadPackage.MarkerColor) or
             nameof(DownloadPackage.IsExtracted) or
             nameof(DownloadPackage.ParentPackageId))
         {
@@ -975,6 +978,7 @@ public class DownloadPersistenceService : IDisposable
                     AutoPar2Repair = pkg.AutoPar2Repair,
                     IsExpanded = pkg.IsExpanded,
                     PackageIconKey = pkg.PackageIconKey,
+                    MarkerColor = pkg.MarkerColor == PackageColor.None ? null : pkg.MarkerColor.ToString(),
                     TotalBytes = pkg.TotalBytes > 0 ? pkg.TotalBytes : (pkgTotal > 0 ? pkgTotal : 0),
                     DownloadedBytes = pkgDownloaded,
                     ProgressPercentage = pkgProgress,
@@ -1507,6 +1511,7 @@ public class DownloadPersistenceService : IDisposable
                     AutoPar2Repair = pkgDto.AutoPar2Repair,
                     IsExpanded = pkgDto.IsExpanded,
                     PackageIconKey = pkgDto.PackageIconKey,
+                    MarkerColor = ReadMarkerColor(pkgDto.MarkerColor),
                     CreatedAt = pkgDto.CreatedAt,
                     StartedAt = pkgDto.StartedAt,
                     CompletedAt = pkgDto.CompletedAt,
@@ -1812,6 +1817,7 @@ public class DownloadPersistenceService : IDisposable
                     AutoPar2Repair = pkgDto.AutoPar2Repair,
                     IsExpanded = pkgDto.IsExpanded,
                     PackageIconKey = pkgDto.PackageIconKey,
+                    MarkerColor = ReadMarkerColor(pkgDto.MarkerColor),
                     CreatedAt = pkgDto.CreatedAt,
                     StartedAt = pkgDto.StartedAt,
                     CompletedAt = pkgDto.CompletedAt,
@@ -2057,6 +2063,10 @@ public class DownloadPersistenceService : IDisposable
 
         return savedDir;
     }
+
+    private static PackageColor ReadMarkerColor(string? key) =>
+        Enum.TryParse<PackageColor>(key, out var color) && Enum.IsDefined(color) && color.ToString() == key
+            ? color : PackageColor.None;
 
     private static bool ResolveHostLinksOption(DownloadPackageDto pkgDto)
     {

@@ -106,6 +106,75 @@
                     <Path Data="{StaticResource IconEdit}" Fill="{DynamicResource TextPrimaryBrush}" Width="14" Height="14" Stretch="Uniform" />
                 </MenuItem.Icon>
             </MenuItem>
+            <MenuItem Tag="PackageColor" Header="{loc:Loc Menu_PackageColor}" Click="PackageColor_Click">
+                <MenuItem.Icon>
+                    <Path Data="F0 M2,2 H11 L22,13 L13,22 L2,11 Z M6,8 A2,2 0 1 1 10,8 A2,2 0 1 1 6,8 Z"
+                          Width="14" Height="14" Stretch="Uniform" Fill="{DynamicResource TextPrimaryBrush}" />
+                </MenuItem.Icon>
+                <MenuItem.Template>
+                    <ControlTemplate TargetType="MenuItem">
+                        <Grid>
+                            <Border x:Name="Surface" Background="Transparent" Padding="{TemplateBinding Padding}"
+                                    CornerRadius="{DynamicResource RoundedControlCornerRadius}">
+                                <DockPanel>
+                                    <ContentPresenter ContentSource="Icon" Width="14" Margin="0,0,6,0" VerticalAlignment="Center" />
+                                    <Path DockPanel.Dock="Right" Data="{DynamicResource IconChevronRight}" Width="9" Height="9"
+                                          Fill="{DynamicResource TextSecondaryBrush}" Stretch="Uniform" Margin="10,0,0,0" />
+                                    <TextBlock DockPanel.Dock="Right" Text="{TemplateBinding InputGestureText}" Margin="14,0,0,0"
+                                               Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" FontSize="11.5" />
+                                    <ContentPresenter ContentSource="Header" VerticalAlignment="Center" />
+                                </DockPanel>
+                            </Border>
+                            <Popup x:Name="PART_Popup" helpers:PopupMorph.IsEnabled="True" Placement="Right"
+                                   PlacementTarget="{Binding ElementName=Surface}" HorizontalOffset="-8" VerticalOffset="-12"
+                                   IsOpen="{Binding IsSubmenuOpen, RelativeSource={RelativeSource TemplatedParent}}"
+                                   AllowsTransparency="True" Focusable="False">
+                                <helpers:MorphingPopupBorder Style="{StaticResource PopupSurfaceStyle}">
+                                    <ItemsPresenter MinWidth="150" KeyboardNavigation.DirectionalNavigation="Cycle" />
+                                </helpers:MorphingPopupBorder>
+                            </Popup>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter TargetName="Surface" Property="Background" Value="{DynamicResource DisabledSurfaceBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsSubmenuOpen" Value="True">
+                                <Setter TargetName="Surface" Property="Background" Value="{DynamicResource DisabledSurfaceBrush}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </MenuItem.Template>
+                <MenuItem.ItemContainerStyle>
+                    <Style TargetType="MenuItem" BasedOn="{StaticResource {x:Type MenuItem}}">
+                        <Setter Property="IsCheckable" Value="True" />
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="MenuItem">
+                                    <Border x:Name="Choice" Background="Transparent" Padding="9,6"
+                                            CornerRadius="{DynamicResource RoundedControlCornerRadius}">
+                                        <DockPanel>
+                                            <ContentPresenter ContentSource="Icon" Width="14" Margin="0,0,9,0" VerticalAlignment="Center" />
+                                            <Path x:Name="Check" DockPanel.Dock="Right" Data="{DynamicResource IconCheck}"
+                                                  Width="12" Height="12" Margin="12,0,0,0" Stretch="Uniform" Opacity="0"
+                                                  Fill="{DynamicResource TextPrimaryBrush}" />
+                                            <ContentPresenter ContentSource="Header" VerticalAlignment="Center" />
+                                        </DockPanel>
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsChecked" Value="True">
+                                            <Setter TargetName="Check" Property="Opacity" Value="1" />
+                                            <Setter Property="FontWeight" Value="SemiBold" />
+                                        </Trigger>
+                                        <Trigger Property="IsHighlighted" Value="True">
+                                            <Setter TargetName="Choice" Property="Background" Value="{DynamicResource DisabledSurfaceBrush}" />
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Style>
+                </MenuItem.ItemContainerStyle>
+            </MenuItem>
             <MenuItem Header="{loc:Loc Menu_AddLinksToPackage}" Click="AddLinksToPackage_MenuItem_Click">
                 <MenuItem.Icon>
                     <Path Data="{StaticResource IconPlus}" Fill="{DynamicResource TextPrimaryBrush}" Width="14" Height="14" Stretch="Uniform" />
@@ -849,6 +918,9 @@
                             <ColumnDefinition Width="{Binding DataContext.GridColWidthSlot12, RelativeSource={RelativeSource AncestorType=Window}}" MinWidth="{Binding DataContext.ActualColWidthSlot12, RelativeSource={RelativeSource AncestorType=Window}}" />
                             <ColumnDefinition Width="*" MinWidth="0" />
                         </Grid.ColumnDefinitions>
+
+                        <helpers:PackageColorMarker Grid.ColumnSpan="14" Margin="0,-2"
+                                                    MarkerColor="{Binding MarkerColor}" />
 
                         <!-- 0: Tree connector branch (when clipped) + Toggle Expander + Authentic Windows Zip Icon + Inline Editable Name -->
                         <Border Grid.Column="{Binding DataContext.ColIndexName, RelativeSource={RelativeSource AncestorType=Window}}" BorderBrush="{DynamicResource BorderDarkBrush}" 

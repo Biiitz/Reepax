@@ -120,9 +120,13 @@ public partial class MainWindow
             retryCleanupItem.IsEnabled = pkg != null && !pkg.IsExtracting &&
                 !Services.Extractor.ArchiveExtractionService.Instance.IsPackageExtracting(pkg.Id);
         }
+        var targets = pkg == null ? [] : ViewModel.GetPackagesForContextAction(pkg);
         var changePathItem = menu.Items.OfType<MenuItem>().FirstOrDefault(item => (string?)item.Tag == "ChangeDownloadPath");
         if (changePathItem != null)
-            changePathItem.IsEnabled = pkg != null && ViewModel.CanChangeDownloadPaths(ViewModel.GetPackagesForContextAction(pkg));
+            changePathItem.IsEnabled = ViewModel.CanChangeDownloadPaths(targets);
+
+        if (menu.Items.OfType<MenuItem>().FirstOrDefault(item => Equals(item.Tag, "PackageColor")) is { } colors)
+            UpdatePackageColors(colors, targets);
 
         var openPackageMenuItem = menu.Items.OfType<MenuItem>().FirstOrDefault(m => m.Name == "OpenPackageMenuItem" || (string?)m.Tag == "OpenPackageMenuItem");
         if (openPackageMenuItem != null)
@@ -235,6 +239,51 @@ public partial class MainWindow
             bool hasPar2 = await pkg.RefreshPar2AvailabilityAsync(force: true);
             if (menu.IsOpen && ReferenceEquals(menu.DataContext, pkg)) UpdatePar2Visibility(hasPar2);
         }
+    }
+
+    private static void UpdatePackageColors(MenuItem menu, DownloadPackage[] targets)
+    {
+        if (!menu.HasItems)
+        {
+            foreach (var color in Enum.GetValues<PackageColor>())
+            {
+                if (color == PackageColor.None) continue;
+                var dot = new System.Windows.Shapes.Ellipse { Width = 12, Height = 12 };
+                dot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, Helpers.PackageColorMarker.BrushKey(color));
+                menu.Items.Add(new MenuItem { Tag = color, Icon = dot });
+            }
+
+            var clear = new System.Windows.Shapes.Path
+            {
+                Data = Geometry.Parse("M1,7 A6,6 0 1 1 13,7 A6,6 0 1 1 1,7 M3,11 L11,3"),
+                Width = 14, Height = 14, StrokeThickness = 1.4
+            };
+            clear.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "TextSecondaryBrush");
+            menu.Items.Add(new MenuItem { Tag = PackageColor.None, Icon = clear, Margin = new Thickness(0, 3, 0, 0) });
+        }
+
+        menu.IsEnabled = targets.Length > 0;
+        PackageColor? common = targets.Length > 0 && targets.All(p => p.MarkerColor == targets[0].MarkerColor)
+            ? targets[0].MarkerColor : null;
+        menu.InputGestureText = common.HasValue ? Loc.Get($"PackageColor_{common}") : Loc.Get("PackageColor_Mixed");
+        if (menu.Icon is System.Windows.Shapes.Path tag)
+            tag.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, common is null or PackageColor.None
+                ? "TextPrimaryBrush" : Helpers.PackageColorMarker.BrushKey(common.Value));
+
+        foreach (MenuItem choice in menu.Items)
+        {
+            choice.Header = Loc.Get($"PackageColor_{choice.Tag}");
+            choice.IsChecked = (PackageColor)choice.Tag == common;
+        }
+    }
+
+    private void PackageColor_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuItem { DataContext: DownloadPackage package } ||
+            e.OriginalSource is not MenuItem { Tag: PackageColor color }) return;
+
+        foreach (var target in ViewModel.GetPackagesForContextAction(package))
+            target.MarkerColor = color;
     }
 
     private void PackageContextMenu_Closed(object sender, RoutedEventArgs e)

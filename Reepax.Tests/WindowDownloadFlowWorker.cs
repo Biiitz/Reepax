@@ -117,6 +117,12 @@ internal static partial class WindowDownloadFlowWorker
         }
         if (itemMenuInput != null)
         {
+            if (itemMenuInput.StartsWith("color-", StringComparison.Ordinal))
+            {
+                await CheckPackageColorsAsync(settings.DefaultDownloadDirectory, language, itemMenuInput == "color-keyboard");
+                Console.WriteLine("Package colors passed");
+                return;
+            }
             if (itemMenuInput.StartsWith("extract-", StringComparison.Ordinal))
             {
                 await CheckItemMenuExtractionAsync(settings.DefaultDownloadDirectory, keyboard: itemMenuInput == "extract-keyboard");

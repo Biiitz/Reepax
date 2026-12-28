@@ -11,6 +11,8 @@ using Reepax.Services.Storage;
 
 namespace Reepax.Models;
 
+public enum PackageColor { None, Coral, Orange, Gold, Green, Teal, Blue, Violet, Pink }
+
 public partial class DownloadPackage : ObservableObject
 {
     public Guid Id { get; set; } = Guid.NewGuid();
@@ -189,6 +191,9 @@ public partial class DownloadPackage : ObservableObject
 
     [ObservableProperty]
     private string _packageIconKey = "Archive";
+
+    [ObservableProperty]
+    private PackageColor _markerColor;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(RequiredDiskSpaceBytes))]

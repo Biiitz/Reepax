@@ -91,6 +91,15 @@
     <sys:Double x:Key="InactiveToolbarIconOpacity">0.35</sys:Double>
     <Color x:Key="BgDarkColor">#F5F5F7</Color>
     <SolidColorBrush x:Key="BgDarkBrush" Color="{StaticResource BgDarkColor}" />
+    <SolidColorBrush x:Key="PackageColorCoralBrush" Color="#DB463D" />
+    <SolidColorBrush x:Key="PackageColorOrangeBrush" Color="#CF620B" />
+    <SolidColorBrush x:Key="PackageColorGoldBrush" Color="#AA7700" />
+    <SolidColorBrush x:Key="PackageColorGreenBrush" Color="#27894D" />
+    <SolidColorBrush x:Key="PackageColorTealBrush" Color="#008B85" />
+    <SolidColorBrush x:Key="PackageColorBlueBrush" Color="#2774D9" />
+    <SolidColorBrush x:Key="PackageColorVioletBrush" Color="#7C50D9" />
+    <SolidColorBrush x:Key="PackageColorPinkBrush" Color="#C33881" />
+
     <Color x:Key="BgCardColor">#FFFFFF</Color>
     <SolidColorBrush x:Key="BgCardBrush" Color="{StaticResource BgCardColor}" />
     <Color x:Key="BgCardAltColor">#E9E9ED</Color>

@@ -14,6 +14,15 @@
 
     <!-- Color Palette -->
     <Color x:Key="BgDarkColor">#121212</Color>
+    <SolidColorBrush x:Key="PackageColorCoralBrush" Color="#FF8076" />
+    <SolidColorBrush x:Key="PackageColorOrangeBrush" Color="#FFA458" />
+    <SolidColorBrush x:Key="PackageColorGoldBrush" Color="#F7CD58" />
+    <SolidColorBrush x:Key="PackageColorGreenBrush" Color="#7AD995" />
+    <SolidColorBrush x:Key="PackageColorTealBrush" Color="#42D5CA" />
+    <SolidColorBrush x:Key="PackageColorBlueBrush" Color="#68A9FF" />
+    <SolidColorBrush x:Key="PackageColorVioletBrush" Color="#B095FF" />
+    <SolidColorBrush x:Key="PackageColorPinkBrush" Color="#F385C1" />
+
     <Color x:Key="BgCardColor">#1A1A1A</Color>
     <Color x:Key="BgCardAltColor">#222222</Color>
     <Color x:Key="BgInputColor">#242424</Color>
