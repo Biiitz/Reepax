@@ -9,6 +9,7 @@ namespace Reepax.Services.Storage;
 internal static class RelocationFileAccess
 {
     private const uint GenericRead = 0x80000000;
+    private const uint GenericWrite = 0x40000000;
     private const uint DeleteAccess = 0x00010000;
     private const uint OpenExisting = 3;
     private const uint OpenDirectory = 0x02000000;
@@ -58,6 +59,14 @@ internal static class RelocationFileAccess
             }
         }
         try { return new SourceLease(new FileStream(handle, FileAccess.Read, bufferSize: 1, isAsync: true), canDelete); }
+        catch { handle.Dispose(); throw; }
+    }
+
+    internal static FileStream OpenForUpdate(string path)
+    {
+        var handle = CreateFileW(NativePath(path), GenericRead | GenericWrite, FileShare.Read,
+            0, OpenExisting, OpenReparsePoint, 0);
+        try { return new FileStream(handle, FileAccess.ReadWrite); }
         catch { handle.Dispose(); throw; }
     }
 

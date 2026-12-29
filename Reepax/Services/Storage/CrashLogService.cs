@@ -3,7 +3,9 @@ using System.Collections.Generic;
 using System.IO;
 using System.Globalization;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
+using Reepax.Services.Download;
 
 namespace Reepax.Services.Storage;
 
@@ -50,41 +52,37 @@ public static class CrashLogService
     /// </summary>
     public static CrashLogResult LogCrash(string source, Exception ex, bool forceWrite = false)
     {
-        var result = new CrashLogResult();
-
-        if (!forceWrite && !IsLoggingEnabled)
+        static CrashLogResult Disabled() => new()
         {
-            result.Success = false;
-            result.LoggingDisabled = true;
-            result.ErrorMessage = "Logging is disabled in application settings.";
-            result.PrimaryLogPath = string.Empty;
+            LoggingDisabled = true,
+            ErrorMessage = "Logging is disabled in application settings."
+        };
 
-            return result;
-        }
-
+        if (!forceWrite && !IsLoggingEnabled) return Disabled();
         var reportText = FormatCrashReport(source, ex);
-
-        var targetPaths = ResolveTargetPaths();
         var successfulPaths = new List<string>();
 
-        foreach (var path in targetPaths)
+        lock (_fileLock)
         {
-            if (TryWriteCrashLog(path, reportText))
+            // Formatting can outlast the user's decision to turn off logging.
+            if (!forceWrite && !IsLoggingEnabled) return Disabled();
+            foreach (var path in ResolveTargetPaths())
             {
-                successfulPaths.Add(path);
+                if (TryWriteCrashLog(path, reportText)) successfulPaths.Add(path);
+            }
+
+            if (successfulPaths.Count == 0)
+            {
+                foreach (string path in ResolveEmergencyLogPaths())
+                {
+                    if (!TryWriteEmergencyLog(path, reportText)) continue;
+                    successfulPaths.Add(path);
+                    break;
+                }
             }
         }
 
-        // If all primary targets failed, attempt emergency fallback in %TEMP%
-        if (successfulPaths.Count == 0)
-        {
-            var fallbackTempPath = Path.Combine(Path.GetTempPath(), "Reepax", "crash.log");
-            if (TryWriteCrashLog(fallbackTempPath, reportText))
-            {
-                successfulPaths.Add(fallbackTempPath);
-            }
-        }
-
+        var result = new CrashLogResult();
         result.SavedPaths = successfulPaths;
         result.Success = successfulPaths.Count > 0;
         result.PrimaryLogPath = successfulPaths.Count > 0
@@ -107,6 +105,90 @@ public static class CrashLogService
         }
 
         return result;
+    }
+
+    internal static string[] ResolveEmergencyLogPaths()
+    {
+        try
+        {
+            string directory = Path.Combine(Path.GetTempPath(), "Reepax");
+            // An unmarked legacy file must not block new reports or be adopted as our own.
+            return [Path.Combine(directory, "crash.log"), Path.Combine(directory, "crash.emergency.log")];
+        }
+        catch { return []; }
+    }
+
+    private static ReadOnlySpan<byte> EmergencyFooter => "\r\n[End Reepax emergency log]\r\n"u8;
+
+    private static bool CheckOrMarkEmergencyLog(FileStream stream, string appDataDirectory, bool creating)
+    {
+        var file = RejectedDownloadFiles.ReadIdentity(stream.SafeFileHandle, requireSingleLink: true);
+        if (file == null) return false;
+        // Bind the marker to this profile and file without recording the profile path.
+        string owner = FormattableString.Invariant($"{appDataDirectory.ToUpperInvariant()}|{file.Volume}|{file.Index}|{file.Created}");
+        string tag = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(owner)));
+        byte[] expected = Encoding.UTF8.GetBytes($"[Reepax emergency log v1 {tag}]\r\n");
+        if (creating)
+        {
+            stream.Write(expected);
+            return true;
+        }
+
+        if (stream.Length <= expected.Length + EmergencyFooter.Length) return false;
+        Span<byte> header = stackalloc byte[expected.Length];
+        stream.ReadExactly(header);
+        if (!header.SequenceEqual(expected)) return false;
+        Span<byte> footer = stackalloc byte[EmergencyFooter.Length];
+        stream.Seek(-footer.Length, SeekOrigin.End);
+        stream.ReadExactly(footer);
+        return footer.SequenceEqual(EmergencyFooter);
+    }
+
+    private static bool HasLinkedDirectory(DirectoryInfo directory)
+    {
+        if (directory.Parent is { } parent && HasLinkedDirectory(parent)) return true;
+        try { return (File.GetAttributes(directory.FullName) & FileAttributes.ReparsePoint) != 0; }
+        catch (DirectoryNotFoundException) { return false; }
+        catch (FileNotFoundException) { return false; }
+    }
+
+    private static bool TryWriteEmergencyLog(string path, string report)
+    {
+        try
+        {
+            var directory = new DirectoryInfo(Path.GetDirectoryName(path)!);
+            if (HasLinkedDirectory(directory)) return false;
+            directory.Create();
+            bool existing = File.Exists(path);
+            using var stream = existing
+                ? RelocationFileAccess.OpenForUpdate(path)
+                : new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+            if (!CheckOrMarkEmergencyLog(stream, SettingsService.AppDataDirectory, creating: !existing)) return false;
+            stream.Write(Encoding.UTF8.GetBytes(report));
+            stream.Write(EmergencyFooter);
+            stream.Flush(flushToDisk: true);
+            return true;
+        }
+        catch { return false; }
+    }
+
+    internal static void CleanupEmergencyLogs(string[] paths, string appDataDirectory)
+    {
+        lock (_fileLock)
+        {
+            foreach (string path in paths)
+            {
+                try
+                {
+                    if (HasLinkedDirectory(new DirectoryInfo(Path.GetDirectoryName(path)!)) || !File.Exists(path)) continue;
+                    // Delete the verified file by handle, never a later replacement at the same path.
+                    using var file = RelocationFileAccess.OpenSource(path);
+                    if (file.CanDelete && CheckOrMarkEmergencyLog(file.Stream, appDataDirectory, creating: false))
+                        file.TryDelete();
+                }
+                catch { } // A locked report can be retried on the next startup.
+            }
+        }
     }
 
     /// <summary>

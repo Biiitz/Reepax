@@ -93,9 +93,10 @@ public static class AppLogger
         // Delete after earlier writes finish, so queued entries cannot recreate removed logs.
         string logsDirectory = SettingsService.LogsDirectory;
         string appDataDirectory = SettingsService.AppDataDirectory;
+        string[] emergencyLogPaths = CrashLogService.ResolveEmergencyLogPaths();
         lock (_enqueueLock)
             if (!IsLoggingEnabled) _logChannel.Writer.TryWrite(new LogItem(null, null, null,
-                () => SettingsService.CleanupLogFiles(logsDirectory, appDataDirectory)));
+                () => SettingsService.CleanupLogFiles(logsDirectory, appDataDirectory, emergencyLogPaths)));
     }
 
     private static async Task ProcessQueueAsync()

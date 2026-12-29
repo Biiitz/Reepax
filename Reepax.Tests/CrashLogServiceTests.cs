@@ -1,6 +1,8 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using Reepax.Services.Storage;
+using Reepax.ViewModels;
 using Xunit;
 
 namespace Reepax.Tests;
@@ -14,7 +16,11 @@ public class CrashLogServiceTests : IDisposable
 {
     private readonly string? _originalAppDataOverride;
     private readonly bool _originalFileLogging;
+    private readonly bool _originalLoggerState = AppLogger.IsLoggingEnabled;
+    private readonly string? _originalTemp = Environment.GetEnvironmentVariable("TEMP");
+    private readonly string? _originalTmp = Environment.GetEnvironmentVariable("TMP");
     private readonly string _testTempDir;
+    private readonly string _temporary;
 
     public CrashLogServiceTests()
     {
@@ -22,13 +28,20 @@ public class CrashLogServiceTests : IDisposable
         _originalFileLogging = SettingsService.Instance.Settings.EnableFileLogging;
 
         _testTempDir = Path.Combine(Path.GetTempPath(), "Reepax_CrashLogTests_" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(_testTempDir);
+        _temporary = Directory.CreateDirectory(Path.Combine(_testTempDir, "fallback")).FullName;
+        Environment.SetEnvironmentVariable("TEMP", _temporary);
+        Environment.SetEnvironmentVariable("TMP", _temporary);
         SettingsService.AppDataDirectoryOverride = _testTempDir;
         SettingsService.Instance.Settings.EnableFileLogging = true;
+        AppLogger.IsLoggingEnabled = false;
     }
 
     public void Dispose()
     {
+        AppLogger.Flush();
+        AppLogger.IsLoggingEnabled = _originalLoggerState;
+        Environment.SetEnvironmentVariable("TEMP", _originalTemp);
+        Environment.SetEnvironmentVariable("TMP", _originalTmp);
         SettingsService.AppDataDirectoryOverride = _originalAppDataOverride;
         SettingsService.Instance.Settings.EnableFileLogging = _originalFileLogging;
 
@@ -120,36 +133,208 @@ public class CrashLogServiceTests : IDisposable
     }
 
     [Fact]
-    public void LogCrash_WhenPrimaryTargetsAreBlocked_WritesOnlyRedactedEmergencyReport()
+    public void LogCrash_WhenPrimaryTargetsAreBlocked_WritesOnlyRedactedEmergencyReportAndCleansItOnDisable()
     {
-        string? previousTemp = Environment.GetEnvironmentVariable("TEMP");
-        string? previousTmp = Environment.GetEnvironmentVariable("TMP");
-        string temporary = Path.Combine(_testTempDir, "fallback");
-        Directory.CreateDirectory(temporary);
-        try
+        var model = new MainViewModel(readWindowsAutostart: () => false);
+        Assert.True(model.EnableFileLogging);
+        BlockPrimaryTargets();
+        var result = CrashLogService.LogCrash("ExampleSource", DiagnosticPrivacyTests.CreateSensitiveException());
+        Assert.True(result.Success);
+        string path = Assert.Single(result.SavedPaths);
+        Assert.Equal(Path.Combine(_temporary, "Reepax", "crash.log"), path);
+        string text = File.ReadAllText(path);
+        DiagnosticPrivacyTests.AssertSensitiveDataRemoved(text);
+        Assert.Contains("System.InvalidOperationException", text);
+        Assert.Contains("System.IO.IOException", text);
+        Assert.Contains("Example.Component.Read()", text);
+        Assert.Contains(":line 42", text);
+
+        string neighbor = Path.Combine(_temporary, "Reepax", "crash.log.bak");
+        string update = Path.Combine(_temporary, "Reepax", "Update", Guid.NewGuid().ToString("N"), "partial.bin");
+        Directory.CreateDirectory(Path.GetDirectoryName(update)!);
+        byte[] report = File.ReadAllBytes(path);
+        File.WriteAllBytes(neighbor, report);
+        File.WriteAllBytes(update, [1, 2, 3]);
+        AppLogger.Flush();
+        var regular = RestorePrimaryTargetsAndLogCrash();
+        Assert.Equal(report, File.ReadAllBytes(path));
+
+        model.EnableFileLogging = false;
+        AppLogger.Flush();
+
+        Assert.False(SettingsService.Instance.Settings.EnableFileLogging);
+        Assert.False(AppLogger.IsLoggingEnabled);
+        Assert.All(regular.SavedPaths, saved => Assert.False(File.Exists(saved)));
+        Assert.False(File.Exists(path), "The emergency report survived disabling file logging.");
+        Assert.Equal(report, File.ReadAllBytes(neighbor));
+        Assert.Equal(new byte[] { 1, 2, 3 }, File.ReadAllBytes(update));
+    }
+
+    private void BlockPrimaryTargets()
+    {
+        Assert.Equal(_temporary, Path.TrimEndingDirectorySeparator(Path.GetTempPath()));
+        Assert.StartsWith(_testTempDir, SettingsService.LogsDirectory, StringComparison.OrdinalIgnoreCase);
+        File.WriteAllText(SettingsService.LogsDirectory, "blocked directory");
+        Directory.CreateDirectory(Path.Combine(_testTempDir, "crash.log"));
+    }
+
+    private CrashLogResult RestorePrimaryTargetsAndLogCrash()
+    {
+        File.Delete(SettingsService.LogsDirectory);
+        Directory.Delete(Path.Combine(_testTempDir, "crash.log"));
+        var regular = CrashLogService.LogCrash("Recovered", new Exception("Regular report"));
+        Assert.Equal(2, regular.SavedPaths.Count);
+        return regular;
+    }
+
+    [Fact]
+    public void EmergencyLog_AppendsAndRetriesCleanupOnlyAfterSettingsLoadSuccessfully()
+    {
+        BlockPrimaryTargets();
+        string path = Assert.Single(CrashLogService.LogCrash("First", new Exception("First failure")).SavedPaths);
+        byte[] first = File.ReadAllBytes(path);
+        Assert.Equal(path, Assert.Single(CrashLogService.LogCrash("Second", new Exception("Second failure")).SavedPaths));
+        byte[] both = File.ReadAllBytes(path);
+        Assert.Equal(first, both[..first.Length]);
+        Assert.Contains("Second failure", File.ReadAllText(path));
+
+        var regular = RestorePrimaryTargetsAndLogCrash();
+        var originals = regular.SavedPaths.ToDictionary(p => p, File.ReadAllBytes);
+        originals.Add(path, both);
+        string settings = Path.Combine(_testTempDir, "settings.json");
+        string disabled = SecureAppDataStorage.EncryptString("""{"EnableFileLogging":false}""");
+        File.WriteAllText(settings, disabled);
+        using (File.Open(settings, FileMode.Open, FileAccess.Read, FileShare.None))
+            Assert.True(new SettingsService(settings).HasSettingsLoadFailed);
+        Assert.All(originals, entry => Assert.Equal(entry.Value, File.ReadAllBytes(entry.Key)));
+        File.WriteAllText(settings, "invalid settings");
+        Assert.True(new SettingsService(settings).HasSettingsLoadFailed);
+        Assert.All(originals, entry => Assert.Equal(entry.Value, File.ReadAllBytes(entry.Key)));
+
+        File.WriteAllText(settings, disabled);
+        using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None))
+            Assert.False(new SettingsService(settings).HasSettingsLoadFailed);
+        Assert.All(regular.SavedPaths, saved => Assert.False(File.Exists(saved)));
+        Assert.Equal(both, File.ReadAllBytes(path));
+        Assert.False(new SettingsService(settings).HasSettingsLoadFailed);
+        Assert.False(File.Exists(path));
+    }
+
+    [Fact]
+    public void EmergencyLog_OnlyCleansTheOriginalFileForTheCurrentProfile()
+    {
+        BlockPrimaryTargets();
+        string path = Assert.Single(CrashLogService.LogCrash("Example", new Exception("Example failure")).SavedPaths);
+        byte[] report = File.ReadAllBytes(path);
+        string other = Directory.CreateDirectory(Path.Combine(_testTempDir, "other")).FullName;
+        var settings = Path.Combine(other, "settings.json");
+        File.WriteAllText(settings, SecureAppDataStorage.EncryptString("""{"EnableFileLogging":false}"""));
+        Assert.False(new SettingsService(settings).HasSettingsLoadFailed);
+        Assert.Equal(report, File.ReadAllBytes(path));
+
+        SettingsService.AppDataDirectoryOverride = other;
+        SettingsService.CleanupLogFiles();
+        Assert.Equal(report, File.ReadAllBytes(path));
+        SettingsService.AppDataDirectoryOverride = _testTempDir;
+        File.Move(path, path + ".original");
+        File.WriteAllBytes(path, report);
+        SettingsService.CleanupLogFiles();
+        Assert.Equal(report, File.ReadAllBytes(path));
+        Assert.Equal(report, File.ReadAllBytes(path + ".original"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EmergencyLog_LeavesUnmarkedAndMixedFilesUntouched(bool mixed)
+    {
+        BlockPrimaryTargets();
+        string directory = Directory.CreateDirectory(Path.Combine(_temporary, "Reepax")).FullName;
+        string path = Path.Combine(directory, "crash.log");
+        if (mixed)
+            Assert.Equal(path, Assert.Single(CrashLogService.LogCrash("Example", new Exception("Example failure")).SavedPaths));
+        File.AppendAllText(path, CrashLogService.FormatCrashReport("Example", new Exception("Unmarked report")));
+        byte[] original = File.ReadAllBytes(path);
+
+        SettingsService.CleanupLogFiles();
+        Assert.Equal(original, File.ReadAllBytes(path));
+        var result = CrashLogService.LogCrash("Another", DiagnosticPrivacyTests.CreateSensitiveException());
+        string alternate = Assert.Single(result.SavedPaths);
+        Assert.Equal(Path.Combine(directory, "crash.emergency.log"), alternate);
+        Assert.Equal(alternate, result.PrimaryLogPath);
+        DiagnosticPrivacyTests.AssertSensitiveDataRemoved(File.ReadAllText(alternate));
+        Assert.Equal(original, File.ReadAllBytes(path));
+        SettingsService.CleanupLogFiles();
+        Assert.False(File.Exists(alternate));
+        Assert.Equal(original, File.ReadAllBytes(path));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EmergencyLog_DoesNotWriteOrDeleteThroughLinks(bool junction)
+    {
+        BlockPrimaryTargets();
+        string path = Assert.Single(CrashLogService.LogCrash("Example", new Exception("Example failure")).SavedPaths);
+        byte[] original = File.ReadAllBytes(path);
+        string target = Path.Combine(_temporary, "target");
+        if (junction)
         {
-            Environment.SetEnvironmentVariable("TEMP", temporary);
-            Environment.SetEnvironmentVariable("TMP", temporary);
-            Assert.Equal(Path.TrimEndingDirectorySeparator(temporary), Path.TrimEndingDirectorySeparator(Path.GetTempPath()));
-            Assert.StartsWith(_testTempDir, SettingsService.LogsDirectory, StringComparison.OrdinalIgnoreCase);
-            File.WriteAllText(SettingsService.LogsDirectory, "blocked directory");
-            Directory.CreateDirectory(Path.Combine(_testTempDir, "crash.log"));
-            var result = CrashLogService.LogCrash("ExampleSource", DiagnosticPrivacyTests.CreateSensitiveException());
-            Assert.True(result.Success);
-            string path = Assert.Single(result.SavedPaths);
-            Assert.Equal(Path.Combine(temporary, "Reepax", "crash.log"), path);
-            string text = File.ReadAllText(path);
-            DiagnosticPrivacyTests.AssertSensitiveDataRemoved(text);
-            Assert.Contains("System.InvalidOperationException", text);
-            Assert.Contains("System.IO.IOException", text);
-            Assert.Contains("Example.Component.Read()", text);
-            Assert.Contains(":line 42", text);
+            Directory.Move(Path.GetDirectoryName(path)!, target);
+            using var process = Process.Start(new ProcessStartInfo("cmd.exe", "/d /c mklink /J Reepax target")
+            {
+                WorkingDirectory = _temporary, UseShellExecute = false, CreateNoWindow = true
+            })!;
+            Assert.True(process.WaitForExit(5000));
+            Assert.Equal(0, process.ExitCode);
+            Assert.True(File.GetAttributes(Path.GetDirectoryName(path)!).HasFlag(FileAttributes.ReparsePoint));
+            target = Path.Combine(target, "crash.log");
         }
-        finally
+        else
         {
+            Assert.True(RelocationFileAccess.TryCreateHardLink(path, target));
+        }
+
+        SettingsService.CleanupLogFiles();
+        Assert.Equal(original, File.ReadAllBytes(path));
+        var result = CrashLogService.LogCrash("Another", new Exception("Another failure"));
+        if (junction)
+        {
+            Assert.False(result.Success);
+            Assert.Empty(result.SavedPaths);
+            Assert.Equal(target, Assert.Single(Directory.GetFiles(Path.GetDirectoryName(target)!)));
+        }
+        else
+        {
+            Assert.Contains("Another failure", File.ReadAllText(Assert.Single(result.SavedPaths)));
+        }
+        Assert.Equal(original, File.ReadAllBytes(target));
+        Assert.Equal(original, File.ReadAllBytes(path));
+    }
+
+    [Fact]
+    public void LogCrash_DisabledDuringFormatting_DoesNotRecreateEmergencyLog()
+    {
+        BlockPrimaryTargets();
+        var exception = new CallbackException(() =>
+        {
+            SettingsService.Instance.Settings.EnableFileLogging = false;
+            AppLogger.CleanupDisabledLogs();
             AppLogger.Flush();
-            Environment.SetEnvironmentVariable("TEMP", previousTemp);
-            Environment.SetEnvironmentVariable("TMP", previousTmp);
+        });
+
+        var result = CrashLogService.LogCrash("Example", exception);
+
+        Assert.True(result.LoggingDisabled);
+        Assert.Empty(result.SavedPaths);
+        Assert.False(Directory.Exists(Path.Combine(_temporary, "Reepax")));
+    }
+
+    private sealed class CallbackException(Action onFormat) : Exception
+    {
+        public override string Message
+        {
+            get { onFormat(); return "Example failure"; }
         }
     }
 

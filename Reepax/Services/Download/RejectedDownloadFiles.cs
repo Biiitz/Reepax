@@ -103,9 +103,10 @@ public sealed class RejectedDownloadFiles
         else Data = replacement;
     }
 
-    internal static Identity? ReadIdentity(SafeFileHandle handle)
+    internal static Identity? ReadIdentity(SafeFileHandle handle, bool requireSingleLink = false)
     {
         if (!GetFileInformationByHandle(handle, out var info) ||
+            (requireSingleLink && info.Links != 1) ||
             (info.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
             return null;
         return new Identity(info.Volume, ((ulong)info.IndexHigh << 32) | info.IndexLow,

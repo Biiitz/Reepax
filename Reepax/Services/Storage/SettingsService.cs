@@ -201,7 +201,9 @@ public partial class SettingsService
 
         // Sync logger state with loaded settings
         AppLogger.IsLoggingEnabled = _currentSettings.EnableFileLogging;
-        if (!_currentSettings.EnableFileLogging)
+        // Defaults after a failed read or settings for a different profile cannot authorize deletion.
+        if (!_currentSettings.EnableFileLogging && !_hasSettingsLoadFailed &&
+            string.Equals(_settingsFilePath, Path.Combine(AppDataDirectory, "settings.json"), StringComparison.OrdinalIgnoreCase))
         {
             CleanupLogFiles();
         }
@@ -211,10 +213,13 @@ public partial class SettingsService
     /// Removes rotating logs and crash log files from disk when file logging is disabled.
     /// </summary>
     public static void CleanupLogFiles()
-        => CleanupLogFiles(LogsDirectory, AppDataDirectory);
+        => CleanupLogFiles(LogsDirectory, AppDataDirectory, CrashLogService.ResolveEmergencyLogPaths());
 
-    internal static void CleanupLogFiles(string logsDirectory, string appDataDirectory)
+    internal static void CleanupLogFiles(string logsDirectory, string appDataDirectory, string[] emergencyLogPaths)
     {
+        // Wait for in-flight crash writes before removing either regular target.
+        CrashLogService.CleanupEmergencyLogs(emergencyLogPaths, appDataDirectory);
+
         try
         {
             if (Directory.Exists(logsDirectory))
