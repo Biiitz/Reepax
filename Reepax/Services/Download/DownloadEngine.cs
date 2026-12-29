@@ -63,6 +63,7 @@ public partial class DownloadEngine
     /// automatically fall back to a single stream.
     /// </summary>
     public int MaxConnectionsPerDownload { get; set; } = 1;
+    internal TimeSpan SequentialProgressInterval { get; init; } = TimeSpan.FromMilliseconds(300);
 
     /// <summary>
     /// Adaptive buffer sizing based on file or segment length:
@@ -1403,7 +1404,7 @@ public partial class DownloadEngine
                         SaveSegmentState(checkpointPath, checkpoint, dataFile: fileStream);
                         lastCheckpoint = now;
                     }
-                    if (((double)(now - lastUiUpdateTime) / Stopwatch.Frequency) >= 0.3) // ~300ms smooth UI updates
+                    if (Stopwatch.GetElapsedTime(lastUiUpdateTime, now) >= SequentialProgressInterval)
                     {
                         var currentSpeed = speedTracker.CalculateSpeed(currentDownloaded);
                         UiState(item).Report(cancellationToken, currentDownloaded, totalBytes, currentSpeed);

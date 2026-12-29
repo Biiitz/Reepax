@@ -12,10 +12,11 @@ using Reepax.Services.Storage;
 using Reepax.Services.SystemIntegration;
 using Reepax.ViewModels;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace Reepax.Tests;
 
-public sealed class DownloadUrlIdentityTests
+public sealed class DownloadUrlIdentityTests(ITestOutputHelper output)
 {
     public static IEnumerable<object[]> InputCases()
     {
@@ -412,14 +413,17 @@ public sealed class DownloadUrlIdentityTests
         }
     }
 
-    [Fact]
-    public async Task AddLinksFromText_SameFileNamePreservesBothLocalDownloadsAcrossReload()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(64 * 1024 + 123)]
+    public async Task AddLinksFromText_SameFileNamePreservesBothLocalDownloadsAcrossReload(int splitAt)
     {
         using var directory = new IsolatedDownloads();
         byte[] first = Enumerable.Repeat((byte)17, 1024 * 1024).ToArray();
         byte[] second = Enumerable.Repeat((byte)43, 1024 * 1024).ToArray();
         byte[] foreign = [67, 89];
-        var prefixWritten = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fragmentReceived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var prefixReceived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseBody = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         const int prefixLength = 256 * 1024;
         int held = 0;
@@ -431,9 +435,14 @@ public sealed class DownloadUrlIdentityTests
         {
             if (name == "one/example.bin" && Interlocked.Exchange(ref held, 1) == 0)
             {
-                await stream.WriteAsync(bytes[..prefixLength], token);
+                if (splitAt > 0)
+                {
+                    await stream.WriteAsync(bytes[..splitAt], token);
+                    await stream.FlushAsync(token);
+                    await fragmentReceived.Task.WaitAsync(token);
+                }
+                await stream.WriteAsync(bytes[splitAt..prefixLength], token);
                 await stream.FlushAsync(token);
-                prefixWritten.TrySetResult();
                 await releaseBody.Task.WaitAsync(token);
                 await stream.WriteAsync(bytes[prefixLength..], token);
             }
@@ -444,7 +453,7 @@ public sealed class DownloadUrlIdentityTests
         string packageFolder = Directory.CreateDirectory(Path.Combine(directory.Root, "Example")).FullName;
         string unrelated = Path.Combine(packageFolder, "unrelated.bin");
         File.WriteAllBytes(unrelated, foreign);
-        var engine = new DownloadEngine(client);
+        var engine = new DownloadEngine(client) { SequentialProgressInterval = TimeSpan.Zero };
         try
         {
             string url1 = source.Url("one/example.bin"), url2 = source.Url("two/example.bin");
@@ -456,12 +465,16 @@ public sealed class DownloadUrlIdentityTests
             Assert.False(string.Equals(a.SaveFilePath, b.SaveFilePath, StringComparison.OrdinalIgnoreCase));
             await model.ResolvePackageSizesAsync([package]);
 
+            // A fragmented response can leave the last block buffered until pause flushes the file.
+            engine.DownloadProgressUpdated += item =>
+            {
+                if (item != a) return;
+                if (item.DownloadedBytes == splitAt) fragmentReceived.TrySetResult();
+                if (item.DownloadedBytes == prefixLength) prefixReceived.TrySetResult();
+            };
             Task pending = engine.StartDownloadAsync(a, url1, null, null, null, null);
-            await prefixWritten.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await prefixReceived.Task.WaitAsync(TimeSpan.FromSeconds(10));
             string partial = a.SaveFilePath + ".part";
-            using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
-                while (!File.Exists(partial) || new FileInfo(partial).Length < prefixLength)
-                    await Task.Delay(20, timeout.Token);
             await engine.CancelOrPauseDownload(a.Id)!.WaitAsync(TimeSpan.FromSeconds(10));
             await pending;
             releaseBody.TrySetResult();
@@ -816,6 +829,128 @@ public sealed class DownloadUrlIdentityTests
             Assert.Equal(Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath())), Path.GetDirectoryName(Root));
             Directory.Delete(Root, recursive: true);
         }
+    }
+
+    private sealed class CountingUrlComparer : IEqualityComparer<string>
+    {
+        public int Comparisons { get; private set; }
+        public int Hashes { get; private set; }
+
+        public bool Equals(string? x, string? y)
+        {
+            Comparisons++;
+            return DownloadUrlComparer.Instance.Equals(x, y);
+        }
+
+        public int GetHashCode(string url)
+        {
+            Hashes++;
+            return DownloadUrlComparer.Instance.GetHashCode(url);
+        }
+    }
+
+    [Theory]
+    [InlineData(100, false)]
+    [InlineData(1000, false)]
+    [InlineData(100, true)]
+    [InlineData(1000, true)]
+    public async Task PackageLinks_MatchExistingUrlsWithLinearWork(int count, bool append)
+    {
+        using var directory = new IsolatedDownloads();
+        var comparer = new CountingUrlComparer();
+        var model = new MainViewModel { PackageUrlComparer = comparer };
+        var package = new DownloadPackage { Name = "Example", SaveDirectory = directory.Root, LowResourceExtraction = false };
+        var items = Enumerable.Range(0, count).Select(i => new DownloadItem
+        {
+            PackageId = package.Id, OriginalUrl = $"https://files.example.invalid/file-{i}.bin",
+            FileName = $"file-{i}.bin", SaveFilePath = Path.Combine(directory.Root, $"file-{i}.bin"),
+            Status = DownloadStatus.Paused, DownloadedBytes = i, TotalBytes = count
+        }).ToArray();
+        package.AddItems(items);
+        model.Packages.Add(package);
+        string text = string.Join(Environment.NewLine, items.Select(item => item.OriginalUrl));
+
+        if (append)
+        {
+            model.AddLinksToPackage(package, text);
+            Assert.Equal(Loc.Get("Status_AllLinksAlreadyInPackage"), model.StatusSummary);
+        }
+        else
+        {
+            await model.EditPackageAsync(package, text, package.Name, directory.Root, false, true, false, false);
+            Assert.True(package.LowResourceExtraction);
+        }
+
+        Assert.Equal(items, package.Items);
+        Assert.Equal(Enumerable.Range(0, count).Select(i => (long)i), package.Items.Select(item => item.DownloadedBytes));
+        Assert.All(package.Items, item => Assert.Equal(DownloadStatus.Paused, item.Status));
+        // Equality builds two identity keys, hashing builds one. Count only the package matching step.
+        int keys = 2 * comparer.Comparisons + comparer.Hashes;
+        output.WriteLine($"Comparisons={comparer.Comparisons}, hashes={comparer.Hashes}, keys={keys}");
+        Assert.InRange(keys, count, 10 * count);
+    }
+
+    [Fact]
+    public void EditPackage_MatchesDirectUrlsOnlyInTheAllowedDirectionsAndKeepsListOrder()
+    {
+        using var directory = new IsolatedDownloads();
+        var model = new MainViewModel();
+        var package = new DownloadPackage { Name = "Example", SaveDirectory = directory.Root };
+        const string host = "https://files.example.invalid/";
+        const string shared = host + "shared.bin?token=Ab1";
+        var originalOnly = new DownloadItem { OriginalUrl = host + "original.bin" };
+        var differentCase = new DownloadItem { OriginalUrl = host + "old.bin", DirectDownloadUrl = host + "old.bin?token=A" };
+        package.AddItems([
+            new DownloadItem { OriginalUrl = host + "first", DirectDownloadUrl = shared },
+            originalOnly,
+            new DownloadItem { OriginalUrl = host + "second", DirectDownloadUrl = shared },
+            differentCase,
+            new DownloadItem { OriginalUrl = host + "page", DirectDownloadUrl = host + "payload.bin" }
+        ]);
+        var links = new List<ExtractedLink>
+        {
+            new() { Url = host + "payload.bin" },
+            new() { Url = host + "z.bin", RawFileName = "z.bin", DirectDownloadUrl = host + "old.bin?token=a" },
+            new() { Url = host + "alias", DirectDownloadUrl = "HTTPS://FILES.EXAMPLE.INVALID/shared.bin?token=Ab1" },
+            new() { Url = host + "a.bin", RawFileName = "a.bin", DirectDownloadUrl = originalOnly.OriginalUrl }
+        };
+
+        var (removed, added) = model.PreparePackageLinks(package, links, package.Name, directory.Root);
+
+        Assert.Equal(new[] { originalOnly, differentCase }, removed);
+        Assert.Equal(new[] { links[1].Url, links[3].Url }, added.Select(item => item.OriginalUrl));
+        Assert.Equal(new[] { links[1].DirectDownloadUrl, links[3].DirectDownloadUrl }, added.Select(item => item.DirectDownloadUrl));
+    }
+
+    [Fact]
+    public async Task AddLinksToPackage_OnlyOriginalUrlsBlockAppendingAndFirstSpellingWins()
+    {
+        using var directory = new IsolatedDownloads();
+        using var client = new HttpClient(new StaticMetadataHandler());
+        var model = new MainViewModel { MetadataResolver = new LinkMetadataResolverService(client) };
+        var package = new DownloadPackage { Name = "Example", SaveDirectory = directory.Root };
+        const string direct = "https://files.example.invalid/payload.bin";
+        var existing = new DownloadItem
+        {
+            PackageId = package.Id, OriginalUrl = "https://files.example.invalid/page.bin", DirectDownloadUrl = direct,
+            FileName = "partial.bin", SaveFilePath = Path.Combine(directory.Root, "partial.bin"),
+            Status = DownloadStatus.Paused, DownloadedBytes = 2, TotalBytes = 10, IsMetadataResolved = true
+        };
+        package.Items.Add(existing);
+        model.Packages.Add(package);
+        byte[] bytes = [17, 19];
+        File.WriteAllBytes(existing.SaveFilePath + ".part", bytes);
+
+        const string last = "https://files.example.invalid/another.bin";
+        model.AddLinksToPackage(package, string.Join("\n", "HTTPS://FILES.EXAMPLE.INVALID/page.bin",
+            direct, last, "HTTPS://FILES.EXAMPLE.INVALID/payload.bin", last));
+        await model.ResolvePackageSizesAsync([package]);
+
+        Assert.Equal(new[] { existing.OriginalUrl, direct, last }, package.Items.Select(item => item.OriginalUrl));
+        Assert.Same(existing, package.Items[0]);
+        Assert.Equal(DownloadStatus.Paused, existing.Status);
+        Assert.Equal(2, existing.DownloadedBytes);
+        Assert.Equal(bytes, File.ReadAllBytes(existing.SaveFilePath + ".part"));
     }
 
     [Fact]

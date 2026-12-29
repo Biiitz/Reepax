@@ -148,7 +148,10 @@ public sealed class DownloadReadTimeoutTests : IDisposable
             return Task.FromResult(response);
         }));
         var engine = new DownloadEngine(client) { MaxConnectionsPerDownload = connections, NetworkReadTimeout = TimeSpan.FromMilliseconds(150) };
+        Exception? failure = null;
+        engine.DownloadFailed += (_, exception) => failure = exception;
         await engine.ResumeDownloadAsync(item).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Null(failure);
         Assert.Equal(DownloadStatus.Completed, item.Status);
         Assert.Equal(changedVersion ? updated : Data, File.ReadAllBytes(item.SaveFilePath!));
         Assert.Contains(64 * 1024L, starts);

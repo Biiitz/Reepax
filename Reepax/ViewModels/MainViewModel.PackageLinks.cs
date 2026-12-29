@@ -10,6 +10,17 @@ namespace Reepax.ViewModels;
 
 public partial class MainViewModel
 {
+    internal IEqualityComparer<string> PackageUrlComparer { get; init; } = DownloadUrlComparer.Instance;
+
+    private HashSet<string> IndexUrls(IEnumerable<string?> urls)
+    {
+        var index = new HashSet<string>(PackageUrlComparer);
+        foreach (var url in urls)
+            if (!string.IsNullOrWhiteSpace(url))
+                index.Add(url);
+        return index;
+    }
+
     public void AddLinksFromText(
         string rawText,
         string? customPackageName = null,
@@ -158,11 +169,11 @@ public partial class MainViewModel
         int crypticIndex = package.Items.Count;
         int added = 0;
         var newlyAddedItems = new List<DownloadItem>();
+        var originals = IndexUrls(package.Items.Select(item => item.OriginalUrl));
 
         foreach (var link in extracted)
         {
-            // Skip already existing links (matching original page URL)
-            if (package.Items.Any(i => DownloadUrlComparer.Instance.Equals(i.OriginalUrl, link.Url)))
+            if (originals.Contains(link.Url))
                 continue;
 
             var cleanFileName = PackageGrouper.MakeSafeFileName(link.RawFileName);
@@ -344,36 +355,24 @@ public partial class MainViewModel
             _ = Services.Extractor.ArchiveExtractionService.Instance.CheckAndExtractPackageAsync(package);
     }
 
-    private static (List<DownloadItem> Removed, List<DownloadItem> Added) PreparePackageLinks(
+    internal (List<DownloadItem> Removed, List<DownloadItem> Added) PreparePackageLinks(
         DownloadPackage package, List<ExtractedLink> newExtractedLinks, string name, string directory)
     {
-        static bool Matches(ExtractedLink l, DownloadItem item)
+        // An entered URL can match either stored URL. A resolved URL can only match a stored direct URL.
+        var entered = IndexUrls(newExtractedLinks.Select(link => link.Url));
+        var resolved = IndexUrls(newExtractedLinks.Select(link => link.DirectDownloadUrl));
+        var originals = IndexUrls(package.Items.Select(item => item.OriginalUrl));
+        var direct = IndexUrls(package.Items.Select(item => item.DirectDownloadUrl));
+
+        var itemsToRemove = new List<DownloadItem>();
+        foreach (var item in package.Items)
         {
-            if (!string.IsNullOrWhiteSpace(item.OriginalUrl))
-            {
-                if (DownloadUrlComparer.Instance.Equals(l.Url, item.OriginalUrl))
-                    return true;
-            }
-            if (!string.IsNullOrWhiteSpace(item.DirectDownloadUrl))
-            {
-                if (DownloadUrlComparer.Instance.Equals(l.Url, item.DirectDownloadUrl))
-                    return true;
-            }
-            if (!string.IsNullOrWhiteSpace(l.DirectDownloadUrl) && !string.IsNullOrWhiteSpace(item.DirectDownloadUrl))
-            {
-                if (DownloadUrlComparer.Instance.Equals(l.DirectDownloadUrl, item.DirectDownloadUrl))
-                    return true;
-            }
-            return false;
+            if (entered.Contains(item.OriginalUrl) ||
+                (item.DirectDownloadUrl is { } url && (entered.Contains(url) || resolved.Contains(url))))
+                continue;
+
+            itemsToRemove.Add(item);
         }
-
-        var itemsToRemove = package.Items
-            .Where(item => !newExtractedLinks.Any(link => Matches(link, item)))
-            .ToList();
-
-        var linksToAdd = newExtractedLinks
-            .Where(link => !package.Items.Any(item => Matches(link, item)))
-            .ToList();
 
         int crypticIndex = package.Items.Count - itemsToRemove.Count;
         var newlyAddedItems = new List<DownloadItem>();
@@ -382,8 +381,12 @@ public partial class MainViewModel
         if (string.IsNullOrWhiteSpace(directory))
             directory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
-        foreach (var link in linksToAdd)
+        foreach (var link in newExtractedLinks)
         {
+            if (originals.Contains(link.Url) || direct.Contains(link.Url) ||
+                (link.DirectDownloadUrl is { } url && direct.Contains(url)))
+                continue;
+
             var cleanFileName = PackageGrouper.MakeSafeFileName(link.RawFileName);
             if (string.IsNullOrWhiteSpace(cleanFileName) ||
                 cleanFileName == "download_file" ||
