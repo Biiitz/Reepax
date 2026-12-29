@@ -12,7 +12,8 @@ namespace Reepax.Views;
 
 public partial class SettingsView : UserControl
 {
-    private bool _hasInitializedCategory;
+    private readonly Dictionary<FrameworkElement, double> _categoryScrollOffsets = new();
+    private FrameworkElement? _currentCategory;
     private MainViewModel? _hookedVm;
 
     public SettingsView()
@@ -63,8 +64,12 @@ public partial class SettingsView : UserControl
 
     private void SettingsContentScrollChanged(object sender, ScrollChangedEventArgs args)
     {
-        if (ReferenceEquals(args.OriginalSource, SettingsContentScrollViewer) &&
-            (args.VerticalChange != 0 || args.HorizontalChange != 0)) CloseSettingsDropdowns();
+        if (ReferenceEquals(args.OriginalSource, SettingsContentScrollViewer))
+        {
+            if (_currentCategory is { IsVisible: true } category)
+                _categoryScrollOffsets[category] = args.VerticalOffset;
+            if (args.VerticalChange != 0 || args.HorizontalChange != 0) CloseSettingsDropdowns();
+        }
 
         // Scrolling can clip a row without changing its WPF visibility.
         if (ViewModel is { RecordingShortcut: { } shortcut } model &&
@@ -225,31 +230,20 @@ public partial class SettingsView : UserControl
         var transform = (element.RenderTransform as TranslateTransform)
                      ?? (element.RenderTransform = new TranslateTransform()) as TranslateTransform;
 
-        if (_openingSettingsSearchResult && IsSettingsSearchNavigationActive)
+        if (!element.IsVisible)
         {
             ResetCategoryAnimation(element, transform);
             return;
         }
 
-        if (element.IsVisible)
-        {
-            // Reset scroll position to top when switching category
-            SettingsContentScrollViewer?.ScrollToTop();
+        // Returning from Downloads or closing search also makes the same panel visible.
+        if (element == _currentCategory) return;
+        bool initialGeneral = _currentCategory == null && element == CategoryGeneral;
+        _currentCategory = element;
+        if (initialGeneral || (_openingSettingsSearchResult && IsSettingsSearchNavigationActive)) return;
 
-            // Skip initial animation on cold start for the default General category
-            if (!_hasInitializedCategory && element == CategoryGeneral)
-            {
-                _hasInitializedCategory = true;
-                return;
-            }
-            _hasInitializedCategory = true;
-
-            AnimateCategoryIn(element, transform);
-        }
-        else
-        {
-            ResetCategoryAnimation(element, transform);
-        }
+        SettingsContentScrollViewer.ScrollToVerticalOffset(_categoryScrollOffsets.GetValueOrDefault(element));
+        AnimateCategoryIn(element, transform);
     }
 
     private static void ResetCategoryAnimation(FrameworkElement element, TranslateTransform? transform)
