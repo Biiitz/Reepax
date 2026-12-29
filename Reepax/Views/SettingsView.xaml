@@ -207,7 +207,7 @@
                 <Path Data="{StaticResource IconSearch}" Width="14" Height="14" Stretch="Uniform"
                       Fill="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" HorizontalAlignment="Left" />
                 <Grid Grid.Column="1">
-                    <TextBlock x:Name="SettingsSearchPlaceholder" Text="{loc:Loc Settings_Search_Placeholder}"
+                    <TextBlock x:Name="SettingsSearchPlaceholder" Text="{loc:Loc Settings_Search_Placeholder}" Margin="8,0,0,0"
                                Foreground="{DynamicResource TextMutedBrush}" FontSize="12" VerticalAlignment="Center" IsHitTestVisible="False" />
                     <TextBox x:Name="SettingsSearchBox" TextChanged="SettingsSearch_TextChanged" MaxLength="256"
                              Background="Transparent" BorderThickness="0" Padding="0,4" FontSize="12"

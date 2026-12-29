@@ -137,8 +137,9 @@ public partial class SettingsView
         }
         bool wasSearching = _isSearchingSettings;
         _isSearchingSettings = searching;
-        SettingsSearchPlaceholder.Visibility = searching ? Visibility.Collapsed : Visibility.Visible;
-        SettingsSearchClearButton.Visibility = searching ? Visibility.Visible : Visibility.Collapsed;
+        bool hasText = SettingsSearchBox.Text.Length > 0;
+        SettingsSearchPlaceholder.Visibility = hasText ? Visibility.Collapsed : Visibility.Visible;
+        SettingsSearchClearButton.Visibility = hasText ? Visibility.Visible : Visibility.Collapsed;
         SettingsSearchResults.Visibility = searching ? Visibility.Visible : Visibility.Collapsed;
         // Retain the measured card width while showing results over the content.
         SettingsContentScrollViewer.Visibility = searching ? Visibility.Hidden : Visibility.Visible;
