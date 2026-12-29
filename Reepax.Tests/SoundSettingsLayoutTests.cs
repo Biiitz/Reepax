@@ -358,6 +358,11 @@ public partial class DialogUiTests
                 Assert.Equal(Visibility.Collapsed, failureArea.Visibility);
                 vm.EnableCompletionSound = vm.EnableErrorSound = true;
                 RenderSettings(view, "SoundSettingsExpanded");
+                vm.EnableCompletionSound = false;
+                vm.EnableCompletionSound = true;
+                WaitForSettingsLayout(view);
+                Assert.True(completionArea.IsVisible);
+                Assert.True(sliders[0].IsVisible);
                 Assert.Equal(42, vm.CompletionSoundVolume);
                 Assert.Equal(28, vm.ErrorSoundVolume);
                 Assert.True(vm.IsCompletionSoundIndividualFiles);

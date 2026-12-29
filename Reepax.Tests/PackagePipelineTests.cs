@@ -918,7 +918,10 @@ public sealed class PackagePipelineTests
             }
         }
 
-        if (scenario is "unrepairable" or "checksum-rejected")
+        bool completed = scenario is not ("unrepairable" or "checksum-rejected");
+        Assert.Equal(completed, fixture.Package.PackageStatus == DownloadStatus.Completed);
+        Assert.Equal(completed, MainViewModel.MatchesStatusFilter(fixture.Package, DownloadStatusFilter.Completed));
+        if (!completed)
         {
             fixture.EvaluateCompletion();
             Assert.False(fixture.Package.IsFullyCompleted);

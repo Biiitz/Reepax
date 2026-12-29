@@ -181,7 +181,7 @@ public partial class MainViewModel
             downloaded += package.DownloadedBytes;
             speed += package.SpeedBytesPerSecond;
             includedPackages++;
-            allCompleted &= package.Status == DownloadStatus.Completed;
+            allCompleted &= package.PackageStatus == DownloadStatus.Completed;
             progressSum += package.ProgressPercentage;
 
             if (items.Count == 0)

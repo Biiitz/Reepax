@@ -66,6 +66,61 @@ public class CompletionNotificationTests
     }
 
     [Fact]
+    public void PackageCompletion_WaitsForIntegrityBeforeShowingAndNotifyingCompletion()
+    {
+        var package = new DownloadPackage { AutoExtractArchives = false };
+        var item = new DownloadItem { FileName = "sample.bin", Status = DownloadStatus.Downloading };
+        package.Items.Add(item);
+        item.IsVerifyingIntegrity = true;
+        item.Status = DownloadStatus.Completed;
+        QueueManager.Instance.NotifyPackageCompletionIfEligible(package);
+
+        Assert.False(package.CheckIsFullyCompleted());
+        Assert.NotEqual(DownloadStatus.Completed, package.PackageStatus);
+        Assert.Null(package.PackageCompletedAt);
+        Assert.False(MainViewModel.MatchesStatusFilter(package, DownloadStatusFilter.Completed));
+        Assert.False(package.HasCompletedNotified);
+
+        item.CalculatedChecksum = item.ExpectedChecksum = new string('a', 64);
+        item.IsVerifyingIntegrity = false;
+        QueueManager.Instance.NotifyPackageCompletionIfEligible(package);
+        Assert.Equal(DownloadStatus.Completed, package.PackageStatus);
+        Assert.True(package.HasCompletedNotified);
+        Assert.True(MainViewModel.MatchesStatusFilter(package, DownloadStatusFilter.Completed));
+    }
+
+    [Fact]
+    public void PackageCompletion_WaitsForPasswordExtractionAndCleanup()
+    {
+        var package = new DownloadPackage { AutoExtractArchives = true, AutoPar2Repair = false, DeleteArchiveAfterExtraction = false };
+        var item = new DownloadItem { FileName = "sample.zip", Status = DownloadStatus.Downloading };
+        package.Items.Add(item);
+        package.EnsureNextTaskSteps();
+        item.Status = DownloadStatus.Completed;
+        package.IsExtracting = true;
+        package.SetNextTaskRunning("Extract");
+        package.RequiresArchivePassword = true;
+        package.IsExtracting = false;
+        Assert.False(package.IsFullyCompleted);
+        Assert.NotEqual(DownloadStatus.Completed, package.PackageStatus);
+        package.RequiresArchivePassword = false;
+        package.IsExtracting = true;
+        package.SetNextTaskDone("Extract");
+        package.PendingArchiveCleanup = new ArchiveCleanupState(false,
+            [new ArchiveCleanupFile(item.FileName, item.Id, "", null, 512, 0, false)]);
+        package.EnsureNextTaskSteps();
+        QueueManager.Instance.NotifyPackageCompletionIfEligible(package);
+        Assert.False(package.HasCompletedNotified);
+        package.PendingArchiveCleanup = null;
+        package.SetNextTaskDone("Cleanup");
+        Assert.False(package.IsFullyCompleted);
+        package.IsExtracting = false;
+        QueueManager.Instance.NotifyPackageCompletionIfEligible(package);
+        Assert.True(package.IsFullyCompleted);
+        Assert.True(package.HasCompletedNotified);
+    }
+
+    [Fact]
     public void NotifyPackageCompletionIfEligible_SetsNotifiedAndNewlyCompleted()
     {
         _ = QueueManager.Instance;

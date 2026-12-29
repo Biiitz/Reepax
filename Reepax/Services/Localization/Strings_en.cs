@@ -348,6 +348,7 @@ public static class Strings_en
         ["Error_DownloadReadTimeout"] = "The server stopped sending download data. Please try again later.",
         ["Status_ResumingDownload"] = "Resuming download",
         ["Status_Paused"] = "Paused",
+        ["Status_FinalizingPackage"] = "Finishing package",
         ["Status_Completed"] = "Completed",
         ["Status_CompletedAndExtracted"] = "Completed & Extracted",
         ["Status_CompletedExtractionError"] = "Completed (Extraction error)",

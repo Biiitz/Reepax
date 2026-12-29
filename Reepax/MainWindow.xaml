@@ -1216,8 +1216,8 @@
                                     <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
-                                <Rectangle Grid.Column="0" Width="6" Height="6" Fill="{Binding Status, Converter={StaticResource StatusBrushConverter}}" Margin="0,0,5,0" VerticalAlignment="Center" />
-                                <TextBlock Grid.Column="1" Text="{Binding StatusMessage}" FontSize="10" Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                <Rectangle Grid.Column="0" Width="6" Height="6" Fill="{Binding PackageStatus, Converter={StaticResource StatusBrushConverter}}" Margin="0,0,5,0" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="1" Text="{Binding PackageStatusMessage}" FontSize="10" Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                             </Grid>
                         </Border>
 
@@ -1240,7 +1240,7 @@
                         <Border Grid.Column="{Binding DataContext.ColIndexCompletedDate, RelativeSource={RelativeSource AncestorType=Window}}" BorderBrush="{DynamicResource BorderDarkBrush}" 
                                 BorderThickness="{Binding DataContext.ShowDividerCompletedDate, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToRightBorderThicknessConverter}}" Padding="4,0"
                                 Visibility="{Binding DataContext.ShowColCompletedDate, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVisConverter}}">
-                            <TextBlock Text="{Binding CompletedAt, StringFormat='{}{0:dd.MM.yyyy HH:mm}', TargetNullValue='--'}" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="{Binding PackageCompletedAt, StringFormat='{}{0:dd.MM.yyyy HH:mm}', TargetNullValue='--'}" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" />
                         </Border>
 
                         <!-- 10: Checksum -->
@@ -2485,11 +2485,11 @@
 
                             <Grid Grid.Column="1" VerticalAlignment="Center">
                                 <!-- Placeholder Watermark -->
-                                <TextBlock Text="{loc:Loc Filter_Search_Placeholder}"
+                                <TextBlock x:Name="DownloadSearchPlaceholder" Text="{loc:Loc Filter_Search_Placeholder}"
                                            Foreground="{DynamicResource TextSecondaryBrush}"
                                            FontSize="11.5"
                                            VerticalAlignment="Center"
-                                           Margin="2,0,0,0"
+                                           Margin="10,0,0,0"
                                            IsHitTestVisible="False"
                                            Visibility="{Binding HasSearchFilterText, Converter={StaticResource InverseBoolToVisConverter}}" />
 

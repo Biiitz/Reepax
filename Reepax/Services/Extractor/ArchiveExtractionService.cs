@@ -304,7 +304,6 @@ public partial class ArchiveExtractionService
             {
                 allSuccess = true;
                 await RunArchiveCleanupAsync(package, token, pauseEvent);
-                SafeInvoke(() => Download.QueueManager.Instance.NotifyPackageCompletionIfEligible(package));
                 return true;
             }
             // 3. Strict Package Completeness Verification:
@@ -628,12 +627,7 @@ public partial class ArchiveExtractionService
             {
                 if (allSuccess && package.PreviousExtractionItems != null)
                     package.RecalculateAggregates(force: true);
-                if (allSuccess && SettingsService.Instance.Settings.AutoCollapseCompletedPackages && package.IsExpanded)
-                {
-                    package.IsExpanded = false;
-                }
                 DownloadPersistenceService.Instance.RequestSave();
-                Download.QueueManager.Instance.NotifyPackageCompletionIfEligible(package);
             });
         }
         catch (OperationCanceledException)
@@ -687,6 +681,12 @@ public partial class ArchiveExtractionService
             {
                 package.IsExtracting = false;
                 package.IsExtractionPaused = false;
+                if (allSuccess && package.CheckIsFullyCompleted())
+                {
+                    if (SettingsService.Instance.Settings.AutoCollapseCompletedPackages)
+                        package.IsExpanded = false;
+                    Download.QueueManager.Instance.NotifyPackageCompletionIfEligible(package);
+                }
             }).ConfigureAwait(false);
 
             // A saved password may have changed while this attempt was still active.

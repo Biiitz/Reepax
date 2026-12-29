@@ -348,6 +348,7 @@ public static class Strings_de
         ["Error_DownloadReadTimeout"] = "Der Server sendet keine weiteren Download-Daten. Bitte später erneut versuchen.",
         ["Status_ResumingDownload"] = "Setze Download fort",
         ["Status_Paused"] = "Pausiert",
+        ["Status_FinalizingPackage"] = "Paket wird abgeschlossen",
         ["Status_Completed"] = "Fertiggestellt",
         ["Status_CompletedAndExtracted"] = "Fertig & Entpackt",
         ["Status_CompletedExtractionError"] = "Fertiggestellt (Entpack-Fehler)",

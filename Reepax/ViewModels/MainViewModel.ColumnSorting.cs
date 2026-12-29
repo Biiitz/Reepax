@@ -240,8 +240,8 @@ public partial class MainViewModel
                 : list.OrderByDescending(p => p.RemainingSeconds).ToList(),
 
             "Status" => asc
-                ? list.OrderBy(p => GetStatusSortRank(p.Status)).ToList()
-                : list.OrderByDescending(p => GetStatusSortRank(p.Status)).ToList(),
+                ? list.OrderBy(p => GetStatusSortRank(p.PackageStatus)).ToList()
+                : list.OrderByDescending(p => GetStatusSortRank(p.PackageStatus)).ToList(),
 
             "Duration" => asc
                 ? list.OrderBy(p => p.Duration).ToList()
@@ -252,8 +252,8 @@ public partial class MainViewModel
                 : list.OrderByDescending(p => p.CreatedAt).ToList(),
 
             "CompletedDate" => asc
-                ? list.OrderBy(p => p.CompletedAt ?? DateTime.MinValue).ToList()
-                : list.OrderByDescending(p => p.CompletedAt ?? DateTime.MinValue).ToList(),
+                ? list.OrderBy(p => p.PackageCompletedAt ?? DateTime.MinValue).ToList()
+                : list.OrderByDescending(p => p.PackageCompletedAt ?? DateTime.MinValue).ToList(),
 
             "Checksum" => asc
                 ? list.OrderBy(p => p.Items.FirstOrDefault()?.DisplayChecksum ?? "", StringComparer.OrdinalIgnoreCase).ToList()

@@ -204,6 +204,12 @@ internal static partial class WindowDownloadFlowWorker
             var downloads = Descendants<Button>(main).Single(button => ReferenceEquals(button.Command, model.SwitchToDownloadsTabCommand));
             Invoke(downloads);
             await UntilAsync(() => add.IsEnabled);
+            main.UpdateLayout();
+            var search = Assert.IsType<TextBox>(main.FindName("BottomSearchFilterBox"));
+            var placeholder = Assert.IsType<TextBlock>(main.FindName("DownloadSearchPlaceholder"));
+            Assert.True(placeholder.IsVisible);
+            var caret = search.TranslatePoint(search.GetRectFromCharacterIndex(0).TopLeft, main);
+            Assert.InRange(placeholder.TranslatePoint(new Point(), main).X - caret.X, 4, 10);
             string destination = language == "de" ? Path.Combine(root, "new", "target") : settings.DefaultDownloadDirectory;
             var filled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var dialogWatcher = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(20) };
@@ -260,6 +266,7 @@ internal static partial class WindowDownloadFlowWorker
             Assert.Empty(app.Windows.OfType<BrowserWindow>());
             Assert.Equal(1, source.Requests.Count(request => request.Path == "/file" && request.Browser && request.Method == "GET"));
             Assert.Contains(Descendants<TextBlock>(main), text => text.Text == package.StatusMessage);
+            Assert.Equal(DownloadStatus.Completed, package.PackageStatus);
             await AppendArchiveAsync(main, package, language == "de");
             Console.WriteLine("Window download flow passed");
         }

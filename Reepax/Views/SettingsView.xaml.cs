@@ -431,7 +431,10 @@ public partial class SettingsView : UserControl
             ref _untoggleExpanded, ViewModel?.EnableUntoggleSound == true, animate, 42);
     }
 
-    private static void AnimateExpander(Border container, FrameworkElement content, TranslateTransform translate, ref bool isExpanded, bool targetExpanded, bool animate, double fallbackHeight)
+    // A replaced WPF clock may still deliver Completed after a fast reversal.
+    private readonly Dictionary<Border, DoubleAnimation> _expanderAnimations = [];
+
+    private void AnimateExpander(Border container, FrameworkElement content, TranslateTransform translate, ref bool isExpanded, bool targetExpanded, bool animate, double fallbackHeight)
     {
         if (container == null || content == null || translate == null)
             return;
@@ -439,6 +442,7 @@ public partial class SettingsView : UserControl
         if (!animate)
         {
             isExpanded = targetExpanded;
+            _expanderAnimations.Remove(container);
             container.BeginAnimation(FrameworkElement.HeightProperty, null);
             content.BeginAnimation(UIElement.OpacityProperty, null);
             translate.BeginAnimation(TranslateTransform.YProperty, null);
@@ -509,8 +513,11 @@ public partial class SettingsView : UserControl
                 FillBehavior = FillBehavior.HoldEnd
             };
 
+            _expanderAnimations[container] = heightAnim;
             heightAnim.Completed += (s, e) =>
             {
+                if (_expanderAnimations.GetValueOrDefault(container) != heightAnim) return;
+                _expanderAnimations.Remove(container);
                 container.BeginAnimation(FrameworkElement.HeightProperty, null);
                 container.Height = double.NaN;
                 content.BeginAnimation(UIElement.OpacityProperty, null);
@@ -558,8 +565,11 @@ public partial class SettingsView : UserControl
                 FillBehavior = FillBehavior.HoldEnd
             };
 
+            _expanderAnimations[container] = heightAnim;
             heightAnim.Completed += (s, e) =>
             {
+                if (_expanderAnimations.GetValueOrDefault(container) != heightAnim) return;
+                _expanderAnimations.Remove(container);
                 container.BeginAnimation(FrameworkElement.HeightProperty, null);
                 container.Height = 0.0;
                 container.Visibility = Visibility.Collapsed;

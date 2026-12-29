@@ -82,9 +82,11 @@ public partial class DownloadPackage : ObservableObject
     private bool _isEditing;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsFullyCompleted))]
     private bool _isExtracting;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsFullyCompleted))]
     private bool _isExtractionPaused;
 
     [ObservableProperty]
@@ -1095,19 +1097,13 @@ public partial class DownloadPackage : ObservableObject
     /// Checks whether the package is fully completed:
     /// - At least one enabled item exists
     /// - All enabled items are completed with no pending or failed integrity checks
-    /// - If AutoExtractArchives is active and NextTaskSteps exist: all steps must have state 'Done'.
+    /// - All scheduled steps, including archive cleanup, have finished successfully.
     /// </summary>
     public bool CheckIsFullyCompleted()
     {
-        if (RequiresArchivePassword || HasPendingArchiveCleanup) return false;
-        if (!AreDownloadsCompleted) return false;
-
-        if (AutoExtractArchives && NextTaskSteps.Count > 0)
-        {
-            return AreAllNextTaskStepsDone();
-        }
-
-        return true;
+        if (RequiresArchivePassword || HasPendingArchiveCleanup || IsExtracting || IsExtractionPaused)
+            return false;
+        return AreDownloadsCompleted && AreAllNextTaskStepsDone();
     }
 
     public bool IsFullyCompleted => CheckIsFullyCompleted();

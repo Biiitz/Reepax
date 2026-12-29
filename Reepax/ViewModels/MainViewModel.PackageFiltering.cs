@@ -302,6 +302,9 @@ public partial class MainViewModel
         if (pkg.Status == DownloadStatus.Failed || IsFailedStatus(pkg.StatusMessage))
             return false;
 
+        if (pkg.Items.Count > 0)
+            return pkg.CheckIsFullyCompleted() || pkg.ClippedPackages.Any(IsCompletedPackage);
+
         if (pkg.Status == DownloadStatus.Completed)
             return true;
 
