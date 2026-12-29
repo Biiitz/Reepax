@@ -18,6 +18,8 @@ namespace Reepax.Services.Download;
 public partial class DownloadEngine
 {
     internal static Action<string>? CheckpointPublished { get; set; }
+    internal Action<string, string> ReplaceCheckpointFile { get; init; } =
+        static (staging, path) => File.Replace(staging, path, null);
 
     private sealed class RepresentationChangedException : IOException
     {
@@ -211,7 +213,7 @@ public partial class DownloadEngine
         };
     }
 
-    private static void SaveSegmentState(string path, SegmentFileState state, bool required = false, FileStream? dataFile = null)
+    private void SaveSegmentState(string path, SegmentFileState state, bool required = false, FileStream? dataFile = null)
     {
         string stagingPath = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
@@ -224,11 +226,29 @@ public partial class DownloadEngine
                 JsonSerializer.Serialize(staging, snapshot);
                 staging.Flush(flushToDisk: true);
             }
-            if (File.Exists(path)) File.Replace(stagingPath, path, null);
+            if (File.Exists(path)) ReplaceCheckpointWithRetry(stagingPath, path);
             else File.Move(stagingPath, path);
             CheckpointPublished?.Invoke(path);
         }
         catch when (!required) { }
         finally { try { File.Delete(stagingPath); } catch when (!required) { } }
+    }
+
+    private void ReplaceCheckpointWithRetry(string stagingPath, string path)
+    {
+        // ERROR_UNABLE_TO_REMOVE_REPLACED leaves both names intact. Reuse the flushed snapshot.
+        const int unableToRemoveReplaced = unchecked((int)0x80070497);
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                ReplaceCheckpointFile(stagingPath, path);
+                return;
+            }
+            catch (IOException ex) when (ex.HResult == unableToRemoveReplaced && attempt < 4)
+            {
+                Thread.Sleep(10 * attempt);
+            }
+        }
     }
 }

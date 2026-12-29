@@ -1241,16 +1241,6 @@ public partial class DownloadEngine
         }
 
         UiState(item).Clear(cancellationToken);
-        item.TotalBytes = totalBytes;
-        item.DownloadedBytes = initialDownloadedBytes;
-        PublishDownloadState(item, cancellationToken, () =>
-        {
-            item.TotalBytes = totalBytes;
-            item.DownloadedBytes = initialDownloadedBytes;
-            item.ProgressPercentage = totalBytes > 0 ? Math.Clamp((double)initialDownloadedBytes / totalBytes * 100.0, 0, 100) : 0;
-            item.Status = DownloadStatus.Downloading;
-            item.StatusMessage = Loc.Get("Status_Downloading");
-        });
 
         int bufferSize = DetermineBufferSize(totalBytes);
         byte[] rentedBuffer = buffer ?? ArrayPool<byte>.Shared.Rent(bufferSize);
@@ -1277,6 +1267,19 @@ public partial class DownloadEngine
                     SaveSegmentState(checkpointPath, checkpoint, required: true);
                 }
             }
+
+            // Keep the previous progress if the new checkpoint cannot be committed.
+            item.TotalBytes = totalBytes;
+            item.DownloadedBytes = initialDownloadedBytes;
+            PublishDownloadState(item, cancellationToken, () =>
+            {
+                item.TotalBytes = totalBytes;
+                item.DownloadedBytes = initialDownloadedBytes;
+                item.ProgressPercentage = totalBytes > 0 ? Math.Clamp((double)initialDownloadedBytes / totalBytes * 100.0, 0, 100) : 0;
+                item.Status = DownloadStatus.Downloading;
+                item.StatusMessage = Loc.Get("Status_Downloading");
+            });
+
             if (checkpoint != null)
             {
                 checkpoint.ResponseCompleted = false;

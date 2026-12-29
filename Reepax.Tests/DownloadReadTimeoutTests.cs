@@ -159,6 +159,74 @@ public sealed class DownloadReadTimeoutTests : IDisposable
     }
 
     [Theory]
+    [InlineData(1, false)] // Save progress after the timeout.
+    [InlineData(3, false)] // Reset progress before writing the new version.
+    [InlineData(3, true)]
+    public async Task Timeout_CheckpointReplacementPreservesCommittedBytesAcrossVersionChange(int failOnRequest, bool persistent)
+    {
+        const int prefix = 64 * 1024;
+        const int unableToRemoveReplaced = unchecked((int)0x80070497);
+        var item = Item(1);
+        string part = item.SaveFilePath + ".part";
+        byte[] updated = Data.Select(value => (byte)(value ^ 0x55)).ToArray();
+        var starts = new List<long>();
+        using var client = new HttpClient(new TestMockHttpMessageHandler((request, _) =>
+        {
+            long start = request.Headers.Range?.Ranges.Single().From ?? 0;
+            starts.Add(start);
+            if (starts.Count == 1)
+                return Task.FromResult(Response(request, new StallingStream(Data, new TaskCompletionSource())));
+            var response = Response(request, new MemoryStream(updated, (int)start, updated.Length - (int)start, writable: false));
+            response.Headers.ETag = new EntityTagHeaderValue("\"v2\"");
+            return Task.FromResult(response);
+        }));
+
+        int failures = 0;
+        var engine = new DownloadEngine(client)
+        {
+            NetworkReadTimeout = TimeSpan.FromMilliseconds(150),
+            ReplaceCheckpointFile = (staging, path) =>
+            {
+                if (starts.Count == failOnRequest && (persistent || failures == 0))
+                {
+                    failures++;
+                    throw new IOException("Cannot remove the previous checkpoint.", unableToRemoveReplaced);
+                }
+                File.Replace(staging, path, null);
+            }
+        };
+        Exception? failure = null;
+        engine.DownloadFailed += (_, exception) => failure = exception;
+        await engine.ResumeDownloadAsync(item).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(new long[] { 0, prefix, 0 }, starts);
+        Assert.Empty(_directory.GetFiles("*.tmp"));
+        if (persistent)
+        {
+            Assert.Equal(DownloadStatus.Failed, item.Status);
+            Assert.Equal(unableToRemoveReplaced, Assert.IsType<IOException>(failure).HResult);
+            Assert.InRange(failures, 2, 4);
+            Assert.False(File.Exists(item.SaveFilePath));
+            Assert.Equal(Data[..prefix], File.ReadAllBytes(part));
+            using var state = JsonDocument.Parse(File.ReadAllBytes(part + ".segments"));
+            Assert.Equal("\"v1\"", state.RootElement.GetProperty("EntityTag").GetString());
+            Assert.Equal(prefix, state.RootElement.GetProperty("Segments")[0].GetProperty("Done").GetInt64());
+            Assert.Equal(prefix, item.DownloadedBytes);
+
+            await new DownloadEngine(client).ResumeDownloadAsync(item).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(new long[] { 0, prefix, 0, prefix, 0 }, starts);
+        }
+        else
+        {
+            Assert.Null(failure);
+            Assert.Equal(1, failures);
+        }
+        Assert.Equal(DownloadStatus.Completed, item.Status);
+        Assert.Equal(updated.Length, item.DownloadedBytes);
+        Assert.Equal(updated, File.ReadAllBytes(item.SaveFilePath!));
+        Assert.Single(_directory.GetFiles());
+    }
+
+    [Theory]
     [InlineData(1, false)]
     [InlineData(4, false)]
     [InlineData(1, true)]
