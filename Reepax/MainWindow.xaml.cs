@@ -831,6 +831,8 @@ public partial class MainWindow : Window
         return IntPtr.Zero;
     }
 
+    private IntPtr _smallWindowIcon, _largeWindowIcon;
+
     private void HideTitleBarIcon()
     {
         const int GwlExStyle = -20;
@@ -852,12 +854,32 @@ public partial class MainWindow : Window
             return;
         }
 
-        // Clear both window icons to prevent the caption from falling back to the large icon.
-        SendMessage(hwnd, WmSetIcon, IntPtr.Zero, IntPtr.Zero);
-        SendMessage(hwnd, WmSetIcon, new IntPtr(1), IntPtr.Zero);
+        // The caption falls back to the large icon. Keep both WPF-owned handles for the shell.
+        _smallWindowIcon = SendMessage(hwnd, WmSetIcon, IntPtr.Zero, IntPtr.Zero);
+        _largeWindowIcon = SendMessage(hwnd, WmSetIcon, new IntPtr(1), IntPtr.Zero);
+        HwndSource.FromHwnd(hwnd)?.AddHook(ProvideTaskbarIcon);
         SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0,
             SwpNoSize | SwpNoMove | SwpNoZOrder | SwpNoActivate | SwpFrameChanged);
     }
+
+    private IntPtr ProvideTaskbarIcon(IntPtr hwnd, int message, IntPtr kind, IntPtr dpi, ref bool handled)
+    {
+        const int WmGetIcon = 0x007F;
+        // Leave local caption queries alone. Explorer sends WM_GETICON from another thread.
+        if (message != WmGetIcon || !InSendMessage()) return IntPtr.Zero;
+        var icon = kind switch
+        {
+            0 or 2 => _smallWindowIcon, // ICON_SMALL, ICON_SMALL2
+            1 => _largeWindowIcon,
+            _ => IntPtr.Zero
+        };
+        handled = icon != IntPtr.Zero;
+        return icon;
+    }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool InSendMessage();
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongW", SetLastError = true)]
     private static extern int GetWindowLong(IntPtr hwnd, int index);

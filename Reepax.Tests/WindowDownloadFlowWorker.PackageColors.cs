@@ -19,6 +19,11 @@ namespace Reepax.Tests;
 
 internal static partial class WindowDownloadFlowWorker
 {
+    private static readonly DependencyPropertyKey PressedKey = (DependencyPropertyKey)typeof(ButtonBase)
+        .GetFields(System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)
+        .Single(field => field.FieldType == typeof(DependencyPropertyKey) && field.Name.Contains("IsPressed", StringComparison.Ordinal))
+        .GetValue(null)!;
+
     private static async Task CheckPackageColorsAsync(string directory, string language, bool keyboard)
     {
         var first = Add("Atlas Collection", PackageColor.None);
@@ -64,17 +69,49 @@ internal static partial class WindowDownloadFlowWorker
             Assert.DoesNotContain(Descendants<Border>(toggle), b => b.Background != null || b.BorderThickness != new Thickness(0));
             var arrow = Assert.IsType<System.Windows.Shapes.Path>(toggle.Template.FindName("Arrow", toggle));
             Assert.True(arrow.IsVisible && toggle.IsHitTestVisible && toggle.ActualWidth >= 16);
+            var size = arrow.RenderSize;
+            var center = arrow.TranslatePoint(new Point(size.Width / 2, size.Height / 2), toggle);
+            var rotation = Assert.IsType<RotateTransform>(arrow.RenderTransform);
+            Assert.Equal(90, rotation.Angle);
+            main.Activate();
+            toggle.Focus();
+            main.UpdateLayout();
+            Assert.True(toggle.IsKeyboardFocused);
+            Assert.Equal(size, arrow.RenderSize);
+            Assert.Equal(0, Assert.IsType<SolidColorBrush>(surface.Background).Color.A);
+            toggle.SetValue(PressedKey, true);
+            main.UpdateLayout();
+            Assert.True(toggle.IsPressed);
+            Assert.Equal(size, arrow.RenderSize);
+            Assert.Equal(0, Assert.IsType<SolidColorBrush>(surface.Background).Color.A);
             DialogUiTests.SaveOverviewPreview(main.DownloadRowsList, "PackageArrow-" + language);
+            toggle.SetValue(PressedKey, false);
             var peer = new ToggleButtonAutomationPeer(toggle);
             var action = Assert.IsAssignableFrom<IToggleProvider>(peer.GetPattern(PatternInterface.Toggle));
             action.Toggle();
-            await IdleAsync();
+            if (SystemParameters.ClientAreaAnimation) Assert.True(rotation.HasAnimatedProperties);
+            await UntilAsync(() => !rotation.HasAnimatedProperties);
             Assert.False(second.IsExpanded);
+            Assert.Same(rotation, arrow.RenderTransform);
             Assert.Equal(0, Assert.IsType<RotateTransform>(arrow.RenderTransform).Angle);
+            Assert.Equal(size, arrow.RenderSize);
+            Assert.Equal(center, arrow.TranslatePoint(new Point(size.Width / 2, size.Height / 2), toggle));
+            Assert.Equal(0, Assert.IsType<SolidColorBrush>(surface.Background).Color.A);
+            DialogUiTests.SaveOverviewPreview(main.DownloadRowsList, "PackageClosed-" + language);
             action.Toggle();
-            await IdleAsync();
+            if (SystemParameters.ClientAreaAnimation) Assert.True(rotation.HasAnimatedProperties);
+            await UntilAsync(() => !rotation.HasAnimatedProperties);
             Assert.True(second.IsExpanded);
+            Assert.Same(rotation, arrow.RenderTransform);
             Assert.Equal(90, Assert.IsType<RotateTransform>(arrow.RenderTransform).Angle);
+            Assert.Equal(size, arrow.RenderSize);
+            Assert.Equal(center, arrow.TranslatePoint(new Point(size.Width / 2, size.Height / 2), toggle));
+            action.Toggle();
+            action.Toggle();
+            await UntilAsync(() => !rotation.HasAnimatedProperties);
+            Assert.True(second.IsExpanded);
+            Assert.Equal(90, rotation.Angle);
+            Assert.Equal(size, arrow.RenderSize);
             toggle.SetValue(hover, false);
             Assert.Equal(PackageColor.Orange, second.MarkerColor);
             var previous = Marker(second).DisplayColor;

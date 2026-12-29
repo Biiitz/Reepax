@@ -25,6 +25,8 @@ internal static class RecoveryProcessWorker
             return await SingleInstanceIpcConcurrencyWorker.RunAsync(int.Parse(args[1]));
         if (args.Length == 3 && args[0] == "--window-flow-worker")
             return WindowDownloadFlowWorker.Run(args[1], args[2]);
+        if (args.Length == 3 && args[0] == "--taskbar-icon-worker")
+            return WindowDownloadFlowWorker.Run(args[1], args[2], taskbarOnly: true);
         if (args.Length == 3 && args[0] == "--column-menu-worker")
             return WindowDownloadFlowWorker.Run(args[1], args[2], columnsOnly: true);
         if (args.Length == 3 && args[0] == "--clipboard-window-worker")

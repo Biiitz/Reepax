@@ -28,7 +28,7 @@ internal static partial class WindowDownloadFlowWorker
 {
     internal static int Run(string root, string language, bool columnsOnly = false, bool clipboardOnly = false,
         bool filtersOnly = false, bool shortcutsOnly = false, string? packageRestartStage = null, string? powerSessionTarget = null,
-        string? par2ExitTarget = null, string? itemMenuInput = null, string? dropRoute = null)
+        string? par2ExitTarget = null, string? itemMenuInput = null, string? dropRoute = null, bool taskbarOnly = false)
     {
         int result = 1;
         var thread = new Thread(() =>
@@ -36,7 +36,7 @@ internal static partial class WindowDownloadFlowWorker
             var dispatcher = Dispatcher.CurrentDispatcher;
             dispatcher.BeginInvoke(new Action(async () =>
             {
-                try { await ExecuteAsync(root, language, columnsOnly, clipboardOnly, filtersOnly, shortcutsOnly, packageRestartStage, powerSessionTarget, par2ExitTarget, itemMenuInput, dropRoute).WaitAsync(TimeSpan.FromSeconds(75)); result = 0; }
+                try { await ExecuteAsync(root, language, columnsOnly, clipboardOnly, filtersOnly, shortcutsOnly, packageRestartStage, powerSessionTarget, par2ExitTarget, itemMenuInput, dropRoute, taskbarOnly).WaitAsync(TimeSpan.FromSeconds(75)); result = 0; }
                 catch (Exception error) { Console.Error.WriteLine(DiagnosticPrivacy.Sanitize(error.ToString())); }
                 finally { dispatcher.BeginInvokeShutdown(DispatcherPriority.Send); }
             }));
@@ -50,7 +50,7 @@ internal static partial class WindowDownloadFlowWorker
 
     private static async Task ExecuteAsync(string root, string language, bool columnsOnly, bool clipboardOnly,
         bool filtersOnly, bool shortcutsOnly, string? packageRestartStage, string? powerSessionTarget, string? par2ExitTarget,
-        string? itemMenuInput, string? dropRoute)
+        string? itemMenuInput, string? dropRoute, bool taskbarOnly)
     {
         root = Path.GetFullPath(root);
         if (!Path.GetFileName(root).StartsWith("WindowFlow_", StringComparison.Ordinal) ||
@@ -86,6 +86,12 @@ internal static partial class WindowDownloadFlowWorker
         app.Resources = (ResourceDictionary)XamlReader.Parse(resources.ToString());
         app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
         LocalizationService.Instance.CurrentLanguage = language;
+        if (taskbarOnly)
+        {
+            await CheckTaskbarIconAsync();
+            Console.WriteLine("Taskbar icon passed");
+            return;
+        }
         if (app is SessionEndingApp sessionApp)
         {
             RunPowerShutdown(sessionApp, settings.DefaultDownloadDirectory, powerSessionTarget!);

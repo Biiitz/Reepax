@@ -14,6 +14,8 @@ public static class ControlMotion
         "PressFeedback", typeof(bool), typeof(ControlMotion), new PropertyMetadata(false, OnPressFeedbackChanged));
     public static readonly DependencyProperty IsExpandedProperty = DependencyProperty.RegisterAttached(
         "IsExpanded", typeof(bool?), typeof(ControlMotion), new PropertyMetadata(null, OnExpandedChanged));
+    public static readonly DependencyProperty IsPackageExpandedProperty = DependencyProperty.RegisterAttached(
+        "IsPackageExpanded", typeof(bool?), typeof(ControlMotion), new PropertyMetadata(null, OnExpandedChanged));
     public static readonly DependencyProperty SortDirectionProperty = DependencyProperty.RegisterAttached(
         "SortDirection", typeof(ListSortDirection?), typeof(ControlMotion), new PropertyMetadata(null, OnSortDirectionChanged));
     private static readonly DependencyProperty StateProperty = DependencyProperty.RegisterAttached("State", typeof(PressState), typeof(ControlMotion));
@@ -23,6 +25,8 @@ public static class ControlMotion
     public static void SetPressFeedback(DependencyObject element, bool value) => element.SetValue(PressFeedbackProperty, value);
     public static bool? GetIsExpanded(DependencyObject element) => (bool?)element.GetValue(IsExpandedProperty);
     public static void SetIsExpanded(DependencyObject element, bool? value) => element.SetValue(IsExpandedProperty, value);
+    public static bool? GetIsPackageExpanded(DependencyObject element) => (bool?)element.GetValue(IsPackageExpandedProperty);
+    public static void SetIsPackageExpanded(DependencyObject element, bool? value) => element.SetValue(IsPackageExpandedProperty, value);
     public static ListSortDirection? GetSortDirection(DependencyObject element) => (ListSortDirection?)element.GetValue(SortDirectionProperty);
     public static void SetSortDirection(DependencyObject element, ListSortDirection? value) => element.SetValue(SortDirectionProperty, value);
 
@@ -133,32 +137,39 @@ public static class ControlMotion
     private sealed class RotationState
     {
         internal readonly RotateTransform Transform = new();
+        internal double Target;
         internal int Version;
     }
 
     private static void OnExpandedChanged(DependencyObject element, DependencyPropertyChangedEventArgs args)
     {
         if (element is not FrameworkElement icon) return;
+        bool package = args.Property == IsPackageExpandedProperty;
         if (icon.GetValue(RotationProperty) is not RotationState state)
         {
             state = new RotationState();
             icon.SetValue(RotationProperty, state);
-            icon.RenderTransform = new TransformGroup { Children = { icon.RenderTransform, state.Transform } };
+            icon.RenderTransform = package ? state.Transform : new TransformGroup { Children = { icon.RenderTransform, state.Transform } };
             icon.RenderTransformOrigin = new Point(0.5, 0.5);
             var ownedState = state;
             icon.Unloaded += (_, _) =>
             {
                 ownedState.Version++;
                 ownedState.Transform.BeginAnimation(RotateTransform.AngleProperty, null);
-                ownedState.Transform.Angle = GetIsExpanded(icon) is true ? 180 : 0;
+                ownedState.Transform.Angle = ownedState.Target;
             };
         }
+        Rotate(state, args.NewValue is true ? (package ? 90 : 180) : 0, icon.IsLoaded);
+    }
+
+    private static void Rotate(RotationState state, double target, bool animate)
+    {
         var rotation = state.Transform;
+        state.Target = target;
         int version = ++state.Version;
-        double target = args.NewValue is true ? 180 : 0;
         double current = rotation.Angle;
         rotation.BeginAnimation(RotateTransform.AngleProperty, null);
-        if (!icon.IsLoaded || !SystemParameters.ClientAreaAnimation || Math.Abs(current - target) < 0.001)
+        if (!animate || !SystemParameters.ClientAreaAnimation || Math.Abs(current - target) < 0.001)
         {
             rotation.Angle = target;
             return;

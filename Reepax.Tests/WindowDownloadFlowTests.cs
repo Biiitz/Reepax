@@ -10,6 +10,12 @@ namespace Reepax.Tests;
 public sealed class WindowDownloadFlowTests
 {
     [Theory]
+    [InlineData("de")]
+    [InlineData("en")]
+    public async Task MainWindow_ShowsTaskbarIconBeforeAndAfterTrayRestore(string language)
+        => await RunWindowWorkerAsync(language, "--taskbar-icon-worker", "Taskbar icon passed");
+
+    [Theory]
     [InlineData("en")]
     [InlineData("de")]
     public async Task MainWindow_AddStartBrowserDownloadAndExtract_PreservesOriginalBytes(string language)
