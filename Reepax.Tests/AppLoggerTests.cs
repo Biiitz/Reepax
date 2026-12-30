@@ -272,8 +272,10 @@ public class AppLoggerTests : IDisposable
         {
             SettingsService.AppDataDirectoryOverride = _testLogsDirectory;
             AppLogger.LogsDirectory = SettingsService.LogsDirectory;
-            Directory.CreateDirectory(AppLogger.LogsDirectory);
-            using (var locked = new FileStream(AppLogger.GetCurrentLogFilePath(), FileMode.Create, FileAccess.Write, FileShare.None))
+            AppLogger.Info("Before lock");
+            AppLogger.Flush();
+            Assert.Contains("Before lock", File.ReadAllText(AppLogger.GetCurrentLogFilePath()));
+            using (var locked = new FileStream(AppLogger.GetCurrentLogFilePath(), FileMode.Open, FileAccess.Write, FileShare.None))
             {
                 for (int i = 0; i < 250; i++) AppLogger.Info("Queued diagnostic entry");
                 AppLogger.IsLoggingEnabled = false;

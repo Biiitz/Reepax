@@ -66,6 +66,12 @@ internal static class RelocationFileAccess
     {
         var handle = CreateFileW(NativePath(path), GenericRead | GenericWrite, FileShare.Read,
             0, OpenExisting, OpenReparsePoint, 0);
+        if (handle.IsInvalid)
+        {
+            int error = Marshal.GetLastWin32Error();
+            handle.Dispose();
+            throw Failure("The file could not be opened for updating.", error);
+        }
         try { return new FileStream(handle, FileAccess.ReadWrite); }
         catch { handle.Dispose(); throw; }
     }

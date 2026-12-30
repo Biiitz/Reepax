@@ -134,7 +134,12 @@ public static class AppLogger
                     }
                     if (item.Cleanup != null && !IsLoggingEnabled)
                     {
-                        try { item.Cleanup(); } catch { }
+                        try
+                        {
+                            using var lease = await PackagePathOperationGate.Instance.EnterAsync().ConfigureAwait(false);
+                            if (!IsLoggingEnabled) item.Cleanup();
+                        }
+                        catch { }
                     }
                     if (item.FlushTcs != null) pendingFlushTcs.Add(item.FlushTcs);
                     continue;
@@ -180,27 +185,12 @@ public static class AppLogger
 
     private static async Task WriteWithRetryAsync(string filePath, string content, int maxRetries = 4)
     {
-        var dir = Path.GetDirectoryName(filePath);
-        if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-        {
-            try { Directory.CreateDirectory(dir); } catch { }
-        }
-
         for (int attempt = 0; attempt < maxRetries; attempt++)
         {
             try
             {
-                using var stream = new FileStream(
-                    filePath,
-                    FileMode.Append,
-                    FileAccess.Write,
-                    FileShare.ReadWrite,
-                    bufferSize: 4096,
-                    useAsync: true);
-                using var writer = new StreamWriter(stream, Encoding.UTF8);
-                await writer.WriteAsync(content).ConfigureAwait(false);
-                await writer.FlushAsync().ConfigureAwait(false);
-                return;
+                if (DiagnosticLogFile.Append(filePath, content, flushToDisk: false)) return;
+                break;
             }
             catch (Exception ex) when (attempt < maxRetries - 1 && (ex is IOException or UnauthorizedAccessException))
             {
@@ -218,16 +208,7 @@ public static class AppLogger
         try
         {
             var fallbackPath = Path.Combine(Path.GetDirectoryName(filePath)!, "reepax_fallback_" + DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + ".log");
-            using var stream = new FileStream(
-                fallbackPath,
-                FileMode.Append,
-                FileAccess.Write,
-                FileShare.ReadWrite,
-                bufferSize: 4096,
-                useAsync: true);
-            using var writer = new StreamWriter(stream, Encoding.UTF8);
-            await writer.WriteAsync(content).ConfigureAwait(false);
-            await writer.FlushAsync().ConfigureAwait(false);
+            DiagnosticLogFile.Append(fallbackPath, content, flushToDisk: false);
         }
         catch
         {

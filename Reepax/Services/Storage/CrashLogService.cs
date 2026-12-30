@@ -144,7 +144,7 @@ public static class CrashLogService
         return footer.SequenceEqual(EmergencyFooter);
     }
 
-    private static bool HasLinkedDirectory(DirectoryInfo directory)
+    internal static bool HasLinkedDirectory(DirectoryInfo directory)
     {
         if (directory.Parent is { } parent && HasLinkedDirectory(parent)) return true;
         try { return (File.GetAttributes(directory.FullName) & FileAttributes.ReparsePoint) != 0; }
@@ -172,7 +172,7 @@ public static class CrashLogService
         catch { return false; }
     }
 
-    internal static void CleanupEmergencyLogs(string[] paths, string appDataDirectory)
+    internal static void CleanupEmergencyLogs(string[] paths, string appDataDirectory, Func<string, bool> isReserved)
     {
         lock (_fileLock)
         {
@@ -180,7 +180,7 @@ public static class CrashLogService
             {
                 try
                 {
-                    if (HasLinkedDirectory(new DirectoryInfo(Path.GetDirectoryName(path)!)) || !File.Exists(path)) continue;
+                    if (HasLinkedDirectory(new DirectoryInfo(Path.GetDirectoryName(path)!)) || !File.Exists(path) || isReserved(path)) continue;
                     // Delete the verified file by handle, never a later replacement at the same path.
                     using var file = RelocationFileAccess.OpenSource(path);
                     if (file.CanDelete && CheckOrMarkEmergencyLog(file.Stream, appDataDirectory, creating: false))
@@ -240,22 +240,8 @@ public static class CrashLogService
         try
         {
             content = DiagnosticPrivacy.Sanitize(content);
-            var dir = Path.GetDirectoryName(filePath);
-            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-            {
-                Directory.CreateDirectory(dir);
-            }
-
             lock (_fileLock)
-            {
-                using var fileStream = new FileStream(filePath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
-                using var writer = new StreamWriter(fileStream, Encoding.UTF8);
-                writer.Write(content);
-                writer.Flush();
-                fileStream.Flush(flushToDisk: true);
-            }
-
-            return true;
+                return DiagnosticLogFile.Append(filePath, content, flushToDisk: true);
         }
         catch
         {

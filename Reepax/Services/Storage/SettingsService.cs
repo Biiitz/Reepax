@@ -60,18 +60,11 @@ public partial class SettingsService
             _isCustomPath = false;
             try
             {
-                MigrateFromRoamingIfNeeded();
+                if (AppDataDirectoryOverride == null) MigrateFromRoamingIfNeeded();
 
                 Directory.CreateDirectory(AppDataDirectory);
                 Directory.CreateDirectory(IconsDirectory);
                 Directory.CreateDirectory(WebView2Directory);
-
-                // Clean up unused legacy Temp folder if present
-                var legacyTemp = Path.Combine(AppDataDirectory, "Temp");
-                if (Directory.Exists(legacyTemp))
-                {
-                    try { Directory.Delete(legacyTemp, true); } catch { }
-                }
             }
             catch (Exception ex)
             {
@@ -250,31 +243,37 @@ public partial class SettingsService
     /// Removes rotating logs and crash log files from disk when file logging is disabled.
     /// </summary>
     public static void CleanupLogFiles()
-        => CleanupLogFiles(LogsDirectory, AppDataDirectory, CrashLogService.ResolveEmergencyLogPaths());
+    {
+        if (!PackagePathOperationGate.Instance.TryEnter(out var lease))
+        {
+            AppLogger.CleanupDisabledLogs();
+            return;
+        }
+        using (lease) CleanupLogFiles(LogsDirectory, AppDataDirectory, CrashLogService.ResolveEmergencyLogPaths());
+    }
 
     internal static void CleanupLogFiles(string logsDirectory, string appDataDirectory, string[] emergencyLogPaths)
     {
-        // Wait for in-flight crash writes before removing either regular target.
-        CrashLogService.CleanupEmergencyLogs(emergencyLogPaths, appDataDirectory);
-
         try
         {
-            if (Directory.Exists(logsDirectory))
-            {
-                Directory.Delete(logsDirectory, true);
-            }
-        }
-        catch { }
+            var reserved = new Lazy<HashSet<string>>(() => DownloadPersistenceService.GetLogCleanupExclusions(appDataDirectory));
+            bool IsReserved(string path) => reserved.Value.Contains(path);
+            CrashLogService.CleanupEmergencyLogs(emergencyLogPaths, appDataDirectory, IsReserved);
+            var crash = Path.Combine(appDataDirectory, "crash.log");
+            if (File.Exists(crash)) DiagnosticLogFile.TryDelete(crash, IsReserved);
 
-        try
-        {
-            var appDataCrashLog = Path.Combine(appDataDirectory, "crash.log");
-            if (File.Exists(appDataCrashLog))
+            var logs = new DirectoryInfo(logsDirectory);
+            if (!logs.Exists || CrashLogService.HasLinkedDirectory(logs)) return;
+            bool removed = false;
+            foreach (var file in logs.EnumerateFiles("*.log", SearchOption.TopDirectoryOnly))
             {
-                File.Delete(appDataCrashLog);
+                if (DiagnosticLogFile.IsLogName(file.Name))
+                    removed |= DiagnosticLogFile.TryDelete(file.FullName, IsReserved);
             }
+            if (removed && !IsReserved(logs.FullName) && !CrashLogService.HasLinkedDirectory(logs))
+                logs.Delete(recursive: false);
         }
-        catch { }
+        catch { } // Preserve unavailable profiles and nonempty directories.
     }
 
     /// <summary>

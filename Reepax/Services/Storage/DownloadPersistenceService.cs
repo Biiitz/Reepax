@@ -139,6 +139,53 @@ public class DownloadPersistenceService : IDisposable
     public bool HasHistoryLoadFailed => _hasHistoryLoadFailed;
     internal bool IsDirty => _isDirty;
 
+    internal static HashSet<string> GetLogCleanupExclusions(string appDataDirectory)
+    {
+        var packages = Download.QueueManager.IsInitialized ? Download.QueueManager.Instance.Packages.ToArray() : [];
+        var paths = PackageImportTargets.GetOccupiedPaths(packages);
+        void Protect(string? path)
+        {
+            if (!string.IsNullOrWhiteSpace(path)) paths.Add(Path.GetFullPath(path));
+        }
+        foreach (var package in packages)
+        {
+            Protect(package.SaveDirectory);
+            Protect(package.ExtractionDirectory);
+            foreach (var file in package.ExtractedFiles) Protect(file.Path);
+            foreach (var file in package.PendingArchiveCleanup?.Files ?? []) Protect(file.Path);
+        }
+
+        // Settings load before the queue. Read only the saved data, without restoring or repairing packages.
+        foreach (string name in new[] { "downloads.json", "history.json" })
+        {
+            string path = Path.Combine(appDataDirectory, name);
+            string raw;
+            try { raw = File.ReadAllText(path); }
+            catch (FileNotFoundException)
+            {
+                try { raw = File.ReadAllText(path + ".bak"); }
+                catch (FileNotFoundException) { continue; }
+            }
+            string json = SecureAppDataStorage.DecryptString(raw);
+            var saved = JsonSerializer.Deserialize<List<DownloadPackageDto>>(json, _jsonOptions)
+                ?? throw new InvalidDataException();
+            foreach (var package in saved)
+            {
+                Protect(package.SaveDirectory);
+                Protect(package.ExtractionDirectory);
+                foreach (var file in package.ExtractedFiles ?? []) Protect(file.Path);
+                foreach (var file in package.PendingArchiveCleanup?.Files ?? []) Protect(file.Path);
+                foreach (var item in package.Items)
+                {
+                    if (!string.IsNullOrWhiteSpace(item.SaveFilePath))
+                        Protect(Path.Combine(package.SaveDirectory, item.SaveFilePath));
+                    Protect(Path.Combine(package.SaveDirectory, item.FileName));
+                }
+            }
+        }
+        return paths;
+    }
+
     public static event Action<string>? OnPersistenceWarning;
 
     /// <summary>

@@ -1,6 +1,8 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using Reepax.Models;
+using Reepax.Services.Extractor;
 using Reepax.Services.Storage;
 using Reepax.ViewModels;
 using Xunit;
@@ -363,20 +365,311 @@ public class CrashLogServiceTests : IDisposable
     }
 
     [Fact]
+    public void Startup_PreservesLegacyTempPackageAndItsPartialFiles()
+    {
+        var package = CreateSharedPackage("Temp");
+        var files = WritePackageFiles(package);
+        ReloadWithLoggingDisabled();
+        AssertUnchanged(files);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SharedLogDirectory_RemovesOnlyOwnedLogsOnStartupOrDisable(bool startup)
+    {
+        var package = CreateSharedPackage("logs");
+        var files = WritePackageFiles(package);
+        var model = new MainViewModel(readWindowsAutostart: () => false);
+        model.Packages.Add(package);
+        try
+        {
+            var owned = WriteRegularLogs();
+            string nested = Directory.CreateDirectory(Path.Combine(package.SaveDirectory, "foreign")).FullName;
+            foreach (string name in new[] { "export.json", "reepax_test.log", "reepax_2024-01-02.log",
+                "reepax_fallback_2024-01-02.log", "crash.log.bak", Path.Combine(nested, "crash.log") })
+            {
+                string path = Path.Combine(package.SaveDirectory, name);
+                File.WriteAllBytes(path, File.ReadAllBytes(owned[0]));
+                files.Add(path, File.ReadAllBytes(path));
+            }
+
+            if (startup) ReloadWithLoggingDisabled();
+            else
+            {
+                model.EnableFileLogging = false;
+                AppLogger.Flush();
+            }
+            Assert.All(owned, path => Assert.False(File.Exists(path), path));
+            AssertUnchanged(files);
+            ReloadWithLoggingDisabled();
+            AssertUnchanged(files);
+        }
+        finally { model.Packages.Remove(package); }
+    }
+
+    [Theory]
+    [InlineData("live")]
+    [InlineData("downloads")]
+    [InlineData("backup")]
+    [InlineData("history")]
+    [InlineData("extracted")]
+    public void Cleanup_ProtectsLogPathsClaimedBySavedOrLiveDownloads(string source)
+    {
+        var package = CreateSharedPackage("logs");
+        var logs = WriteRegularLogs();
+        var item = Assert.Single(package.Items);
+        if (source == "extracted") package.RecordExtractedFiles([ExtractedPackageFile.Capture(logs[0])]);
+        else
+        {
+            item.FileName = Path.GetFileName(logs[0]);
+            item.SaveFilePath = logs[0];
+        }
+        var bytes = File.ReadAllBytes(logs[0]);
+        var model = new MainViewModel(readWindowsAutostart: () => false);
+        bool saved = source != "live";
+        if (saved)
+        {
+            string path = Path.Combine(_testTempDir, "downloads.json");
+            using var storage = new DownloadPersistenceService(path);
+            if (source == "history") storage.SaveHistory([package], sync: true);
+            else storage.SaveDownloads([package], sync: true);
+            if (source == "backup") File.Move(path, path + ".bak");
+            var restored = Assert.Single(source == "history" ? storage.LoadHistory() : storage.LoadDownloads());
+            if (source == "extracted") Assert.Equal(logs[0], Assert.Single(restored.ExtractedFiles).Path);
+            else Assert.Equal(logs[0], Assert.Single(restored.Items).SaveFilePath);
+        }
+        else model.Packages.Add(package);
+        try
+        {
+            if (saved) ReloadWithLoggingDisabled();
+            else
+            {
+                model.EnableFileLogging = false;
+                AppLogger.Flush();
+            }
+            Assert.Equal(bytes, File.ReadAllBytes(logs[0]));
+            Assert.All(logs.Skip(1), path => Assert.False(File.Exists(path), path));
+        }
+        finally { model.Packages.Remove(package); }
+    }
+
+    [Fact]
+    public void UnmarkedLogs_AreNeitherExtendedNorDeleted()
+    {
+        var logs = Directory.CreateDirectory(SettingsService.LogsDirectory).FullName;
+        var daily = AppLogger.GetCurrentLogFilePath();
+        var files = new Dictionary<string, byte[]>
+        {
+            [daily] = [],
+            [Path.Combine(logs, "reepax_test.log")] = "Test log entry"u8.ToArray(),
+            [Path.Combine(logs, "crash.log")] = "Test crash entry"u8.ToArray(),
+            [Path.Combine(_testTempDir, "crash.log")] = "Test crash entry"u8.ToArray()
+        };
+        foreach (var file in files) File.WriteAllBytes(file.Key, file.Value);
+        AppLogger.IsLoggingEnabled = true;
+        var emergency = Assert.Single(CrashLogService.LogCrash("Example", new Exception("Test failure")).SavedPaths);
+        AppLogger.Flush();
+        string fallback = Assert.Single(Directory.GetFiles(logs, "reepax_fallback_*.log"));
+        Assert.Contains("Test failure", File.ReadAllText(fallback));
+        AssertUnchanged(files);
+        ReloadWithLoggingDisabled();
+        Assert.False(File.Exists(fallback));
+        Assert.False(File.Exists(emergency));
+        AssertUnchanged(files);
+    }
+
+    [Fact]
+    public void ReusedLogName_PreservesInPlaceChangesEvenWhenLoggingResumes()
+    {
+        AppLogger.IsLoggingEnabled = true;
+        AppLogger.Info("Initial diagnostic");
+        AppLogger.Flush();
+        string path = AppLogger.GetCurrentLogFilePath();
+        byte[] replacement = File.ReadAllBytes(path);
+        replacement[10] ^= 1;
+        using (var stream = File.OpenWrite(path)) stream.Write(replacement);
+        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(-2));
+        AppLogger.Info("Later diagnostic");
+        AppLogger.Flush();
+        Assert.Equal(replacement, File.ReadAllBytes(path));
+        var fallback = Assert.Single(Directory.GetFiles(SettingsService.LogsDirectory, "reepax_fallback_*.log"));
+        Assert.Contains("Later diagnostic", File.ReadAllText(fallback));
+        ReloadWithLoggingDisabled();
+        Assert.Equal(replacement, File.ReadAllBytes(path));
+        Assert.False(File.Exists(fallback));
+    }
+
+    [Fact]
+    public void Cleanup_UnavailableDownloadsAndLockedLogsAreRetriedOnStartup()
+    {
+        var logs = WriteRegularLogs();
+        var original = logs.ToDictionary(path => path, File.ReadAllBytes);
+        var downloads = Path.Combine(_testTempDir, "downloads.json");
+        File.WriteAllText(downloads, SecureAppDataStorage.EncryptString("[]"));
+        using (File.Open(downloads, FileMode.Open, FileAccess.Read, FileShare.None))
+            ReloadWithLoggingDisabled();
+        AssertUnchanged(original);
+        using (File.Open(logs[0], FileMode.Open, FileAccess.Read, FileShare.None))
+            ReloadWithLoggingDisabled();
+        Assert.All(logs.Skip(1), path => Assert.False(File.Exists(path), path));
+        Assert.Equal(original[logs[0]], File.ReadAllBytes(logs[0]));
+        ReloadWithLoggingDisabled();
+        Assert.False(File.Exists(logs[0]));
+    }
+
+    [Fact]
+    public async Task DisableDuringPathChange_UsesTheCommittedDownloadPath()
+    {
+        var model = new MainViewModel(readWindowsAutostart: () => false);
+        var package = CreateSharedPackage("logs");
+        model.Packages.Add(package);
+        try
+        {
+            var logs = WriteRegularLogs();
+            var original = File.ReadAllBytes(logs[0]);
+            using (await PackagePathOperationGate.Instance.EnterAsync())
+            {
+                model.EnableFileLogging = false;
+                var item = Assert.Single(package.Items);
+                item.FileName = Path.GetFileName(logs[0]);
+                item.SaveFilePath = logs[0];
+            }
+            AppLogger.Flush();
+            Assert.Equal(original, File.ReadAllBytes(logs[0]));
+            Assert.All(logs.Skip(1), path => Assert.False(File.Exists(path), path));
+        }
+        finally { model.Packages.Remove(package); }
+    }
+
+    [Fact]
+    public void Cleanup_PreservesReplacementsMixedLogsAndUnmarkedCrashFiles()
+    {
+        var logs = WriteRegularLogs();
+        var bytes = File.ReadAllBytes(logs[0]);
+        File.Move(logs[0], logs[0] + ".original");
+        File.WriteAllBytes(logs[0], bytes);
+        File.AppendAllText(logs[1], "unrelated content");
+        foreach (var path in logs.Skip(2))
+        {
+            var time = File.GetLastWriteTimeUtc(path);
+            using (var stream = File.OpenWrite(path)) stream.Write("Test crash entry"u8);
+            File.SetLastWriteTimeUtc(path, time);
+        }
+        var files = logs.ToDictionary(p => p, File.ReadAllBytes);
+        files.Add(logs[0] + ".original", bytes);
+        ReloadWithLoggingDisabled();
+        AssertUnchanged(files);
+    }
+
+    [Theory]
+    [InlineData("Temp")]
+    [InlineData("logs")]
+    [InlineData("hardlink")]
+    public void Cleanup_PreservesDirectoryLinksAndMultiplyLinkedLogs(string kind)
+    {
+        var logs = WriteRegularLogs();
+        string target = Path.Combine(_testTempDir, "target");
+        string link;
+        if (kind == "hardlink")
+        {
+            link = logs[0];
+            Assert.True(RelocationFileAccess.TryCreateHardLink(link, target));
+        }
+        else
+        {
+            link = Path.Combine(_testTempDir, kind);
+            if (kind == "logs") Directory.Move(link, target);
+            else Directory.CreateDirectory(target);
+            using var process = Process.Start(new ProcessStartInfo("cmd.exe", $"/d /c mklink /J {kind} target")
+            {
+                WorkingDirectory = _testTempDir, UseShellExecute = false, CreateNoWindow = true
+            })!;
+            Assert.True(process.WaitForExit(5000));
+            Assert.Equal(0, process.ExitCode);
+            target = Path.Combine(target, "crash.log");
+            if (kind == "Temp") File.WriteAllBytes(target, [3, 5, 7]);
+        }
+        var original = File.ReadAllBytes(target);
+        ReloadWithLoggingDisabled();
+        if (kind == "hardlink") Assert.Equal(original, File.ReadAllBytes(link));
+        else Assert.True(File.GetAttributes(link).HasFlag(FileAttributes.ReparsePoint));
+        Assert.Equal(original, File.ReadAllBytes(target));
+    }
+
+    private DownloadPackage CreateSharedPackage(string name)
+    {
+        var directory = PackageImportTargets.ResolveDownloadDirectory(_testTempDir, "");
+        var link = new ExtractedLink { Url = "https://example.invalid/probe.bin", RawFileName = "probe.bin" };
+        var package = Assert.Single(PackageGrouper.GroupLinksIntoPackages([link], directory, name));
+        Assert.Equal(Path.Combine(_testTempDir, name), package.SaveDirectory);
+        Assert.True(PackageImportTargets.CanReservePackageDirectory(package.SaveDirectory));
+        Directory.CreateDirectory(package.SaveDirectory);
+        return package;
+    }
+
+    private static Dictionary<string, byte[]> WritePackageFiles(DownloadPackage package)
+    {
+        var item = Assert.Single(package.Items);
+        string path = Path.Combine(package.SaveDirectory, "probe.bin");
+        Assert.Equal(path, item.SaveFilePath);
+        item.Status = DownloadStatus.Completed;
+        File.WriteAllBytes(path, [0, 3, 5, 255]);
+        ArchiveCleanupSafetyTests.WriteDownloadSidecars(item);
+        return PackageImportTargets.ReservedPaths(path).ToDictionary(p => p, File.ReadAllBytes);
+    }
+
+    private static void AssertUnchanged(Dictionary<string, byte[]> files) =>
+        Assert.All(files, file => Assert.Equal(file.Value, File.ReadAllBytes(file.Key)));
+
+    private static string[] WriteRegularLogs()
+    {
+        AppLogger.IsLoggingEnabled = true;
+        AppLogger.Info("Daily diagnostic");
+        AppLogger.Flush();
+        string daily = AppLogger.GetCurrentLogFilePath();
+        using (File.Open(daily, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            AppLogger.Info("Fallback diagnostic");
+            AppLogger.Flush();
+        }
+        string fallback = Assert.Single(Directory.GetFiles(SettingsService.LogsDirectory, "reepax_fallback_*.log"));
+        Assert.Contains("Fallback diagnostic", File.ReadAllText(fallback));
+        var crash = CrashLogService.LogCrash("Example", new Exception("Test failure"));
+        AppLogger.Flush();
+        Assert.Equal(2, crash.SavedPaths.Count);
+        return [daily, fallback, .. crash.SavedPaths];
+    }
+
+    private void ReloadWithLoggingDisabled()
+    {
+        var settings = Path.Combine(_testTempDir, "settings.json");
+        File.WriteAllText(settings, SecureAppDataStorage.EncryptString("""{"EnableFileLogging":false}"""));
+        bool previous = DownloadPersistenceService.IsTestEnvironment;
+        try
+        {
+            DownloadPersistenceService.IsTestEnvironment = false;
+            Assert.False(new SettingsService().HasSettingsLoadFailed);
+            Assert.False(AppLogger.IsLoggingEnabled);
+        }
+        finally { DownloadPersistenceService.IsTestEnvironment = previous; }
+    }
+
+    [Fact]
     public void CleanupLogFiles_RemovesLogsDirectoryAndCrashLog()
     {
         var dummyLogDir = SettingsService.LogsDirectory;
-        Directory.CreateDirectory(dummyLogDir);
-        File.WriteAllText(Path.Combine(dummyLogDir, "reepax_test.log"), "Test log entry");
-
+        var owned = WriteRegularLogs();
+        AppLogger.IsLoggingEnabled = false;
         var dummyCrashLog = Path.Combine(SettingsService.AppDataDirectory, "crash.log");
-        File.WriteAllText(dummyCrashLog, "Test crash entry");
 
         Assert.True(Directory.Exists(dummyLogDir));
         Assert.True(File.Exists(dummyCrashLog));
+        Assert.All(owned, path => Assert.True(File.Exists(path), path));
 
         SettingsService.CleanupLogFiles();
 
+        Assert.All(owned, path => Assert.False(File.Exists(path), path));
         Assert.False(Directory.Exists(dummyLogDir), "Logs directory must be removed by CleanupLogFiles().");
         Assert.False(File.Exists(dummyCrashLog), "crash.log must be removed by CleanupLogFiles().");
     }
