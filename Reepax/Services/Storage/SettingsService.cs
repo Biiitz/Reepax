@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading;
 using Reepax.Models;
 
@@ -112,7 +113,7 @@ public partial class SettingsService
                     if (!string.IsNullOrWhiteSpace(raw))
                     {
                         var json = SecureAppDataStorage.DecryptString(raw);
-                        var loaded = JsonSerializer.Deserialize<AppSettings>(json);
+                        var loaded = DeserializeSettings(json);
                         if (loaded != null)
                         {
                             loaded.ColumnOrder = AppSettings.SanitizeColumnOrder(loaded.ColumnOrder);
@@ -146,7 +147,7 @@ public partial class SettingsService
                     if (!string.IsNullOrWhiteSpace(backupRaw))
                     {
                         var backupJson = SecureAppDataStorage.DecryptString(backupRaw);
-                        var loadedFromBackup = JsonSerializer.Deserialize<AppSettings>(backupJson);
+                        var loadedFromBackup = DeserializeSettings(backupJson);
                         if (loadedFromBackup != null)
                         {
                             loadedFromBackup.ColumnOrder = AppSettings.SanitizeColumnOrder(loadedFromBackup.ColumnOrder);
@@ -207,6 +208,42 @@ public partial class SettingsService
         {
             CleanupLogFiles();
         }
+    }
+
+    private static AppSettings? DeserializeSettings(string json)
+    {
+        var settings = JsonSerializer.Deserialize<AppSettings>(json);
+        if (settings is not ({ ColWidthName: 340, ColWidthStatus: 160 } or { ColumnOrder.Count: 12, ColWidthStatus: 95 }))
+            return settings;
+
+        // The first layout predates ordering. The second predates accent settings and Duration.
+        // Once accent settings existed, a user-selected 95 was indistinguishable from the old default.
+        var root = JsonNode.Parse(json)!.AsObject();
+        if (root.ContainsKey(nameof(AppSettings.ColWidthDuration)) ||
+            root.ContainsKey(nameof(AppSettings.ShowColDuration)) ||
+            root.ContainsKey(nameof(AppSettings.AccentColorHex)))
+            return settings;
+
+        bool wide = settings.ColWidthStatus == 160;
+        string[] columns = ["Name", "Hoster", "SavePath", "Size", "Progress", "Speed", "Eta", "Status",
+                            "AddedDate", "CompletedDate", "Checksum", "Actions"];
+        if (wide ? root.ContainsKey(nameof(AppSettings.ColumnOrder)) : !settings.ColumnOrder.SequenceEqual(columns))
+            return settings;
+
+        int[] widths = wide ? [340, 120, 180, 95, 180, 105, 85, 160, 130, 130, 110, 135]
+                            : [220, 75, 140, 75, 110, 80, 65, 95, 95, 95, 90, 95];
+        for (int i = 0; i < columns.Length; i++)
+        {
+            string column = columns[i];
+            bool visible = column is not ("SavePath" or "AddedDate" or "CompletedDate" or "Checksum");
+            if (root["ColWidth" + column]?.GetValue<double>() != widths[i] ||
+                root["ShowCol" + column]?.GetValue<bool>() != visible)
+                return settings;
+        }
+
+        // Omit only the legacy widths so the normal property initializers supply today's defaults.
+        foreach (string column in columns) root.Remove("ColWidth" + column);
+        return root.Deserialize<AppSettings>();
     }
 
     /// <summary>

@@ -316,50 +316,28 @@ public partial class MainViewModel : ObservableObject
         Overview = new DownloadOverviewViewModel(_settingsService, () => Packages, () => RootPackages);
         var settings = _settingsService.Settings;
 
-        // Migrate/sanitize old legacy bloated defaults (from earlier versions) so all columns fit cleanly without overflow
-        if (settings.ColWidthSavePath >= 160 && (settings.ColWidthChecksum >= 100 || settings.ColWidthActions >= 110))
+        bool repairedWidth = false;
+        double RestoreWidth(double width, double fallback)
         {
-            settings.ColWidthName = DefaultColWidthName;
-            settings.ColWidthHoster = DefaultColWidthHoster;
-            settings.ColWidthSavePath = DefaultColWidthSavePath;
-            settings.ColWidthSize = DefaultColWidthSize;
-            settings.ColWidthProgress = DefaultColWidthProgress;
-            settings.ColWidthSpeed = DefaultColWidthSpeed;
-            settings.ColWidthEta = DefaultColWidthEta;
-            settings.ColWidthStatus = DefaultColWidthStatus;
-            settings.ColWidthAddedDate = DefaultColWidthAddedDate;
-            settings.ColWidthCompletedDate = DefaultColWidthCompletedDate;
-            settings.ColWidthChecksum = DefaultColWidthChecksum;
-            settings.ColWidthActions = DefaultColWidthActions;
-            _settingsService.SaveSettings();
+            if (double.IsFinite(width) && width > 0) return width;
+            repairedWidth = true;
+            return fallback;
         }
 
-        // Migrate status column width if it is at the old narrow default of 95 or uninitialized
-        if (settings.ColWidthStatus <= 0 || Math.Abs(settings.ColWidthStatus - 95.0) < 0.01)
-        {
-            settings.ColWidthStatus = DefaultColWidthStatus;
-            _settingsService.SaveSettings();
-        }
-
-        if (settings.ColWidthDuration <= 0)
-        {
-            settings.ColWidthDuration = DefaultColWidthDuration;
-            _settingsService.SaveSettings();
-        }
-
-        ColWidthName = settings.ColWidthName;
-        ColWidthHoster = settings.ColWidthHoster;
-        ColWidthSavePath = settings.ColWidthSavePath;
-        ColWidthSize = settings.ColWidthSize;
-        ColWidthProgress = settings.ColWidthProgress;
-        ColWidthSpeed = settings.ColWidthSpeed;
-        ColWidthEta = settings.ColWidthEta;
-        ColWidthStatus = settings.ColWidthStatus;
-        ColWidthDuration = settings.ColWidthDuration;
-        ColWidthAddedDate = settings.ColWidthAddedDate;
-        ColWidthCompletedDate = settings.ColWidthCompletedDate;
-        ColWidthChecksum = settings.ColWidthChecksum;
-        ColWidthActions = settings.ColWidthActions;
+        ColWidthName = settings.ColWidthName = RestoreWidth(settings.ColWidthName, DefaultColWidthName);
+        ColWidthHoster = settings.ColWidthHoster = RestoreWidth(settings.ColWidthHoster, DefaultColWidthHoster);
+        ColWidthSavePath = settings.ColWidthSavePath = RestoreWidth(settings.ColWidthSavePath, DefaultColWidthSavePath);
+        ColWidthSize = settings.ColWidthSize = RestoreWidth(settings.ColWidthSize, DefaultColWidthSize);
+        ColWidthProgress = settings.ColWidthProgress = RestoreWidth(settings.ColWidthProgress, DefaultColWidthProgress);
+        ColWidthSpeed = settings.ColWidthSpeed = RestoreWidth(settings.ColWidthSpeed, DefaultColWidthSpeed);
+        ColWidthEta = settings.ColWidthEta = RestoreWidth(settings.ColWidthEta, DefaultColWidthEta);
+        ColWidthStatus = settings.ColWidthStatus = RestoreWidth(settings.ColWidthStatus, DefaultColWidthStatus);
+        ColWidthDuration = settings.ColWidthDuration = RestoreWidth(settings.ColWidthDuration, DefaultColWidthDuration);
+        ColWidthAddedDate = settings.ColWidthAddedDate = RestoreWidth(settings.ColWidthAddedDate, DefaultColWidthAddedDate);
+        ColWidthCompletedDate = settings.ColWidthCompletedDate = RestoreWidth(settings.ColWidthCompletedDate, DefaultColWidthCompletedDate);
+        ColWidthChecksum = settings.ColWidthChecksum = RestoreWidth(settings.ColWidthChecksum, DefaultColWidthChecksum);
+        ColWidthActions = settings.ColWidthActions = RestoreWidth(settings.ColWidthActions, DefaultColWidthActions);
+        if (repairedWidth) _settingsService.SaveSettings();
 
         ShowColName = settings.ShowColName;
         ShowColHoster = settings.ShowColHoster;
