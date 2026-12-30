@@ -80,6 +80,7 @@ public partial class BrowserWindowController : IDisposable
     }
 
     private bool _isDisposed;
+    private CoreWebView2Profile? _extensionProfile;
 
     public BrowserWindowController(int windowId, WebView2 webView)
         : this(windowId, webView, QueueManager.Instance) { }
@@ -117,6 +118,8 @@ public partial class BrowserWindowController : IDisposable
             }
             catch { }
         }
+        if (_extensionProfile != null)
+            BrowserExtensionService.Instance.DetachWindow(_extensionProfile);
         try { _webView.Dispose(); } catch { }
     }
 
@@ -136,7 +139,8 @@ public partial class BrowserWindowController : IDisposable
             // Install / synchronize extensions into shared profile
             try
             {
-                await BrowserExtensionService.Instance.InstallIntoProfileAsync(_webView.CoreWebView2.Profile);
+                _extensionProfile = _webView.CoreWebView2.Profile;
+                await BrowserExtensionService.Instance.AttachWindowAsync(_extensionProfile);
             }
             catch (Exception ex)
             {

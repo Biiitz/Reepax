@@ -28,7 +28,8 @@ internal static partial class WindowDownloadFlowWorker
 {
     internal static int Run(string root, string language, bool columnsOnly = false, bool clipboardOnly = false,
         bool filtersOnly = false, bool shortcutsOnly = false, string? packageRestartStage = null, string? powerSessionTarget = null,
-        string? par2ExitTarget = null, string? itemMenuInput = null, string? dropRoute = null, bool taskbarOnly = false)
+        string? par2ExitTarget = null, string? itemMenuInput = null, string? dropRoute = null, bool taskbarOnly = false,
+        string? extensionStage = null)
     {
         int result = 1;
         var thread = new Thread(() =>
@@ -36,7 +37,7 @@ internal static partial class WindowDownloadFlowWorker
             var dispatcher = Dispatcher.CurrentDispatcher;
             dispatcher.BeginInvoke(new Action(async () =>
             {
-                try { await ExecuteAsync(root, language, columnsOnly, clipboardOnly, filtersOnly, shortcutsOnly, packageRestartStage, powerSessionTarget, par2ExitTarget, itemMenuInput, dropRoute, taskbarOnly).WaitAsync(TimeSpan.FromSeconds(75)); result = 0; }
+                try { await ExecuteAsync(root, language, columnsOnly, clipboardOnly, filtersOnly, shortcutsOnly, packageRestartStage, powerSessionTarget, par2ExitTarget, itemMenuInput, dropRoute, taskbarOnly, extensionStage).WaitAsync(TimeSpan.FromSeconds(75)); result = 0; }
                 catch (Exception error) { Console.Error.WriteLine(DiagnosticPrivacy.Sanitize(error.ToString())); }
                 finally { dispatcher.BeginInvokeShutdown(DispatcherPriority.Send); }
             }));
@@ -50,7 +51,7 @@ internal static partial class WindowDownloadFlowWorker
 
     private static async Task ExecuteAsync(string root, string language, bool columnsOnly, bool clipboardOnly,
         bool filtersOnly, bool shortcutsOnly, string? packageRestartStage, string? powerSessionTarget, string? par2ExitTarget,
-        string? itemMenuInput, string? dropRoute, bool taskbarOnly)
+        string? itemMenuInput, string? dropRoute, bool taskbarOnly, string? extensionStage)
     {
         root = Path.GetFullPath(root);
         if (!Path.GetFileName(root).StartsWith("WindowFlow_", StringComparison.Ordinal) ||
@@ -67,7 +68,7 @@ internal static partial class WindowDownloadFlowWorker
         settings.EnableAdBlocker = language == "de";
         settings.EnableClipboardMonitor = settings.MinimizeToTrayOnClose = false;
         settings.PostDownloadAction = PostDownloadAction.None;
-        if (columnsOnly && language == "de") settings.ThemeId = Reepax.Services.ThemeCatalog.MacOSId;
+        if ((columnsOnly || extensionStage != null) && language == "de") settings.ThemeId = Reepax.Services.ThemeCatalog.MacOSId;
         settings.EnableChecksumVerification = true;
         settings.MaxAutoRetryOnCorruption = 0;
         // Load production resources and windows without registering file associations or owning the user's app instance.
@@ -158,6 +159,13 @@ internal static partial class WindowDownloadFlowWorker
             {
                 await CheckWindowShortcutsAsync(main, model, root);
                 Console.WriteLine("Window shortcuts passed");
+                return;
+            }
+            if (extensionStage != null)
+            {
+                environment = await BrowserWindowController.GetSharedEnvironmentAsync();
+                await CheckExtensionWindowsAsync(source.Url("/start"), extensionStage == "restart");
+                Console.WriteLine("Shared extension profile passed");
                 return;
             }
             if (filtersOnly)

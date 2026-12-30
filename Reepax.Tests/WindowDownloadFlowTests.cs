@@ -168,7 +168,7 @@ public sealed class WindowDownloadFlowTests
         finally { await DeleteWorkerDirectoryAsync(root); }
     }
 
-    private static async Task RunWindowWorkerAsync(string root, string language, string worker, string success, params string[] extraArguments)
+    internal static async Task RunWindowWorkerAsync(string root, string language, string worker, string success, params string[] extraArguments)
     {
         var start = new ProcessStartInfo("dotnet")
         {
@@ -195,7 +195,7 @@ public sealed class WindowDownloadFlowTests
         }
     }
 
-    private static async Task DeleteWorkerDirectoryAsync(string root)
+    internal static async Task DeleteWorkerDirectoryAsync(string root)
     {
         Assert.Equal(Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath())), Path.GetDirectoryName(root));
         for (int attempt = 0; ; attempt++)

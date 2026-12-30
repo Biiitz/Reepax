@@ -17,6 +17,8 @@ namespace Reepax.Views;
 public partial class ExtensionOptionsWindow : Window
 {
     private readonly BrowserExtensionInfo _extension;
+    internal BrowserExtensionInfo Extension => _extension;
+    private bool _closed;
     private readonly string _targetUrl;
 
     public ExtensionOptionsWindow(BrowserExtensionInfo extension, string? targetUrl = null)
@@ -79,7 +81,9 @@ public partial class ExtensionOptionsWindow : Window
             }
 
             var env = await BrowserWindowController.GetSharedEnvironmentAsync();
+            if (_closed) return;
             await WebView.EnsureCoreWebView2Async(env);
+            if (_closed) return;
 
             WebView.CoreWebView2.Settings.IsStatusBarEnabled = false;
             WebView.CoreWebView2.Settings.AreDevToolsEnabled = false;
@@ -89,6 +93,7 @@ public partial class ExtensionOptionsWindow : Window
             WebView.CoreWebView2.NewWindowRequested += (s, args) =>
             {
                 args.Handled = true;
+                if (_closed) return;
                 if (!string.IsNullOrWhiteSpace(args.Uri))
                 {
                     if (args.Uri.StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase))
@@ -115,6 +120,7 @@ public partial class ExtensionOptionsWindow : Window
         }
         catch (Exception ex)
         {
+            if (_closed) return;
             AppLogger.Error("[Extensions] Could not open the extension page", ex);
             Close();
         }
@@ -127,6 +133,7 @@ public partial class ExtensionOptionsWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        _closed = true;
         base.OnClosed(e);
         ThemeService.Instance.ThemeChanged -= UpdateTitleBarTheme;
         try { WebView?.Dispose(); } catch { }

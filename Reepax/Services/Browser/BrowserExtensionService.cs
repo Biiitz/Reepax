@@ -176,9 +176,9 @@ public partial class BrowserExtensionService
     /// <summary>
     /// Rescans the extensions folder (e.g. after the user adds folders or archives).
     /// </summary>
-    internal void Scan() => Scan(LoadSavedStates());
+    internal void Scan() => Extensions = Scan(LoadSavedStates());
 
-    private void Scan(Dictionary<string, ExtensionSavedState> savedStates)
+    private static List<BrowserExtensionInfo> Scan(Dictionary<string, ExtensionSavedState> savedStates)
     {
         var found = new List<BrowserExtensionInfo>();
 
@@ -186,10 +186,7 @@ public partial class BrowserExtensionService
         {
             ExtractArchives(savedStates);
             if (!Directory.Exists(ExtensionsDirectory))
-            {
-                Extensions = found;
-                return;
-            }
+                return found;
 
             foreach (var topDir in Directory.GetDirectories(ExtensionsDirectory))
             {
@@ -246,7 +243,7 @@ public partial class BrowserExtensionService
             AppLogger.Error("[Extensions] Failed to scan extensions folder", ex);
         }
 
-        Extensions = found;
+        return found;
     }
 
     public static BrowserExtensionInfo? ParseManifest(string folderPath, string manifestPath)

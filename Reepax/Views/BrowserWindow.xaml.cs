@@ -25,6 +25,7 @@ public partial class BrowserWindow : Window
     private readonly int _windowId;
     private readonly DownloadItem _item;
     private BrowserWindowController? _controller;
+    private BrowserExtensionService? _extensionService;
     private readonly System.Windows.Threading.DispatcherTimer? _revealTimer;
 
     public int WindowId => _windowId;
@@ -129,12 +130,13 @@ public partial class BrowserWindow : Window
             controller.BlockedCountChanged += UpdateShield;
             await controller.InitializeAsync();
 
-            // Extensions are installed after initialization -> populate icons
-            PopulateExtensions();
-
             // Window may have been closed during asynchronous initialization
             if (_controller == null)
                 return;
+
+            _extensionService = BrowserExtensionService.Instance;
+            _extensionService.ExtensionsChanged += RefreshExtensions;
+            RefreshExtensions();
 
             if (controller.IsInitialized)
             {
@@ -178,11 +180,22 @@ public partial class BrowserWindow : Window
 
     // ==================== Erweiterungen (Extensions-Toolbar) ====================
 
-    private void PopulateExtensions()
+    private void RefreshExtensions()
     {
+        if (!Dispatcher.CheckAccess())
+        {
+            _ = Dispatcher.InvokeAsync(RefreshExtensions);
+            return;
+        }
+        if (_extensionService == null) return;
+        foreach (var page in OwnedWindows.OfType<ExtensionOptionsWindow>().ToArray())
+            if (_extensionService.FindCurrentExtension(page.Extension)?.IsEnabled != true)
+                page.Close();
+        foreach (Button button in ExtensionsPanel.Children)
+            button.ContextMenu.IsOpen = false;
         ExtensionsPanel.Children.Clear();
 
-        foreach (var ext in BrowserExtensionService.Instance.Extensions)
+        foreach (var ext in _extensionService.Extensions)
         {
             var button = new Button
             {
@@ -226,7 +239,7 @@ public partial class BrowserWindow : Window
             }
 
             button.Click += ExtensionIcon_Click;
-            button.ContextMenu = BuildExtensionContextMenu(ext);
+            button.ContextMenu = BuildExtensionContextMenu(button, ext);
             ExtensionsPanel.Children.Add(button);
         }
     }
@@ -260,18 +273,23 @@ public partial class BrowserWindow : Window
         return tooltip;
     }
 
-    private ContextMenu BuildExtensionContextMenu(BrowserExtensionInfo ext)
+    private bool IsCurrent(Button button, BrowserExtensionInfo ext) =>
+        button.Parent == ExtensionsPanel && _extensionService?.Extensions.Contains(ext) == true;
+
+    private void OpenExtensionPage(Button button, BrowserExtensionInfo ext, string url)
+    {
+        if (!IsCurrent(button, ext) || !ext.IsEnabled || string.IsNullOrWhiteSpace(url)) return;
+        new ExtensionOptionsWindow(ext, url) { Owner = this }.Show();
+    }
+
+    private ContextMenu BuildExtensionContextMenu(Button button, BrowserExtensionInfo ext)
     {
         var menu = new ContextMenu();
 
         if (ext.IsEnabled && !string.IsNullOrWhiteSpace(ext.PopupPageUrl))
         {
             var openPopupItem = new MenuItem { Header = ext.Name };
-            openPopupItem.Click += (_, _) =>
-            {
-                var popupWin = new ExtensionOptionsWindow(ext, ext.PopupPageUrl) { Owner = this };
-                popupWin.Show();
-            };
+            openPopupItem.Click += (_, _) => OpenExtensionPage(button, ext, ext.PopupPageUrl);
             menu.Items.Add(openPopupItem);
         }
 
@@ -279,11 +297,7 @@ public partial class BrowserWindow : Window
             !string.Equals(ext.OptionsPageUrl, ext.PopupPageUrl, StringComparison.OrdinalIgnoreCase))
         {
             var openOptionsItem = new MenuItem { Header = Services.Localization.Loc.Get("Browser_ExtensionOptions") };
-            openOptionsItem.Click += (_, _) =>
-            {
-                var optionsWin = new ExtensionOptionsWindow(ext, ext.OptionsPageUrl) { Owner = this };
-                optionsWin.Show();
-            };
+            openOptionsItem.Click += (_, _) => OpenExtensionPage(button, ext, ext.OptionsPageUrl);
             menu.Items.Add(openOptionsItem);
         }
 
@@ -292,31 +306,33 @@ public partial class BrowserWindow : Window
             menu.Items.Add(new Separator());
         }
 
+        bool enabled = !ext.IsEnabled;
         var toggleItem = new MenuItem
         {
             Header = ext.IsEnabled ? Services.Localization.Loc.Get("Browser_ExtensionDisable") : Services.Localization.Loc.Get("Browser_ExtensionEnable")
         };
         toggleItem.Click += async (_, _) =>
         {
+            if (!IsCurrent(button, ext)) return;
             try
             {
-                bool enabled = !ext.IsEnabled;
                 if (await BrowserExtensionService.Instance.SetEnabledAsync(ext, enabled))
                     Services.Audio.AudioNotificationService.Instance.PlaySwitch(enabled);
             }
             catch (Exception ex)
             {
                 AppLogger.Warn("[Extensions] Could not change extension activation", ex);
+                if (_extensionService == null) return;
                 System.Windows.MessageBox.Show(this, Services.Localization.Loc.Get("Browser_ExtensionActionFailed"),
                     Services.Localization.Loc.Get("Common_Error"), MessageBoxButton.OK, MessageBoxImage.Error);
             }
-            PopulateExtensions();
         };
         menu.Items.Add(toggleItem);
 
         var openFolderItem = new MenuItem { Header = Services.Localization.Loc.Get("Browser_ExtensionOpenFolder") };
         openFolderItem.Click += (_, _) =>
         {
+            if (!IsCurrent(button, ext)) return;
             try
             {
                 Process.Start(new ProcessStartInfo
@@ -338,10 +354,11 @@ public partial class BrowserWindow : Window
         var removeItem = new MenuItem { Header = Services.Localization.Loc.Get("Browser_ExtensionRemove") };
         removeItem.Click += async (_, _) =>
         {
+            if (!IsCurrent(button, ext)) return;
             if (ConfirmDialog.Show(Services.Localization.Loc.Get("Dialog_RemoveExtensionTitle"),
                     Services.Localization.Loc.Format("Dialog_RemoveExtensionMessage", ext.Name),
                     Services.Localization.Loc.Get("Common_Yes"),
-                    Services.Localization.Loc.Get("Common_No")))
+                    Services.Localization.Loc.Get("Common_No")) && IsCurrent(button, ext))
             {
                 try
                 {
@@ -350,10 +367,10 @@ public partial class BrowserWindow : Window
                 catch (Exception ex)
                 {
                     AppLogger.Warn("[Extensions] Could not remove extension", ex);
+                    if (_extensionService == null) return;
                     System.Windows.MessageBox.Show(this, Services.Localization.Loc.Get("Browser_ExtensionActionFailed"),
                         Services.Localization.Loc.Get("Common_Error"), MessageBoxButton.OK, MessageBoxImage.Error);
                 }
-                PopulateExtensions();
             }
         };
         menu.Items.Add(removeItem);
@@ -363,17 +380,8 @@ public partial class BrowserWindow : Window
 
     private void ExtensionIcon_Click(object sender, RoutedEventArgs e)
     {
-        if ((sender as FrameworkElement)?.Tag is not BrowserExtensionInfo ext)
-            return;
-
-        if (!ext.IsEnabled || string.IsNullOrWhiteSpace(ext.PopupOrOptionsUrl))
-            return;
-
-        var optionsWindow = new ExtensionOptionsWindow(ext, ext.PopupOrOptionsUrl)
-        {
-            Owner = this
-        };
-        optionsWindow.Show();
+        if (sender is Button { Tag: BrowserExtensionInfo ext } button)
+            OpenExtensionPage(button, ext, ext.PopupOrOptionsUrl);
     }
 
     private void UpdateShield(int count)
@@ -431,6 +439,11 @@ public partial class BrowserWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        if (_extensionService != null)
+        {
+            _extensionService.ExtensionsChanged -= RefreshExtensions;
+            _extensionService = null;
+        }
         base.OnClosed(e);
         _revealTimer?.Stop();
         ThemeService.Instance.ThemeChanged -= UpdateTitleBarTheme;

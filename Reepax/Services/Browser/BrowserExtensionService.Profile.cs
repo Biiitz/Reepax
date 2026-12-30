@@ -8,7 +8,17 @@ namespace Reepax.Services.Browser;
 public partial class BrowserExtensionService
 {
     private readonly SemaphoreSlim _profileGate = new(1, 1);
+    private readonly List<CoreWebView2Profile> _windowProfiles = [];
+    internal event Action? ExtensionsChanged;
     private readonly Dictionary<string, Dictionary<string, string>> _knownProfilePaths = new(StringComparer.OrdinalIgnoreCase);
+
+    internal Task AttachWindowAsync(CoreWebView2Profile profile)
+    {
+        _windowProfiles.Add(profile);
+        return InstallIntoProfileAsync(profile);
+    }
+
+    internal void DetachWindow(CoreWebView2Profile profile) => _windowProfiles.Remove(profile);
 
     public async Task InstallIntoProfileAsync(CoreWebView2Profile profile)
     {
@@ -21,10 +31,11 @@ public partial class BrowserExtensionService
             var profilePaths = ReadProfilePaths(profile.ProfilePath, knownPaths);
             if (await FinishPendingRemovalsAsync(states, existing, profilePaths, knownPaths))
                 existing = await GetProfileExtensionsAsync(profile);
-            Scan(states);
+            // Keep the published list intact until all native handles are resolved.
+            var extensions = Scan(states);
             var matchedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             bool stateChanged = false;
-            foreach (var extension in Extensions)
+            foreach (var extension in extensions)
             {
                 string path = NormalizePath(extension.FolderPath);
                 var installed = FindInstalledExtension(existing, profilePaths, matchedIds, path);
@@ -100,50 +111,75 @@ public partial class BrowserExtensionService
                 }
             }
             if (stateChanged) SaveSavedStates(states);
+            Extensions = extensions;
         }
         finally
         {
             _profileGate.Release();
         }
+        ExtensionsChanged?.Invoke();
+    }
+
+    // WebView2 invalidates native extension handles when their originating control closes.
+    private async Task<CoreWebView2BrowserExtension?> GetNativeAsync(BrowserExtensionInfo current)
+    {
+        if (current.InstalledExtensionId == null || _windowProfiles.Count == 0) return current.NativeExtension;
+        while (_windowProfiles.Count > 0)
+        {
+            var profile = _windowProfiles[0];
+            try
+            {
+                var installed = await profile.GetBrowserExtensionsAsync();
+                if (_windowProfiles.Contains(profile))
+                    return installed.Single(extension => extension.Id == current.InstalledExtensionId);
+            }
+            catch (InvalidOperationException) when (!_windowProfiles.Contains(profile)) { }
+        }
+        throw new InvalidOperationException("The browser profile was closed.");
     }
 
     public async Task<bool> SetEnabledAsync(BrowserExtensionInfo extension, bool enabled)
     {
+        bool changed;
         await _profileGate.WaitAsync();
         try
         {
             var current = FindCurrentExtension(extension);
             if (current == null) return false;
-            bool changed = current.IsEnabled != enabled;
+            changed = current.IsEnabled != enabled;
             var states = LoadSavedStates();
             if (!states.TryGetValue(current.FolderName, out var state))
                 states[current.FolderName] = state = new ExtensionSavedState();
-            if (current.NativeExtension != null)
-                await current.NativeExtension.EnableAsync(enabled);
+            var native = await GetNativeAsync(current);
+            if (native != null)
+                await native.EnableAsync(enabled);
             state.IsEnabled = enabled;
             state.ExtensionId = current.InstalledExtensionId;
             if (!SaveSavedStates(states))
             {
-                if (current.NativeExtension != null)
-                    await current.NativeExtension.EnableAsync(current.IsEnabled);
+                if (native != null)
+                    await native.EnableAsync(current.IsEnabled);
                 throw new IOException("Could not save extension activation state.");
             }
             current.IsEnabled = enabled;
-            return changed;
         }
         finally
         {
             _profileGate.Release();
         }
+        if (changed) ExtensionsChanged?.Invoke();
+        return changed;
     }
 
     public async Task RemoveAsync(BrowserExtensionInfo extension)
     {
+        bool removedFromProfile = false;
         await _profileGate.WaitAsync();
         try
         {
             var current = FindCurrentExtension(extension);
             if (current == null) return;
+            var native = await GetNativeAsync(current);
             var states = LoadSavedStates();
             states.TryGetValue(current.FolderName, out var state);
             var removed = new ExtensionSavedState
@@ -157,18 +193,20 @@ public partial class BrowserExtensionService
             states[current.FolderName] = removed;
             if (!SaveSavedStates(states)) throw new IOException("Could not save extension removal.");
 
-            if (current.NativeExtension != null)
+            if (native != null)
             {
-                await current.NativeExtension.RemoveAsync();
+                await native.RemoveAsync();
                 current.NativeExtension = null;
                 current.InstalledExtensionId = null;
             }
+            // The profile removal is committed even if folder cleanup must be retried.
+            removedFromProfile = Extensions.Remove(current);
             CompleteRemoval(states, current.FolderName, removed);
-            Extensions.Remove(current);
         }
         finally
         {
             _profileGate.Release();
+            if (removedFromProfile) ExtensionsChanged?.Invoke();
         }
     }
 
@@ -230,7 +268,7 @@ public partial class BrowserExtensionService
         return Path.Combine(ExtensionsDirectory, folder);
     }
 
-    private BrowserExtensionInfo? FindCurrentExtension(BrowserExtensionInfo selected)
+    internal BrowserExtensionInfo? FindCurrentExtension(BrowserExtensionInfo selected)
     {
         if (Extensions.Contains(selected)) return selected;
         if (string.IsNullOrWhiteSpace(selected.InstalledExtensionId)) return null;

@@ -60,6 +60,21 @@ public sealed class BrowserExtensionLifecycleTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData("de")]
+    [InlineData("en")]
+    public async Task SharedProfile_TwoWindowsFollowActivationAndRemovalAcrossRestart(string language)
+    {
+        string root = Directory.CreateTempSubdirectory("WindowFlow_").FullName;
+        try
+        {
+            foreach (string stage in new[] { "change", "restart" })
+                await WindowDownloadFlowTests.RunWindowWorkerAsync(root, language, "--extension-window-worker",
+                    "Shared extension profile passed", stage);
+        }
+        finally { await WindowDownloadFlowTests.DeleteWorkerDirectoryAsync(root); }
+    }
+
     [Fact]
     public async Task ManagedInstallation_IsRecognizedFromItsProfileAfterServiceRestart()
     {
