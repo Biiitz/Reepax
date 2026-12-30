@@ -69,17 +69,20 @@ public partial class ArchiveExtractionService
         });
         // Old plans could include any PAR2 file in a matching folder.
         var remaining = state.Files.Where(entry => entry.ItemId.HasValue || entry.Par2Sha256 != null).ToHashSet();
+        IDisposable? lease = null;
         try
         {
-            using var lease = await PackagePathOperationGate.Instance.EnterAsync(token);
+            lease = await PackagePathOperationGate.Instance.EnterAsync(token);
+            var items = new Dictionary<Guid, DownloadItem>();
             var resolved = new Dictionary<ArchiveCleanupFile, string>();
             var protectedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var finalPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             SafeInvoke(() =>
             {
-                if (package.RequiresRecoveredPathConfirmation || package.ItemsSnapshot.Any(item => item.IsUnavailableForProcessing)) return;
-                var items = new Dictionary<Guid, DownloadItem>();
                 foreach (var item in package.ItemsSnapshot) items.TryAdd(item.Id, item);
+                // A missing owner revokes cleanup authority, even if its old path is occupied again.
+                remaining.RemoveWhere(entry => entry.ItemId is Guid id && !items.ContainsKey(id));
+                if (package.RequiresRecoveredPathConfirmation || package.ItemsSnapshot.Any(item => item.IsUnavailableForProcessing)) return;
                 foreach (var entry in state.Files)
                 {
                     // An earlier failed cleanup still requires an explicit retry.
@@ -122,6 +125,9 @@ public partial class ArchiveExtractionService
                     }
                     if (!resolved.TryGetValue(entry, out string? path) || protectedPaths.Contains(path) ||
                         (entry.Suffix.Length > 0 && finalPaths.Contains(path))) continue;
+                    // A removal or a toggle can occur while an earlier file is being processed.
+                    if (entry.ItemId is Guid id && items[id] is not
+                        { IsEnabled: true, IsReadyForPostProcessing: true, IsUnavailableForProcessing: false }) continue;
                     try
                     {
                         ArchiveExtractionWorkspace.RejectReparsePoints(path);
@@ -157,23 +163,14 @@ public partial class ArchiveExtractionService
         {
             // Keep every unfinished entry available for an explicit retry.
         }
-        SafeInvoke(() =>
+        using (lease)
         {
-            if (remaining.Count == 0)
+            SafeInvoke(() =>
             {
-                package.SetNextTaskDone("Cleanup");
-                package.PendingArchiveCleanup = null;
-                package.StatusMessage = Loc.Get("Status_CompletedAndExtracted");
-            }
-            else
-            {
-                package.PendingArchiveCleanup = state with { Files = state.Files.Where(remaining.Contains).ToArray() };
-                package.SetNextTaskFailed("Cleanup");
-                package.StatusMessage = state.RecycleArchives ? Loc.Get("Status_ArchiveRecycleFailed")
-                    : Loc.Format("Status_ArchiveCleanupFailed", remaining.Count);
-            }
-            DownloadPersistenceService.Instance.RequestSave();
-        });
+                package.UpdateArchiveCleanup(remaining.Contains);
+                DownloadPersistenceService.Instance.RequestSave();
+            });
+        }
     }
 
     private static void EnsureCleanupStep(DownloadPackage package, bool recycle)

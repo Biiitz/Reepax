@@ -235,6 +235,9 @@ public partial class MainViewModel
             }
             else
             {
+                // An in-flight cleanup must release its paths before a list-only removal returns.
+                using var lease = affectedPackages.Any(package => package.IsExtracting && package.HasPendingArchiveCleanup)
+                    ? await PackagePathOperationGate.Instance.EnterAsync(stopTimeout.Token) : null;
                 RemoveSelectionFromUi(selectedPackages, selectedItems);
                 removed = true;
             }

@@ -699,6 +699,8 @@ public partial class DownloadPackage : ObservableObject
                 {
                     item.PropertyChanged -= Item_PropertyChanged;
                     _hookedItems.Remove(item);
+                    if (e.Action == NotifyCollectionChangedAction.Remove)
+                        ForgetRemovedArchiveCleanup(item.Id);
                 }
             }
 

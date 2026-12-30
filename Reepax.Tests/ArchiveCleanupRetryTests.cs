@@ -66,6 +66,256 @@ public sealed class ArchiveCleanupRetryTests : IDisposable
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task RemovingCleanupOwners_CompletesRemainingPackage(bool multiple, bool deleteFiles)
+    {
+        var model = new MainViewModel { CleanupConfirmationOverride = _ => (true, deleteFiles, false) };
+        var package = CreatePackage();
+        var archive = package.Items[0];
+        var parity = package.Items[1];
+        var keep = multiple ? AddRemainingFile(package) : parity;
+        SettingsService.Instance.Settings.DeletePar2AfterExtraction = multiple;
+        string path = archive.SaveFilePath!;
+        string part = path + ".part";
+        var files = new[] { path, part, parity.SaveFilePath!, keep.SaveFilePath! }.Distinct().ToDictionary(p => p, File.ReadAllBytes);
+        using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+        using (File.Open(part, FileMode.Open, FileAccess.Read, FileShare.Read))
+        using (File.Open(parity.SaveFilePath!, FileMode.Open, FileAccess.Read, FileShare.Read))
+            Assert.True(await ArchiveExtractionService.Instance.CheckAndExtractPackageAsync(package));
+        Assert.Equal(multiple ? 3 : 2, package.PendingArchiveCleanup!.Files.Length);
+        Assert.False(package.IsFullyCompleted);
+        package.HasCompletedNotified = false;
+        string output = Path.Combine(package.SaveDirectory, "payload.txt");
+        byte[] edited = [9, 8, 7];
+        File.WriteAllBytes(output, edited);
+        package.IsExpanded = true;
+        if (multiple)
+        {
+            archive.IsSelected = parity.IsSelected = true;
+            await model.DeleteSelected();
+        }
+        else await model.DeleteFromDownloadListAsync(contextItem: archive);
+
+        Assert.Same(keep, Assert.Single(package.Items));
+        Assert.Contains(package, model.Packages);
+        foreach (var (file, bytes) in files)
+        {
+            if (deleteFiles && file != keep.SaveFilePath) Assert.False(File.Exists(file), file);
+            else Assert.Equal(bytes, File.ReadAllBytes(file));
+        }
+        AssertCleanupFinished(package);
+        Assert.True(package.HasCompletedNotified);
+        await model.RetryArchiveCleanupAsync(package);
+        Assert.Equal(edited, File.ReadAllBytes(output));
+        using var storage = new DownloadPersistenceService(Path.Combine(_root.FullName, "downloads.json"));
+        storage.SaveDownloads([package], sync: true);
+        AssertCleanupFinished(Assert.Single(storage.LoadDownloads()));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OwnerChangeDuringRetry_ProtectsTheNextFileEvenAfterItsPathWasResolved(bool remove)
+    {
+        var model = new MainViewModel();
+        var package = CreatePackage();
+        package.DeleteArchiveAfterExtraction = false;
+        package.MoveArchiveToRecycleBin = true;
+        var archive = package.Items[0];
+        var parity = package.Items[1];
+        var original = File.ReadAllBytes(parity.SaveFilePath!);
+        var service = ArchiveExtractionService.Instance;
+        using (File.Open(archive.SaveFilePath!, FileMode.Open, FileAccess.Read, FileShare.Read))
+        using (File.Open(parity.SaveFilePath!, FileMode.Open, FileAccess.Read, FileShare.Read))
+            Assert.True(await service.CheckAndExtractPackageAsync(package));
+        Assert.Equal(new Guid?[] { archive.Id, parity.Id }, package.PendingArchiveCleanup!.Files.Select(file => file.ItemId));
+
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var resume = new ManualResetEventSlim();
+        var recycle = service.RecyclePaths;
+        service.RecyclePaths = paths =>
+        {
+            started.SetResult();
+            if (!resume.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+            recycle(paths);
+        };
+        var retry = model.RetryArchiveCleanupAsync(package);
+        Task removal = Task.CompletedTask;
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            if (remove)
+            {
+                removal = model.RemoveItem(parity, deleteFilesFromDisk: false);
+                Assert.True(parity.IsRemovalPending || parity.IsRemoved);
+            }
+            else parity.IsEnabled = false;
+        }
+        finally
+        {
+            resume.Set();
+            await retry;
+        }
+        await removal;
+        Assert.Equal(original, File.ReadAllBytes(parity.SaveFilePath!));
+        Assert.Single(_recycle.RecycledPaths);
+        if (remove) Assert.DoesNotContain(parity, package.Items);
+        else
+        {
+            Assert.Equal(parity.Id, Assert.Single(package.PendingArchiveCleanup!.Files).ItemId);
+            parity.IsEnabled = true;
+            await model.RetryArchiveCleanupAsync(package);
+            Assert.False(File.Exists(parity.SaveFilePath));
+        }
+        AssertCleanupFinished(package);
+    }
+
+    [Fact]
+    public async Task CancelledAndFailedRemoval_KeepCleanupRetryable()
+    {
+        var package = CreatePackage();
+        var archive = package.Items[0];
+        string path = archive.SaveFilePath!;
+        byte[] original = File.ReadAllBytes(path);
+        var model = new MainViewModel { CleanupConfirmationOverride = _ => (false, true, false) };
+        using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            Assert.True(await ArchiveExtractionService.Instance.CheckAndExtractPackageAsync(package));
+            var state = package.PendingArchiveCleanup!;
+            Assert.Equal(archive.Id, Assert.Single(state.Files).ItemId);
+            await model.RemoveItem(archive);
+            Assert.Same(state, package.PendingArchiveCleanup);
+            Assert.Contains(archive, package.Items);
+            await model.RemoveItem(archive, deleteFilesFromDisk: true);
+            Assert.Same(state, package.PendingArchiveCleanup);
+            Assert.Contains(archive, package.Items);
+            Assert.False(package.IsFullyCompleted);
+            Assert.Equal(original, File.ReadAllBytes(path));
+        }
+        await model.RetryArchiveCleanupAsync(package);
+        Assert.False(File.Exists(path));
+        AssertCleanupFinished(package);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OrphanedCleanupAfterReload_FinishesWithoutUsingTheOldPath(bool replace)
+    {
+        var package = CreatePackage();
+        var archive = package.Items[0];
+        string path = archive.SaveFilePath!;
+        using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            Assert.True(await ArchiveExtractionService.Instance.CheckAndExtractPackageAsync(package));
+        var stale = package.PendingArchiveCleanup!;
+        var entry = Assert.Single(stale.Files);
+        byte[] replacement = File.ReadAllBytes(path);
+        replacement[^1] ^= 1;
+        File.Delete(path);
+        package.Items.Remove(archive);
+        // Recreate a profile saved by an older version after removing the owner.
+        package.PendingArchiveCleanup = stale;
+        package.SetNextTaskFailed("Cleanup");
+        string output = Path.Combine(package.SaveDirectory, "payload.txt");
+        byte[] edited = [4, 5, 6];
+        File.WriteAllBytes(output, edited);
+        if (replace)
+        {
+            File.WriteAllBytes(path, replacement);
+            File.SetLastWriteTimeUtc(path, new DateTime(entry.LastWriteTicks, DateTimeKind.Utc));
+            Assert.Equal(entry.LastWriteTicks, File.GetLastWriteTimeUtc(path).Ticks);
+            package.Items.Add(new DownloadItem { FileName = archive.FileName, SaveFilePath = path, Status = DownloadStatus.Completed });
+        }
+
+        using var storage = new DownloadPersistenceService(Path.Combine(_root.FullName, "downloads.json"));
+        storage.SaveDownloads([package], sync: true);
+        QueueManager.Instance.Packages.Clear();
+        var restored = Assert.Single(storage.LoadDownloads());
+        QueueManager.Instance.Packages.Add(restored);
+        Assert.Equal(entry, Assert.Single(restored.PendingArchiveCleanup!.Files));
+        Assert.DoesNotContain(restored.Items, item => item.Id == entry.ItemId);
+        var model = new MainViewModel();
+        await model.RetryArchiveCleanupAsync(restored);
+        AssertCleanupFinished(restored);
+        Assert.Equal(restored.StatusMessage, model.StatusSummary);
+        Assert.Equal(edited, File.ReadAllBytes(output));
+        if (replace) Assert.Equal(replacement, File.ReadAllBytes(path));
+        else Assert.False(File.Exists(path));
+        storage.SaveDownloads([restored], sync: true);
+        AssertCleanupFinished(Assert.Single(storage.LoadDownloads()));
+    }
+
+    [Fact]
+    public async Task RemovingOneOwner_RetainsDisabledOwnerAndVerifiedParityAcrossReload()
+    {
+        var package = CreatePackage();
+        var archive = package.Items[0];
+        var tracked = package.Items[1];
+        var keep = AddRemainingFile(package);
+        var parity = await Par2RepairServiceTests.CreateParityAsync(package.SaveDirectory, archive.SaveFilePath!);
+        var original = File.ReadAllBytes(archive.SaveFilePath!);
+        var trackedBytes = File.ReadAllBytes(tracked.SaveFilePath!);
+        using (File.Open(archive.SaveFilePath!, FileMode.Open, FileAccess.Read, FileShare.Read))
+        using (File.Open(tracked.SaveFilePath!, FileMode.Open, FileAccess.Read, FileShare.Read))
+        using (File.Open(parity, FileMode.Open, FileAccess.Read, FileShare.Read))
+            Assert.True(await ArchiveExtractionService.Instance.CheckAndExtractPackageAsync(package));
+        Assert.Equal(3, package.PendingArchiveCleanup!.Files.Length);
+        var plan = package.PendingArchiveCleanup;
+        package.Items.Move(0, 1);
+        Assert.Same(plan, package.PendingArchiveCleanup);
+        var output = Path.Combine(package.SaveDirectory, "payload.txt");
+        byte[] edited = [10, 11, 12];
+        File.WriteAllBytes(output, edited);
+        tracked.IsEnabled = false;
+        var model = new MainViewModel();
+        await model.RemoveItem(archive, deleteFilesFromDisk: false);
+        Assert.DoesNotContain(archive, package.Items);
+        Assert.Contains(keep, package.Items);
+        Assert.Equal(2, package.PendingArchiveCleanup!.Files.Length);
+        Assert.Contains(package.PendingArchiveCleanup.Files, f => f.ItemId == null && f.Path == parity && f.Par2Sha256 != null);
+        Assert.Equal(Loc.Format("Status_ArchiveCleanupFailed", 2), package.StatusMessage);
+        Assert.False(package.IsFullyCompleted);
+
+        using var storage = new DownloadPersistenceService(Path.Combine(_root.FullName, "downloads.json"));
+        storage.SaveDownloads([package], sync: true);
+        QueueManager.Instance.Packages.Clear();
+        var restored = Assert.Single(storage.LoadDownloads());
+        QueueManager.Instance.Packages.Add(restored);
+        await model.RetryArchiveCleanupAsync(restored);
+        Assert.False(File.Exists(parity));
+        Assert.Equal(tracked.Id, Assert.Single(restored.PendingArchiveCleanup!.Files).ItemId);
+        Assert.Equal(Loc.Format("Status_ArchiveCleanupFailed", 1), restored.StatusMessage);
+        Assert.Equal(trackedBytes, File.ReadAllBytes(tracked.SaveFilePath!));
+        restored.Items.Single(item => item.Id == tracked.Id).IsEnabled = true;
+        await model.RetryArchiveCleanupAsync(restored);
+        AssertCleanupFinished(restored);
+        Assert.False(File.Exists(tracked.SaveFilePath));
+        Assert.Equal(original, File.ReadAllBytes(archive.SaveFilePath!));
+        Assert.Equal(edited, File.ReadAllBytes(output));
+    }
+
+    private static DownloadItem AddRemainingFile(DownloadPackage package)
+    {
+        string path = Path.Combine(package.SaveDirectory, "keep.txt");
+        File.WriteAllText(path, "keep");
+        var item = new DownloadItem { FileName = "keep.txt", SaveFilePath = path, Status = DownloadStatus.Completed };
+        package.Items.Add(item);
+        return item;
+    }
+
+    private static void AssertCleanupFinished(DownloadPackage package)
+    {
+        Assert.Null(package.PendingArchiveCleanup);
+        Assert.True(package.IsExtracted);
+        Assert.Equal(NextTaskStepState.Done, package.NextTaskSteps.Single(step => step.Key == "Cleanup").State);
+        Assert.Equal(Loc.Get("Status_CompletedAndExtracted"), package.StatusMessage);
+        Assert.True(package.IsFullyCompleted);
+    }
+
+    [Theory]
     [InlineData("de", false)]
     [InlineData("en", true)]
     public async Task PendingCleanup_SurvivesReloadAndPreservesExtraction(string language, bool history)
