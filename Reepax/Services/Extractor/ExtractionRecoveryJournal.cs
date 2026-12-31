@@ -6,6 +6,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading;
+using Reepax.Services.Storage;
 
 namespace Reepax.Services.Extractor;
 
@@ -19,6 +20,7 @@ internal sealed class ExtractionRecoveryJournal : IDisposable
     private readonly string _root;
     private readonly string _target;
     private readonly FileStream _lease;
+    private readonly bool _lowResource;
     private State _state;
     internal bool Retain { get; private set; }
     internal string Root => _root;
@@ -41,8 +43,9 @@ internal sealed class ExtractionRecoveryJournal : IDisposable
         public List<string> Directories { get; set; } = new();
     }
 
-    internal ExtractionRecoveryJournal(string root, bool existing = false)
+    internal ExtractionRecoveryJournal(string root, bool existing = false, bool lowResource = false)
     {
+        _lowResource = lowResource;
         _root = Path.GetFullPath(root);
         _target = Path.GetDirectoryName(_root)!;
         ValidateRoot(_root);
@@ -58,11 +61,14 @@ internal sealed class ExtractionRecoveryJournal : IDisposable
         catch { _lease.Dispose(); throw; }
     }
 
-    internal void Prepare(string output, CancellationToken token, bool preserveExisting = false)
+    internal void Prepare(string output, CancellationToken token, bool preserveExisting = false,
+        IReadOnlyDictionary<string, string>? verifiedHashes = null)
     {
         if (_state.Entries.Count != 0 || _state.Committed || _state.RolledBack)
             throw new InvalidOperationException("Publication has already been prepared.");
         var files = Directory.GetFiles(output, "*", SearchOption.AllDirectories);
+        if (verifiedHashes is { Count: > 0 } && (verifiedHashes.Count != files.Length || files.Any(file => !verifiedHashes.ContainsKey(file))))
+            throw new IOException("Staged extraction files changed before publication.");
         var entries = new List<Entry>();
         foreach (string file in files)
         {
@@ -75,7 +81,9 @@ internal sealed class ExtractionRecoveryJournal : IDisposable
                 throw new IOException(Localization.Loc.Format("Extraction_ExistingOutput", relative));
             if (Directory.Exists(target) || (exists && (File.GetAttributes(target) & FileAttributes.ReadOnly) != 0))
                 throw new IOException("An extraction destination cannot be replaced.");
-            entries.Add(new Entry { Path = relative, Hash = Hash(file, token), OriginalHash = exists ? Hash(target, token) : null });
+            // Reuse the verified read-back digest. Publish still re-reads the file before moving it.
+            string expected = verifiedHashes?.GetValueOrDefault(file) ?? Hash(file, token);
+            entries.Add(new Entry { Path = relative, Hash = expected, OriginalHash = exists ? Hash(target, token) : null });
         }
         _state.Entries = entries;
         _state.Directories = Directory.GetDirectories(output, "*", SearchOption.AllDirectories)
@@ -318,9 +326,10 @@ internal sealed class ExtractionRecoveryJournal : IDisposable
         stream.Flush(flushToDisk: true);
     }
 
-    private static string Hash(string file, CancellationToken token)
+    private string Hash(string file, CancellationToken token)
     {
         using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read, 256 * 1024, FileOptions.SequentialScan);
+        if (_lowResource) VerificationFileIo.LowerPriority(stream);
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         byte[] buffer = ArrayPool<byte>.Shared.Rent(256 * 1024);
         try
@@ -332,7 +341,7 @@ internal sealed class ExtractionRecoveryJournal : IDisposable
         finally { ArrayPool<byte>.Shared.Return(buffer); }
     }
 
-    private static bool Matches(string file, string hash, CancellationToken token) =>
+    private bool Matches(string file, string hash, CancellationToken token) =>
         File.Exists(file) && string.Equals(Hash(file, token), hash, StringComparison.OrdinalIgnoreCase);
 
     public void Dispose()

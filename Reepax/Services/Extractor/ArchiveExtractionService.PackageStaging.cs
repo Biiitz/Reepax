@@ -60,7 +60,8 @@ public partial class ArchiveExtractionService
     }
 
     private async Task<PreparedPackageArchive?> ExtractPreparedPackageArchiveAsync(
-        DownloadPackage package, PreparedPackageArchive prepared, string target,
+        DownloadPackage package, PreparedPackageArchive prepared, PackageExtractionWorkspace batch,
+        string destination,
         Action<string> status, Action<double> progress, CancellationToken token, ManualResetEventSlim pauseEvent,
         SystemIntegration.PowerManagementService.KeepAwakeScope keepAwake)
     {
@@ -77,26 +78,32 @@ public partial class ArchiveExtractionService
         while (true)
         {
             Checkpoint();
-            using var workspace = new ArchiveExtractionWorkspace(target);
+            var staging = batch.GetWorkspace(destination);
+            using var attempt = batch.RequiresMerge
+                ? new ArchiveExtractionWorkspace(batch.GetStagingDirectory(destination), staging.Throttle != null)
+                : null;
             Exception? failure = null;
             string? failureStatus = null;
-            bool success = await ExtractArchiveCoreAsync(prepared.Path, workspace.OutputDirectory,
+            bool success = await ExtractArchiveCoreAsync(prepared.Path, attempt ?? staging,
                 message =>
                 {
                     if (ExtractionErrorClassifier.IsExtractionErrorStatus(message)) failureStatus = message;
                     else status(message);
-                }, package.LowResourceExtraction, value => progress(Math.Min(value, 99.0)), prepared.Password,
+                }, value => progress(Math.Min(value, 99.0)), prepared.Password,
                 token, pauseEvent, value => SafeInvoke(() => package.IsExtractionPaused = value),
                 isArchiveEncrypted: prepared.Check.IsEncrypted, failureCallback: error => failure = error,
                 keepAwakeScope: keepAwake, source: prepared.Source).ConfigureAwait(false);
             Checkpoint();
             if (success)
             {
+                if (attempt == null) return prepared;
                 using (await PackagePathOperationGate.Instance.EnterAsync(token).ConfigureAwait(false))
                 {
                     token.ThrowIfCancellationRequested();
-                    workspace.Publish();
+                    attempt.Publish(retainRollback: false, token);
                 }
+                foreach (var (file, digest) in attempt.VerifiedHashes)
+                    staging.VerifiedHashes[Path.GetFullPath(Path.GetRelativePath(attempt.OutputDirectory, file), attempt.TargetDirectory)] = digest;
                 return prepared;
             }
             if (!prepared.Check.IsEncrypted || failure is UnsupportedEncryptedVolumesException ||
@@ -119,6 +126,7 @@ public partial class ArchiveExtractionService
                 else SetPackagePasswordWaiting(package, unconfirmed: ExtractionErrorClassifier.Classify(failure) == ExtractionErrorKind.CorruptArchive);
                 return null;
             }
+            if (attempt == null) batch.DiscardFailedAttempt(staging);
             prepared = retry.Archives.Single();
         }
     }

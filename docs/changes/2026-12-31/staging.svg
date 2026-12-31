@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="780" height="342" viewBox="0 0 780 342" role="img" aria-labelledby="title description" font-family="sans-serif">
+<title id="title">Reads for independent destinations</title><desc id="description">Lower is better. One package / Normal mode 294.7 to 198.7 MiB. One package / Low-resource mode 294.7 to 198.7 MiB. Three packages / Low-resource mode 547.7 to 379.7 MiB.</desc>
+<rect x="0" y="0" width="780.00" height="342" rx="14" fill="#111a2b"/>
+<text x="24" y="36" text-anchor="start" font-size="23" font-weight="700" fill="#e7edf7">Reads for independent destinations</text>
+<text x="24" y="63" text-anchor="start" font-size="15" font-weight="500" fill="#a3b4cf">MiB   /   Lower is better</text>
+<rect x="552" y="26" width="13.00" height="13" rx="4" fill="#a0aec8"/>
+<text x="573" y="38" text-anchor="start" font-size="16" font-weight="500" fill="#e7edf7">Before</text>
+<rect x="665" y="26" width="13.00" height="13" rx="4" fill="#55debc"/>
+<text x="686" y="38" text-anchor="start" font-size="16" font-weight="500" fill="#e7edf7">After</text>
+<path d="M225.0 90 V324" stroke="#2b3850" stroke-width="1"/>
+<text x="225.0" y="84" text-anchor="middle" font-size="14" font-weight="500" fill="#a3b4cf">0</text>
+<path d="M328.0 90 V324" stroke="#2b3850" stroke-width="1"/>
+<text x="328.0" y="84" text-anchor="middle" font-size="14" font-weight="500" fill="#a3b4cf">150</text>
+<path d="M431.0 90 V324" stroke="#2b3850" stroke-width="1"/>
+<text x="431.0" y="84" text-anchor="middle" font-size="14" font-weight="500" fill="#a3b4cf">300</text>
+<path d="M534.0 90 V324" stroke="#2b3850" stroke-width="1"/>
+<text x="534.0" y="84" text-anchor="middle" font-size="14" font-weight="500" fill="#a3b4cf">450</text>
+<path d="M637.0 90 V324" stroke="#2b3850" stroke-width="1"/>
+<text x="637.0" y="84" text-anchor="middle" font-size="14" font-weight="500" fill="#a3b4cf">600</text>
+<text x="24" y="119" text-anchor="start" font-size="18" font-weight="600" fill="#e7edf7">One package</text>
+<text x="24" y="142" text-anchor="start" font-size="15" font-weight="500" fill="#a3b4cf">Normal mode</text>
+<rect x="225" y="101" width="202.36" height="16" rx="3" fill="#a0aec8"/>
+<text x="753" y="116" text-anchor="end" font-size="19" font-weight="700" fill="#a0aec8">294.7</text>
+<rect x="225" y="127" width="136.44" height="16" rx="3" fill="#55debc"/>
+<text x="753" y="142" text-anchor="end" font-size="19" font-weight="700" fill="#55debc">198.7</text>
+<path d="M24 161 H756" stroke="#28354b"/>
+<text x="24" y="197" text-anchor="start" font-size="18" font-weight="600" fill="#e7edf7">One package</text>
+<text x="24" y="220" text-anchor="start" font-size="15" font-weight="500" fill="#a3b4cf">Low-resource mode</text>
+<rect x="225" y="179" width="202.36" height="16" rx="3" fill="#a0aec8"/>
+<text x="753" y="194" text-anchor="end" font-size="19" font-weight="700" fill="#a0aec8">294.7</text>
+<rect x="225" y="205" width="136.44" height="16" rx="3" fill="#55debc"/>
+<text x="753" y="220" text-anchor="end" font-size="19" font-weight="700" fill="#55debc">198.7</text>
+<path d="M24 239 H756" stroke="#28354b"/>
+<text x="24" y="275" text-anchor="start" font-size="18" font-weight="600" fill="#e7edf7">Three packages</text>
+<text x="24" y="298" text-anchor="start" font-size="15" font-weight="500" fill="#a3b4cf">Low-resource mode</text>
+<rect x="225" y="257" width="376.09" height="16" rx="3" fill="#a0aec8"/>
+<text x="753" y="272" text-anchor="end" font-size="19" font-weight="700" fill="#a0aec8">547.7</text>
+<rect x="225" y="283" width="260.73" height="16" rx="3" fill="#55debc"/>
+<text x="753" y="298" text-anchor="end" font-size="19" font-weight="700" fill="#55debc">379.7</text>
+</svg>

@@ -14,6 +14,40 @@ namespace Reepax.Tests;
 
 public partial class ArchivePasswordTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task EncryptedSolidRar_PublishesEachFileOnlyOnce(bool lowResource)
+    {
+        CopyDecoderFixture("solid");
+        var package = new DownloadPackage { Name = "Example package", SaveDirectory = _tempDirectory,
+            AutoExtractArchives = true, AutoPar2Repair = false, LowResourceExtraction = lowResource,
+            DeleteArchiveAfterExtraction = false, MoveArchiveToRecycleBin = false };
+        var parts = Directory.GetFiles(_tempDirectory, "solid.part*.rar").Order().ToArray();
+        package.AddItems(parts.Select(CompletedArchiveItem).ToArray());
+        SettingsService.Instance.ReplaceArchivePasswords(["WrongKey", " Fixture Key "]);
+        var moves = new List<string>();
+        var previous = ExtractionRecoveryJournal.PublicationCheckpoint;
+        try
+        {
+            ExtractionRecoveryJournal.PublicationCheckpoint = (path, phase) =>
+            {
+                if (phase == ExtractionPublicationBoundary.ReplacementMoved) moves.Add(path);
+            };
+            Assert.True(await ArchiveExtractionService.Instance.CheckAndExtractPackageAsync(package));
+        }
+        finally { ExtractionRecoveryJournal.PublicationCheckpoint = previous; }
+
+        string first = Path.Combine(_tempDirectory, "payload.bin");
+        string second = Path.Combine(_tempDirectory, "companion.bin");
+        Assert.Equal(CreateDecoderPayload(24593), File.ReadAllBytes(first));
+        Assert.Equal(CreateDecoderPayload(18017), File.ReadAllBytes(second));
+        Assert.All(parts, path => Assert.True(File.Exists(path)));
+        Assert.Empty(Directory.GetDirectories(_tempDirectory, ".archive-work-*"));
+        Assert.Equal(1, SettingsService.Instance.GetArchivePasswordEntries()[1].SuccessCount);
+        Assert.Equal(new[] { first, second }.Order(), moves.Order());
+    }
+
     public static IEnumerable<object[]> DecoderReadCases()
     {
         foreach (var family in new[] { "volumes", "compressed", "solid", "plain" })

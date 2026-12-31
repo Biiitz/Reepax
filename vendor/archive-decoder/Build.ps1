@@ -6,7 +6,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$packageVersion = '0.50.4-reepax.3'
+$packageVersion = '0.50.4-reepax.4'
 # MSBuild skips equal-sized DLLs with identical timestamps on incremental builds.
 $entryTime = [DateTimeOffset]::new(2000, 1, 1, 0, 0, 0, [TimeSpan]::Zero).AddDays([int]$packageVersion.Split('.')[-1])
 $licenseName = 'SHARPCOMPRESS_NOTICES.txt'
@@ -67,15 +67,17 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Source extraction failed.' }
     $sourceRoot = Join-Path $temporary ('sharpcompress-' + $sourceCommit)
     $patch = Join-Path $PSScriptRoot 'Decoder.patch'
-    & git -C $sourceRoot apply --check --whitespace=error $patch
+    & git -c core.longpaths=true -C $sourceRoot apply --check --whitespace=error $patch
     if ($LASTEXITCODE -ne 0) { throw 'The decoder patch does not match the pinned source.' }
-    & git -C $sourceRoot apply --whitespace=error $patch
+    & git -c core.longpaths=true -C $sourceRoot apply --whitespace=error $patch
     if ($LASTEXITCODE -ne 0) { throw 'Applying the decoder patch failed.' }
 
     $buildDirectory = Join-Path $temporary 'build'
     New-Item -ItemType Directory -Path $buildDirectory | Out-Null
     $project = Join-Path $buildDirectory 'ArchiveDecoder.csproj'
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'ArchiveDecoder.csproj') -Destination $project
+    # Compile the same block CRC implementation used by Reepax for ZIP and 7z.
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../../Reepax/Services/Verification/Crc32.cs') -Destination $buildDirectory
     & dotnet build $project --configuration Release --verbosity minimal "-p:DecoderSourceRoot=$sourceRoot"
     if ($LASTEXITCODE -ne 0) { throw 'Building the corrected decoder failed.' }
 

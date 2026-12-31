@@ -1427,3 +1427,66 @@
          );
          if (Entry.IsRarV3)
          {
+--- a/src/SharpCompress/Compressors/Rar/RarCRC.cs
++++ b/src/SharpCompress/Compressors/Rar/RarCRC.cs
+@@ -14,9 +14,5 @@
+         var size = Math.Min(data.Length - offset, count);
+ 
+-        for (var i = 0; i < size; i++)
+-        {
+-            startCrc = (crcTab[((int)startCrc ^ data[offset + i]) & 0xff] ^ (startCrc >> 8));
+-        }
+-        return (startCrc);
++        return size <= 0 ? startCrc : Reepax.Services.Verification.Crc32.Update(startCrc, data.Slice(offset, size));
+     }
+ 
+--- a/src/SharpCompress/Compressors/Rar/UnpackV2017/Unpack.unpackinline_cpp.cs
++++ b/src/SharpCompress/Compressors/Rar/UnpackV2017/Unpack.unpackinline_cpp.cs
+@@ -1,2 +1,3 @@
++using System;
+ using static SharpCompress.Compressors.Rar.UnpackV2017.PackDef;
+ 
+@@ -26,5 +27,26 @@
+             // to "& MaxWinMask" pointer protection.
+ 
+-            // TODO: sharpcompress: non-optimized loop, we may be able to unroll and speed up
++            // A match may reference bytes it is still producing. Copy only the available
++            // prefix, then double it until the complete match is present.
++            if (Length >= 16 && Distance > 0)
++            {
++                var target = this.Window.AsSpan((int)UnpPtr, (int)Length);
++                if (Distance == 1)
++                    target.Fill(this.Window[SrcPtr]);
++                else
++                {
++                    int copied = (int)Math.Min(Length, Distance);
++                    this.Window.AsSpan((int)SrcPtr, copied).CopyTo(target);
++                    while (copied < target.Length)
++                    {
++                        int next = Math.Min(copied, target.Length - copied);
++                        target.Slice(0, next).CopyTo(target.Slice(copied));
++                        copied += next;
++                    }
++                }
++                UnpPtr += Length;
++                return;
++            }
++
+             var Window = this.Window;
+             while (Length-- > 0)
+--- a/src/SharpCompress/Common/SevenZip/SevenZipFilePart.cs
++++ b/src/SharpCompress/Common/SevenZip/SevenZipFilePart.cs
+@@ -104,5 +104,5 @@
+     private CompressionType GetCompression()
+     {
+-        if (Header.IsDir)
++        if (Header.IsDir || !Header.HasStream)
+         {
+             return CompressionType.None;
+@@ -122,4 +122,5 @@
+     internal bool IsEncrypted =>
+         !Header.IsDir
+-        && Folder?._coders.FindIndex(c => c._methodId._id == CMethodId.K_AES_ID) != -1;
++        && Header.HasStream
++        && Folder!._coders.Any(c => c._methodId._id == CMethodId.K_AES_ID);
+ }

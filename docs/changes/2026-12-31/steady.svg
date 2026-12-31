@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="780" height="366" viewBox="0 0 780 366" role="img" aria-labelledby="title description" font-family="sans-serif">
+<title id="title">Speed during a 48 MiB download</title><desc id="description">Three traces per build. With a 16 MiB/s app limit and an 8 MiB/s source, reported speeds rose from around 4 to nearly 8 MiB/s.</desc>
+<rect x="0" y="0" width="780.00" height="366" rx="14" fill="#111a2b"/>
+<text x="24" y="36" text-anchor="start" font-size="23" font-weight="700" fill="#e7edf7">Speed during a 48 MiB download</text>
+<text x="24" y="63" text-anchor="start" font-size="15" font-weight="500" fill="#a3b4cf">Reported MiB/s   /   8 MiB/s source   /   16 MiB/s app limit</text>
+<rect x="552" y="26" width="13.00" height="13" rx="4" fill="#a0aec8"/>
+<text x="573" y="38" text-anchor="start" font-size="16" font-weight="500" fill="#e7edf7">Before</text>
+<rect x="665" y="26" width="13.00" height="13" rx="4" fill="#55debc"/>
+<text x="686" y="38" text-anchor="start" font-size="16" font-weight="500" fill="#e7edf7">After</text>
+<path d="M62 297 H748" stroke="#304058"/>
+<text x="44" y="302" text-anchor="end" font-size="15" font-weight="500" fill="#a3b4cf">0</text>
+<path d="M62 257 H748" stroke="#304058"/>
+<text x="44" y="262" text-anchor="end" font-size="15" font-weight="500" fill="#a3b4cf">2</text>
+<path d="M62 217 H748" stroke="#304058"/>
+<text x="44" y="222" text-anchor="end" font-size="15" font-weight="500" fill="#a3b4cf">4</text>
+<path d="M62 177 H748" stroke="#304058"/>
+<text x="44" y="182" text-anchor="end" font-size="15" font-weight="500" fill="#a3b4cf">6</text>
+<path d="M62 137 H748" stroke="#304058"/>
+<text x="44" y="142" text-anchor="end" font-size="15" font-weight="500" fill="#a3b4cf">8</text>
+<path d="M62 97 H748" stroke="#304058"/>
+<text x="44" y="102" text-anchor="end" font-size="15" font-weight="500" fill="#a3b4cf">10</text>
+<path d="M62 97 V297" stroke="#27364d"/>
+<text x="62" y="321" text-anchor="middle" font-size="15" font-weight="500" fill="#a3b4cf">0</text>
+<path d="M160 97 V297" stroke="#27364d"/>
+<text x="160" y="321" text-anchor="middle" font-size="15" font-weight="500" fill="#a3b4cf">2</text>
+<path d="M258 97 V297" stroke="#27364d"/>
+<text x="258" y="321" text-anchor="middle" font-size="15" font-weight="500" fill="#a3b4cf">4</text>
+<path d="M356 97 V297" stroke="#27364d"/>
+<text x="356" y="321" text-anchor="middle" font-size="15" font-weight="500" fill="#a3b4cf">6</text>
+<path d="M454 97 V297" stroke="#27364d"/>
+<text x="454" y="321" text-anchor="middle" font-size="15" font-weight="500" fill="#a3b4cf">8</text>
+<path d="M552 97 V297" stroke="#27364d"/>
+<text x="552" y="321" text-anchor="middle" font-size="15" font-weight="500" fill="#a3b4cf">10</text>
+<path d="M650 97 V297" stroke="#27364d"/>
+<text x="650" y="321" text-anchor="middle" font-size="15" font-weight="500" fill="#a3b4cf">12</text>
+<path d="M748 97 V297" stroke="#27364d"/>
+<text x="748" y="321" text-anchor="middle" font-size="15" font-weight="500" fill="#a3b4cf">14</text>
+<text x="400" y="346" text-anchor="middle" font-size="15" font-weight="500" fill="#a3b4cf">Elapsed time (seconds)</text>
+<polyline points="77.4,195.9 92.3,203.2 107.6,209.2 122.6,213.0 137.4,215.4 152.3,217.0 167.2,218.4 182.2,219.3 197.1,220.0 212.0,220.0 226.8,220.0 242.0,219.8 256.8,219.7 271.7,220.3 286.5,219.9 301.3,219.4 316.1,218.9 331.1,218.6 345.9,218.4 360.8,218.3 375.6,218.1 390.4,218.0 405.3,218.3 420.1,218.7 435.4,219.2 450.4,219.1 465.3,219.2 480.1,219.0 495.0,218.6 510.3,218.3 525.1,218.2 540.4,218.1 555.2,217.4 570.1,216.5 585.4,215.8 600.3,215.0 615.6,214.3 630.4,213.7 645.2,213.1" fill="none" stroke="#a0aec8" stroke-width="2.6" opacity="0.85" stroke-linejoin="round"/>
+<polyline points="77.1,224.7 92.0,222.7 106.8,221.7 121.7,221.0 137.0,220.8 151.8,220.5 166.8,220.4 181.7,220.4 196.5,220.5 211.4,220.2 226.5,219.9 241.8,219.7 256.6,219.4 271.3,219.3 286.2,219.5 301.0,219.6 315.9,219.6 330.7,219.6 345.6,219.6 360.4,219.4 375.4,219.4 390.3,219.3 405.2,219.3 420.1,219.3 434.9,219.6 450.5,219.8 465.4,219.9 480.4,220.0 495.2,219.9 510.1,219.7 524.8,219.3 539.8,219.1 554.9,218.9 569.9,218.7 584.9,218.6 599.8,218.7 614.6,218.9 629.5,218.8 644.3,218.7 659.2,218.5" fill="none" stroke="#a0aec8" stroke-width="2.6" opacity="0.85" stroke-linejoin="round"/>
+<polyline points="77.6,228.9 92.5,227.2 107.2,224.5 121.9,221.2 137.1,218.8 152.0,217.5 167.1,216.9 182.4,216.2 197.4,216.0 212.2,215.9 227.1,216.1 241.9,216.2 256.8,216.5 272.1,216.7 287.1,216.9 302.2,217.5 317.0,218.6 331.9,219.4 347.2,220.0 362.1,220.5 377.0,221.1 391.9,221.5 406.8,221.8 421.6,222.0 436.4,221.9 451.7,221.7 466.4,221.4 481.1,220.9 496.0,220.5 511.0,220.1 525.8,219.9 540.7,219.7 555.5,219.5 570.3,219.5 585.2,219.2 600.3,218.9 615.2,218.6 629.9,218.6 644.9,218.6 659.8,218.8" fill="none" stroke="#a0aec8" stroke-width="2.6" opacity="0.85" stroke-linejoin="round"/>
+<text x="521" y="251" text-anchor="start" font-size="18" font-weight="650" fill="#a0aec8">12.38 s to finish</text>
+<polyline points="77.5,142.8 92.6,142.8 107.4,142.3 123.0,141.4 138.1,140.6 153.1,140.1 168.6,139.5 184.1,139.1 199.2,138.7 214.7,138.4 229.7,138.3 244.5,138.2 259.5,137.9 274.4,137.6 289.1,137.3 304.8,137.4 320.4,137.3 335.3,137.1 350.1,137.1" fill="none" stroke="#55debc" stroke-width="2.6" opacity="0.85" stroke-linejoin="round"/>
+<polyline points="77.6,146.1 92.9,144.5 108.1,142.9 122.9,141.8 138.2,140.9 153.5,140.2 168.6,139.6 183.5,138.9 198.4,138.6 213.2,138.3 228.0,138.2 242.9,138.0 257.7,138.0 272.9,137.7 287.7,137.5 303.0,137.5 318.0,137.5 332.9,137.3 347.7,137.2" fill="none" stroke="#55debc" stroke-width="2.6" opacity="0.85" stroke-linejoin="round"/>
+<polyline points="77.3,147.5 92.2,146.2 107.4,144.2 122.4,143.0 137.2,141.6 152.5,140.6 167.3,140.0 183.0,139.6 197.9,139.1 212.7,138.7 227.6,138.5 243.1,138.3 257.9,138.0 272.7,137.8 287.4,137.5 302.3,137.4 317.3,137.2 332.5,137.2 347.8,137.1" fill="none" stroke="#55debc" stroke-width="2.6" opacity="0.85" stroke-linejoin="round"/>
+<text x="394" y="145" text-anchor="start" font-size="18" font-weight="650" fill="#55debc">6.11 s to finish</text>
+</svg>

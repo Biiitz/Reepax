@@ -293,6 +293,47 @@ public class ArchiveExtractionTests : IDisposable
     }
 
     [Fact]
+    public void LowResourceBudget_SharesTimeAcrossWritersWithoutCatchUpAfterPause()
+    {
+        var budget = new ExtractionThrottle.Budget();
+        Assert.Equal(0, budget.Reserve(100, 8));
+        Assert.Equal(16, budget.Reserve(100, 8));
+        Assert.Equal(24, budget.Reserve(100, 8));
+        Assert.Equal(0, budget.Reserve(124, 4));
+        Assert.Equal(20, budget.Reserve(5000, 20));
+    }
+
+    [Fact]
+    public async Task LowResourceExtraction_CancellationWhileWritingKeepsOriginalAndRemovesStaging()
+    {
+        var root = Directory.CreateTempSubdirectory("ExtractionThrottle_");
+        try
+        {
+            string zipPath = Path.Combine(root.FullName, "sample.zip");
+            string target = Path.Combine(root.FullName, "payload.bin");
+            File.WriteAllBytes(target, [4, 5, 6]);
+            using (var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+            using (var entry = zip.CreateEntry("payload.bin", CompressionLevel.NoCompression).Open())
+                entry.Write(new byte[4 * 1024 * 1024]);
+            using var cancel = new CancellationTokenSource();
+            var progress = new List<double>();
+            bool success = await ArchiveExtractionService.Instance.ExtractArchiveAsync(zipPath, root.FullName,
+                lowResourceMode: true, cancellationToken: cancel.Token, progressCallback: value =>
+                {
+                    progress.Add(value);
+                    if (value > 0) cancel.Cancel();
+                });
+            Assert.False(success);
+            Assert.True(cancel.IsCancellationRequested);
+            Assert.DoesNotContain(100.0, progress);
+            Assert.Equal(new byte[] { 4, 5, 6 }, File.ReadAllBytes(target));
+            Assert.True(File.Exists(zipPath));
+            Assert.Empty(root.GetDirectories(".archive-work-*"));
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
     public async Task ExtractArchiveAsync_WithLowResourceExtraction_ExtractsSuccessfully()
     {
         var testDir = Path.Combine(Path.GetTempPath(), "Reepax_LowResTest_" + Guid.NewGuid().ToString("N"));

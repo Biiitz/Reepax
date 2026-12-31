@@ -75,7 +75,7 @@ public partial class Par2RepairService
                     }
 
                     statusCallback?.Invoke(Loc.Get("Status_Par2Verifying"));
-                    var verification = await VerifyAsync(selection.Path, statusCallback, progressCallback, linked.Token);
+                    var verification = await VerifyCoreAsync(selection.Path, statusCallback, progressCallback, linked.Token, package);
                     linked.Token.ThrowIfCancellationRequested();
                     if (selection.LooseTargets is { } looseTargets && verification.Status != Par2VerificationStatus.AllFilesIntact)
                     {

@@ -11,23 +11,43 @@ namespace Reepax.Services.Extractor;
 internal sealed class PackageExtractionWorkspace : IDisposable
 {
     private readonly string[] _roots;
+    private readonly bool _lowResource;
     private readonly Dictionary<string, ArchiveExtractionWorkspace> _workspaces = new(StringComparer.OrdinalIgnoreCase);
 
-    internal PackageExtractionWorkspace(IEnumerable<string> targets)
+    internal bool RequiresMerge { get; }
+
+    internal PackageExtractionWorkspace(IReadOnlyCollection<string> targets, bool lowResource = false)
     {
+        _lowResource = lowResource;
         var directories = targets.Select(path => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)))
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         _roots = directories.Where(path => !directories.Any(other =>
             !string.Equals(path, other, StringComparison.OrdinalIgnoreCase) && IsWithin(path, other))).ToArray();
+        // Duplicate or nested destinations share a root and must preserve earlier output on retry.
+        RequiresMerge = _roots.Length != targets.Count;
     }
 
-    internal string GetStagingDirectory(string target)
+    internal ArchiveExtractionWorkspace GetWorkspace(string target)
     {
         target = Path.TrimEndingDirectorySeparator(Path.GetFullPath(target));
         string root = _roots.First(root => string.Equals(root, target, StringComparison.OrdinalIgnoreCase) || IsWithin(target, root));
         if (!_workspaces.TryGetValue(root, out var workspace))
-            _workspaces.Add(root, workspace = new ArchiveExtractionWorkspace(root));
-        return Path.Combine(workspace.OutputDirectory, Path.GetRelativePath(root, target));
+            _workspaces.Add(root, workspace = new ArchiveExtractionWorkspace(root, _lowResource));
+        return workspace;
+    }
+
+    internal string GetStagingDirectory(string target)
+    {
+        var workspace = GetWorkspace(target);
+        return Path.Combine(workspace.OutputDirectory, Path.GetRelativePath(workspace.TargetDirectory, target));
+    }
+
+    internal void DiscardFailedAttempt(ArchiveExtractionWorkspace staging)
+    {
+        if (RequiresMerge || _workspaces.GetValueOrDefault(staging.TargetDirectory) != staging)
+            throw new InvalidOperationException("Cannot discard a shared extraction workspace.");
+        _workspaces.Remove(staging.TargetDirectory);
+        staging.Dispose();
     }
 
     internal ExtractedPackageFile[] Publish(IEnumerable<string> reservedPaths, CancellationToken cancellationToken,

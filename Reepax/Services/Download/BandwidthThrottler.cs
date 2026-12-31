@@ -5,15 +5,16 @@ using System.Threading.Tasks;
 
 namespace Reepax.Services.Download;
 
-/// <summary>
-/// Pre-gated virtual-clock rate limiter for controlling download bandwidth.
-/// Features serialized time-slot scheduling across concurrent connections to prevent overshoot,
-/// sub-second micro-slicing, immediate dynamic limit responsiveness, and unused quota refund.
-/// </summary>
+/// <summary>Shares a single schedule across all readers using this limit.</summary>
 public class BandwidthThrottler
 {
-    private long _maxBytesPerSecond = 0; // 0 = unlimited
-    private long _nextAvailableTimestamp = Stopwatch.GetTimestamp();
+    internal Func<long> Timestamp { get; init; } = Stopwatch.GetTimestamp;
+    internal Func<int, CancellationToken, Task> DelayAsync { get; init; } = Task.Delay;
+
+    // Absorb a late timer tick without accumulating credit across pauses or slow reads.
+    private static readonly long MaxDriftTicks = Stopwatch.Frequency / 50;
+    private long _maxBytesPerSecond;
+    private long? _nextAvailableTimestamp;
     private CancellationTokenSource _limitChangeCts = new();
     private readonly object _lock = new();
 
@@ -22,157 +23,98 @@ public class BandwidthThrottler
         get => Interlocked.Read(ref _maxBytesPerSecond);
         set
         {
+            CancellationTokenSource previous;
             lock (_lock)
             {
                 Interlocked.Exchange(ref _maxBytesPerSecond, Math.Max(0, value));
-                _nextAvailableTimestamp = Stopwatch.GetTimestamp();
-
-                try
-                {
-                    _limitChangeCts.Cancel();
-                    _limitChangeCts.Dispose();
-                }
-                catch { }
-                _limitChangeCts = new CancellationTokenSource();
+                _nextAvailableTimestamp = null;
+                previous = _limitChangeCts;
+                _limitChangeCts = new();
             }
+            using (previous) previous.Cancel();
         }
     }
 
-    /// <summary>
-    /// Calculates the optimal chunk size to pass to Stream.ReadAsync based on the active speed limit
-    /// and the number of active concurrent streams. Clamps reading size to fine-grained sub-second slices
-    /// (~30ms-50ms) to prevent TCP socket buffer bloat and ensure silky-smooth, continuous data flow without bursts.
-    /// </summary>
     public int GetOptimalReadChunkSize(int desiredMax, long additionalLimit = 0, int activeStreams = 1)
     {
-        long limit = Interlocked.Read(ref _maxBytesPerSecond);
+        long limit = MaxBytesPerSecond;
         if (additionalLimit > 0 && (limit <= 0 || additionalLimit < limit))
-        {
             limit = additionalLimit;
-        }
+        if (limit <= 0) return desiredMax;
 
-        if (limit <= 0)
-        {
-            return desiredMax;
-        }
-
-        activeStreams = Math.Max(1, activeStreams);
-        long perStreamLimit = Math.Max(1024, limit / activeStreams);
-
-        // Target ~20 read slices per second (~50ms per slice) for smooth progress
-        long targetSlice = perStreamLimit / 20;
-
+        // Target 50 ms slices at low rates, bounded by the available buffer.
+        long targetSlice = limit / Math.Max(1, activeStreams) / 20;
         int minClamp = activeStreams > 1 ? 2 * 1024 : 4 * 1024;
-        int clamped = (int)Math.Clamp(targetSlice, minClamp, 64 * 1024);
-        return Math.Min(desiredMax, clamped);
+        return Math.Min(desiredMax, (int)Math.Clamp(targetSlice, minClamp, 64 * 1024));
     }
 
-    /// <summary>
-    /// Pre-gates a network read by reserving an exact serialized time slot for the requested byte quota.
-    /// If another connection has already reserved bandwidth, this call delays until the slot is available
-    /// BEFORE reading from the socket, completely eliminating burst overshoots and socket buffer bloat.
-    /// </summary>
-    public async Task AcquireReadQuotaAsync(int bytes, CancellationToken cancellationToken)
-    {
-        long limit = Interlocked.Read(ref _maxBytesPerSecond);
-        if (limit <= 0 || bytes <= 0)
-            return;
+    public Task AcquireReadQuotaAsync(int bytes, CancellationToken cancellationToken) =>
+        ReserveAsync(bytes, cancellationToken).AsTask();
 
+    // Return the limit generation so an old read cannot refund a newer reservation.
+    internal async ValueTask<CancellationToken> ReserveAsync(int bytes, CancellationToken cancellationToken)
+    {
+        if (MaxBytesPerSecond <= 0 || bytes <= 0) return default;
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
-
-            limit = Interlocked.Read(ref _maxBytesPerSecond);
-            if (limit <= 0 || bytes <= 0)
-                return;
-
-            long now = Stopwatch.GetTimestamp();
-            int waitMs;
-            CancellationToken limitChangeToken;
-            CancellationTokenSource linkedCts;
-
+            long waitTicks;
+            CancellationToken generation;
+            CancellationTokenSource linked;
             lock (_lock)
             {
-                limit = Interlocked.Read(ref _maxBytesPerSecond);
-                if (limit <= 0)
-                    return;
-
-                double durationSec = (double)bytes / limit;
-                long durationTicks = (long)(durationSec * Stopwatch.Frequency);
-                if (durationTicks < 1) durationTicks = 1;
-
-                if (_nextAvailableTimestamp < now)
-                {
-                    _nextAvailableTimestamp = now;
-                }
-
-                long scheduledStart = _nextAvailableTimestamp;
-                _nextAvailableTimestamp = scheduledStart + durationTicks;
-
-                long waitTicks = scheduledStart - now;
-                if (waitTicks <= 0)
-                    return;
-
-                waitMs = (int)Math.Ceiling((double)waitTicks / Stopwatch.Frequency * 1000.0);
-                if (waitMs <= 0)
-                    return;
-
-                // Register before the limit-change source can be canceled and disposed.
-                limitChangeToken = _limitChangeCts.Token;
-                linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, limitChangeToken);
+                long limit = _maxBytesPerSecond;
+                if (limit <= 0) return default;
+                long now = Timestamp();
+                long start = _nextAvailableTimestamp ?? now;
+                if (now - start > MaxDriftTicks) start = now;
+                _nextAvailableTimestamp = start + Math.Max(1, DurationTicks(bytes, limit));
+                waitTicks = start - now;
+                generation = _limitChangeCts.Token;
+                if (waitTicks <= 0) return generation;
+                linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, generation);
             }
 
             try
             {
-                using (linkedCts)
+                using (linked)
                 {
-                    await Task.Delay(waitMs, linkedCts.Token).ConfigureAwait(false);
-                    return;
+                    int waitMs = (int)Math.Min(int.MaxValue, Math.Ceiling(waitTicks * 1000.0 / Stopwatch.Frequency));
+                    await DelayAsync(waitMs, linked.Token).ConfigureAwait(false);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (!generation.IsCancellationRequested) return generation;
                 }
             }
-            catch (OperationCanceledException) when (limitChangeToken.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (generation.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
             {
-                // Speed limit was dynamically changed or removed while sleeping; re-evaluate immediately
-                continue;
+                // Rejoin the schedule at the new rate.
             }
             catch (OperationCanceledException)
             {
-                RefundUnusedQuota(bytes);
+                RefundUnusedQuota(bytes, generation);
                 throw;
             }
         }
     }
 
-    /// <summary>
-    /// Refunds reserved time if a network read returned fewer bytes than requested or was canceled,
-    /// ensuring subsequent connections and slices are not needlessly throttled.
-    /// </summary>
+    private static long DurationTicks(int bytes, long limit) => (long)((double)bytes * Stopwatch.Frequency / limit);
+
     public void RefundUnusedQuota(int unusedBytes)
     {
-        if (unusedBytes <= 0) return;
-        long limit = Interlocked.Read(ref _maxBytesPerSecond);
-        if (limit <= 0) return;
+        lock (_lock) RefundUnusedQuota(unusedBytes, _limitChangeCts.Token);
+    }
 
+    internal void RefundUnusedQuota(int unusedBytes, CancellationToken generation)
+    {
+        if (unusedBytes <= 0 || !generation.CanBeCanceled) return;
         lock (_lock)
         {
-            double refundSec = (double)unusedBytes / limit;
-            long refundTicks = (long)(refundSec * Stopwatch.Frequency);
-            long now = Stopwatch.GetTimestamp();
-            _nextAvailableTimestamp -= refundTicks;
-            if (_nextAvailableTimestamp < now)
-            {
-                _nextAvailableTimestamp = now;
-            }
+            if (_maxBytesPerSecond <= 0 || generation != _limitChangeCts.Token) return;
+            // Keep the virtual start time even if a partial read finished after its slot.
+            _nextAvailableTimestamp -= DurationTicks(unusedBytes, _maxBytesPerSecond);
         }
     }
 
-    /// <summary>
-    /// Enforces the bandwidth limit using virtual-clock reservation scheduling.
-    /// Multiple concurrent chunks are scheduled serially in time so total aggregate
-    /// throughput never exceeds MaxBytesPerSecond, completely eliminating parallel overshoot.
-    /// </summary>
-    public Task ThrottleAsync(int bytes, CancellationToken cancellationToken)
-    {
-        return AcquireReadQuotaAsync(bytes, cancellationToken);
-    }
+    public Task ThrottleAsync(int bytes, CancellationToken cancellationToken) =>
+        AcquireReadQuotaAsync(bytes, cancellationToken);
 }

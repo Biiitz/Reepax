@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -14,10 +15,13 @@ internal sealed class ArchiveExtractionWorkspace : IDisposable
     private bool _publicationPending;
     internal string OutputDirectory { get; }
     internal string TargetDirectory => _target;
+    internal Dictionary<string, string> VerifiedHashes { get; } = new(StringComparer.OrdinalIgnoreCase);
+    internal ExtractionThrottle? Throttle { get; }
 
-    internal ArchiveExtractionWorkspace(string targetDirectory)
+    internal ArchiveExtractionWorkspace(string targetDirectory, bool lowResource = false)
     {
         _target = Path.TrimEndingDirectorySeparator(Path.GetFullPath(targetDirectory));
+        if (lowResource) Throttle = new ExtractionThrottle(_target);
         RejectReparsePoints(_target);
         ExtractionRecoveryJournal.RecoverPending(_target);
         _createdTarget = !Directory.Exists(_target);
@@ -25,7 +29,7 @@ internal sealed class ArchiveExtractionWorkspace : IDisposable
         string root = Path.Combine(_target, ".archive-work-" + Guid.NewGuid().ToString("N"));
         OutputDirectory = Path.Combine(root, "output");
         Directory.CreateDirectory(OutputDirectory);
-        try { _journal = new ExtractionRecoveryJournal(root); }
+        try { _journal = new ExtractionRecoveryJournal(root, lowResource: lowResource); }
         catch
         {
             try
@@ -47,7 +51,8 @@ internal sealed class ArchiveExtractionWorkspace : IDisposable
         if (_publicationPending) throw new InvalidOperationException("Publication is already pending.");
         try
         {
-            _journal.Prepare(OutputDirectory, cancellationToken, preserveExisting);
+            using var priority = Throttle == null ? null : new ExtractionThrottle.BackgroundPriority();
+            _journal.Prepare(OutputDirectory, cancellationToken, preserveExisting, VerifiedHashes);
             _publicationPending = true;
             _journal.Publish(cancellationToken);
             if (!retainRollback) CommitAll(new[] { this });
@@ -77,8 +82,9 @@ internal sealed class ArchiveExtractionWorkspace : IDisposable
     {
         for (string? current = path; current != null; current = Path.GetDirectoryName(current))
         {
-            if ((File.Exists(current) || Directory.Exists(current)) &&
-                (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+            // Read fresh attributes once per component. Missing paths report -1.
+            var attributes = new FileInfo(current).Attributes;
+            if (attributes != (FileAttributes)(-1) && (attributes & FileAttributes.ReparsePoint) != 0)
                 throw new IOException("Linked extraction destinations are not supported.");
         }
     }

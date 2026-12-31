@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.IO;
 using Reepax.Models;
 using Reepax.Services.Download;
+using Reepax.Services.Storage;
 using SharpCompress.Archives;
 using SharpCompress.Readers;
 
@@ -225,7 +226,8 @@ public partial class ArchiveExtractionService
             source.Files.SequenceEqual(match.Files, StringComparer.OrdinalIgnoreCase));
     }
 
-    private static IArchive OpenArchiveSource(string path, ReaderOptions options, PackageArchiveSource? source)
+    private static IArchive OpenArchiveSource(string path, ReaderOptions options, PackageArchiveSource? source,
+        bool lowResource = false)
     {
         if (source == null) return ArchiveFactory.OpenArchive(path, options);
 
@@ -234,7 +236,10 @@ public partial class ArchiveExtractionService
         try
         {
             foreach (string file in source.Files)
+            {
                 streams.Add(File.OpenRead(file));
+                if (lowResource) VerificationFileIo.LowerPriority(streams[^1]);
+            }
             if (path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
             {
                 ValidateZipDiskCount(streams[0], streams.Count);

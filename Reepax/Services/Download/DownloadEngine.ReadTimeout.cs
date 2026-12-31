@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using Reepax.Models;
@@ -27,14 +28,21 @@ public partial class DownloadEngine
         : IOException(Loc.Get("Error_DownloadReadTimeout"), inner);
 
     private async Task ExecuteSingleConnectionWithRetriesAsync(DownloadItem item, string tempFilePath,
-        CancellationToken cancellationToken, byte[]? buffer, SegmentFileState? checkpoint, bool restart = false)
+        CancellationToken cancellationToken, byte[]? buffer, SegmentFileState? checkpoint, bool restart = false,
+        HttpResponseMessage? initialResponse = null)
     {
         for (int attempt = 0; ; attempt++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                await ExecuteSingleConnectionCoreAsync(item, tempFilePath, cancellationToken, buffer, checkpoint, restart);
+                if (attempt == 0 && initialResponse != null)
+                {
+                    using (initialResponse)
+                        await ProcessResponseStreamAsync(item, initialResponse, tempFilePath, item.SaveFilePath!, cancellationToken);
+                }
+                else
+                    await ExecuteSingleConnectionCoreAsync(item, tempFilePath, cancellationToken, buffer, checkpoint, restart);
                 return;
             }
             catch (DownloadReadTimeoutException) when (attempt < 2 && !cancellationToken.IsCancellationRequested)
@@ -74,13 +82,24 @@ public partial class DownloadEngine
             });
         }
 
-        private void UpdateReadTimer()
+        private void SetReadPending(bool pending)
         {
             lock (_timerGate)
             {
-                if (!_disposed)
-                    _readCancellation.CancelAfter(_readPending && _browserPause?.IsPaused != true ? _timeout : Timeout.InfiniteTimeSpan);
+                _readPending = pending;
+                ApplyReadTimer();
             }
+        }
+
+        private void UpdateReadTimer()
+        {
+            lock (_timerGate) ApplyReadTimer();
+        }
+
+        private void ApplyReadTimer()
+        {
+            if (!_disposed)
+                _readCancellation.CancelAfter(_readPending && _browserPause?.IsPaused != true ? _timeout : Timeout.InfiniteTimeSpan);
         }
 
         public override bool CanRead => _inner.CanRead;
@@ -106,8 +125,13 @@ public partial class DownloadEngine
                 _readCancellation.Token.ThrowIfCancellationRequested();
                 var read = _inner.ReadAsync(buffer, _readCancellation.Token);
                 // Arm one reusable timer only while an actual network read is pending.
-                lock (_timerGate) _readPending = !read.IsCompleted;
-                UpdateReadTimer();
+                if (read.IsCompletedSuccessfully)
+                {
+                    int received = read.Result;
+                    _readCancellation.Token.ThrowIfCancellationRequested();
+                    return received;
+                }
+                SetReadPending(true);
                 // Finish the cancelled read before its pooled buffer can be reused.
                 int count = await read.ConfigureAwait(false);
                 _readCancellation.Token.ThrowIfCancellationRequested();
@@ -121,8 +145,7 @@ public partial class DownloadEngine
             }
             finally
             {
-                lock (_timerGate) _readPending = false;
-                UpdateReadTimer();
+                if (_readPending) SetReadPending(false);
             }
         }
 

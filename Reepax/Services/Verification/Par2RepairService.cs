@@ -181,11 +181,26 @@ public partial class Par2RepairService
     /// <summary>
     /// Verifies files against a PAR2 set using 'par2 v'.
     /// </summary>
-    public async Task<Par2VerifyResult> VerifyAsync(
+    public Task<Par2VerifyResult> VerifyAsync(
         string par2FilePath,
         Action<string>? statusCallback = null,
         Action<double>? progressCallback = null,
         CancellationToken ct = default)
+        => VerifyCoreAsync(par2FilePath, statusCallback, progressCallback, ct, null);
+
+    private static void ConfigureExtractionLimits(ProcessStartInfo info, DownloadPackage? package)
+    {
+        if (package is not { IsExtracting: true, LowResourceExtraction: true }) return;
+        // Other par2 versions found on PATH may not support the bundled worker's thread options.
+        string bundled = Path.Combine(AppContext.BaseDirectory, "runtimes", "win-x64", "native", "par2.exe");
+        if (!string.Equals(info.FileName, bundled, StringComparison.OrdinalIgnoreCase)) return;
+        info.ArgumentList.Add("-t2");
+        info.ArgumentList.Add("-T1");
+        info.ArgumentList.Add("-m256");
+    }
+
+    private async Task<Par2VerifyResult> VerifyCoreAsync(string par2FilePath,
+        Action<string>? statusCallback, Action<double>? progressCallback, CancellationToken ct, DownloadPackage? package)
     {
         var exePath = ResolvePar2ExecutablePath();
         if (string.IsNullOrEmpty(exePath))
@@ -212,7 +227,7 @@ public partial class Par2RepairService
         var psi = new ProcessStartInfo
         {
             FileName = exePath,
-            ArgumentList = { "v", "-q", par2FilePath },
+            ArgumentList = { "v", "-q" },
             WorkingDirectory = workingDir,
             UseShellExecute = false,
             CreateNoWindow = true,
@@ -222,6 +237,8 @@ public partial class Par2RepairService
             StandardErrorEncoding = Encoding.UTF8
         };
 
+        ConfigureExtractionLimits(psi, package);
+        psi.ArgumentList.Add(par2FilePath);
         var outputBuilder = new StringBuilder();
         var result = new Par2VerifyResult();
 
@@ -352,6 +369,7 @@ public partial class Par2RepairService
             StandardErrorEncoding = Encoding.UTF8
         };
 
+        ConfigureExtractionLimits(psi, package);
         var outputBuilder = new StringBuilder();
         RepairBackupScope? backups = null;
         NativeRepairProcess? native = null;

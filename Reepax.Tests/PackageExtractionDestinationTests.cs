@@ -1,5 +1,6 @@
 using System.IO;
 using System.IO.Compression;
+using System.Windows.Threading;
 using Reepax.Models;
 using Reepax.Services.Download;
 using Reepax.Services.Extractor;
@@ -22,6 +23,107 @@ public sealed class PackageExtractionDestinationTests : IDisposable
     {
         SettingsService.Instance.Settings.DeleteArchiveAfterExtraction = false;
         SettingsService.Instance.Settings.MoveArchiveToRecycleBin = false;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SingleArchive_PublishesOnceOffDispatcherAndPreservesBytes(bool lowResource)
+    {
+        byte[] bytes = new byte[1024 * 1024];
+        new Random(42).NextBytes(bytes);
+        var package = CreateArchivePackage("sample.zip", "payload.bin", bytes, includeExtraFile: false);
+        package.LowResourceExtraction = lowResource;
+        var destination = Path.Combine(_root.FullName, "payload.bin");
+        File.WriteAllBytes(destination, [1, 2]);
+        var ready = new TaskCompletionSource<Dispatcher>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            ready.SetResult(Dispatcher.CurrentDispatcher);
+            Dispatcher.Run();
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        var dispatcher = await ready.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var moves = new List<(string Path, bool OnDispatcher)>();
+        var previous = ExtractionRecoveryJournal.PublicationCheckpoint;
+        try
+        {
+            ExtractionRecoveryJournal.PublicationCheckpoint = (path, phase) =>
+            {
+                if (phase == ExtractionPublicationBoundary.ReplacementMoved)
+                    moves.Add((path, dispatcher.CheckAccess()));
+            };
+            var extraction = await dispatcher.InvokeAsync(() => ArchiveExtractionService.Instance.CheckAndExtractPackageAsync(package)).Task;
+            Assert.True(await extraction);
+            Assert.Equal(bytes, File.ReadAllBytes(destination));
+            Assert.Equal(destination, Assert.Single(package.ExtractedFiles).Path);
+            Assert.DoesNotContain(moves, move => move.OnDispatcher);
+            Assert.Equal(destination, Assert.Single(moves).Path);
+            Assert.Empty(_root.GetDirectories(".archive-work-*"));
+        }
+        finally
+        {
+            ExtractionRecoveryJournal.PublicationCheckpoint = previous;
+            dispatcher.BeginInvokeShutdown(DispatcherPriority.Send);
+            Assert.True(thread.Join(TimeSpan.FromSeconds(10)));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MultipleArchives_IndependentTargetsPublishEachFileOnce(bool lowResource)
+    {
+        var package = CreateArchivePackage("first.update.zip", "first.bin", [1, 2]);
+        AddArchive(package, "second.zip", "extra.txt", [3, 4], includeExtraFile: false);
+        package.LowResourceExtraction = lowResource;
+        string first = Path.Combine(_root.FullName, "first.update");
+        string second = Path.Combine(_root.FullName, "second");
+        var moves = new List<string>();
+        var previous = ExtractionRecoveryJournal.PublicationCheckpoint;
+        try
+        {
+            ExtractionRecoveryJournal.PublicationCheckpoint = (path, phase) =>
+            {
+                if (phase == ExtractionPublicationBoundary.ReplacementMoved) moves.Add(path);
+            };
+            Assert.True(await ArchiveExtractionService.Instance.CheckAndExtractPackageAsync(package));
+        }
+        finally { ExtractionRecoveryJournal.PublicationCheckpoint = previous; }
+
+        Assert.Equal(new byte[] { 1, 2 }, File.ReadAllBytes(Path.Combine(first, "first.bin")));
+        Assert.Equal(new byte[] { 42 }, File.ReadAllBytes(Path.Combine(first, "extra.txt")));
+        Assert.Equal(new byte[] { 3, 4 }, File.ReadAllBytes(Path.Combine(second, "extra.txt")));
+        Assert.Equal(3, package.ExtractedFiles.Count());
+        Assert.Empty(_root.GetDirectories(".archive-work-*", SearchOption.AllDirectories));
+        Assert.Equal(package.ExtractedFiles.Select(file => file.Path).Order(), moves.Order());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MultipleArchives_SharedDestinationPreservesMergeOrder(bool lowResource)
+    {
+        var package = CreateArchivePackage("first.zip", "first.bin", [1, 2]);
+        AddArchive(package, "second.zip", "extra.txt", [3, 4], includeExtraFile: false);
+        package.LowResourceExtraction = lowResource;
+        Assert.True(await ArchiveExtractionService.Instance.CheckAndExtractPackageAsync(package));
+        Assert.Equal(new byte[] { 1, 2 }, File.ReadAllBytes(Path.Combine(_root.FullName, "first.bin")));
+        Assert.Equal(new byte[] { 3, 4 }, File.ReadAllBytes(Path.Combine(_root.FullName, "extra.txt")));
+        Assert.Equal(2, package.ExtractedFiles.Count());
+        Assert.Empty(_root.GetDirectories(".archive-work-*", SearchOption.AllDirectories));
+    }
+
+    [Fact]
+    public void MultipleArchives_NestedTargetCannotDiscardParentOutputOnRetry()
+    {
+        string child = Path.Combine(_root.FullName, "nested");
+        using var batch = new PackageExtractionWorkspace([child, _root.FullName]);
+        string staged = Path.Combine(batch.GetStagingDirectory(_root.FullName), "first.bin");
+        File.WriteAllBytes(staged, [1, 2]);
+        Assert.Throws<InvalidOperationException>(() => batch.DiscardFailedAttempt(batch.GetWorkspace(child)));
+        Assert.Equal(new byte[] { 1, 2 }, File.ReadAllBytes(staged));
     }
 
     [Theory]
@@ -109,6 +211,27 @@ public sealed class PackageExtractionDestinationTests : IDisposable
             Assert.Null(package.PendingArchiveCleanup);
         }
         finally { ConfirmDialog.ShowDialogOverrideForTesting = previousOverride; }
+    }
+
+    [Fact]
+    public async Task DownloadHandleGracePeriod_OnlyWaitsForLockedVolumesAndHonorsCancellation()
+    {
+        string first = Path.Combine(_root.FullName, "sample.001");
+        string second = Path.Combine(_root.FullName, "sample.002");
+        string missing = Path.Combine(_root.FullName, "sample.003");
+        File.WriteAllBytes(first, [1]);
+        File.WriteAllBytes(second, [2]);
+        PackageArchiveSource[] sources = [new(first, [first, second, missing])];
+        using var cancel = new CancellationTokenSource();
+        Task Check() => ArchiveExtractionService.WaitForDownloadHandlesAsync(sources, new HashSet<string> { missing }, cancel.Token);
+
+        Assert.True(Check().IsCompletedSuccessfully);
+        using var writer = File.Open(second, FileMode.Open, FileAccess.Write, FileShare.Read);
+        var waiting = Check();
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
+        writer.Dispose();
+        Assert.Equal(new byte[] { 2 }, File.ReadAllBytes(second));
     }
 
     [Fact]

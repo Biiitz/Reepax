@@ -1,0 +1,427 @@
+using System;
+using System.Buffers;
+using System.Diagnostics;
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Threading;
+using System.Threading.Tasks;
+using Reepax.Models;
+using Reepax.Services.Localization;
+using Reepax.Services.Storage;
+
+namespace Reepax.Services.Download;
+
+public partial class DownloadEngine
+{
+    internal TimeSpan SequentialProgressInterval { get; init; } = TimeSpan.FromMilliseconds(300);
+    internal TimeSpan CheckpointInterval { get; init; } = TimeSpan.FromSeconds(2);
+
+    internal async Task ExecuteSingleConnectionDownloadAsync(
+        DownloadItem item,
+        string tempFilePath,
+        CancellationToken cancellationToken,
+        byte[]? buffer = null)
+        => await ExecuteSingleConnectionWithRetriesAsync(item, tempFilePath, cancellationToken, buffer, null);
+
+    private async Task ExecuteSingleConnectionCoreAsync(
+        DownloadItem item, string tempFilePath, CancellationToken cancellationToken,
+        byte[]? buffer, SegmentFileState? checkpoint, bool restart = false)
+    {
+        var destinationPath = item.SaveFilePath;
+        if (string.IsNullOrWhiteSpace(destinationPath))
+        {
+            throw new InvalidOperationException("Destination path is not defined.");
+        }
+
+        long existingBytes = 0;
+        if (File.Exists(tempFilePath))
+        {
+            existingBytes = new FileInfo(tempFilePath).Length;
+        }
+
+        if (restart) existingBytes = 0;
+        if (checkpoint != null)
+        {
+            long committed = checkpoint.Segments[0].Done;
+            if (!MatchesSource(item, checkpoint) || existingBytes < committed || (!checkpoint.IsUnknownLength && existingBytes > checkpoint.TotalBytes))
+            {
+                checkpoint = null;
+                existingBytes = 0;
+            }
+            else existingBytes = committed;
+        }
+
+        long expectedTotal = checkpoint?.IsUnknownLength == true ? 0 : checkpoint?.TotalBytes ?? item.TotalBytes;
+        bool canCombine = CanCombineResponses(item, checkpoint?.EntityTag);
+        bool mayFinalizeFromDisk = checkpoint == null ? canCombine : checkpoint.ResponseCompleted;
+        if (!canCombine && !mayFinalizeFromDisk) existingBytes = 0;
+
+        using var checkpointLifetime = new SegmentIntegrityLifetime(checkpoint?.Segments ?? new());
+        // Keep the verified bytes protected from replacement until the resumed write takes over.
+        bool completeCandidate = mayFinalizeFromDisk && existingBytes == expectedTotal;
+        using var prefix = checkpoint != null && existingBytes > 0
+            ? new FileStream(tempFilePath, FileMode.Open, completeCandidate ? FileAccess.Read : FileAccess.ReadWrite,
+                FileShare.Read, DetermineBufferSize(expectedTotal), FileOptions.Asynchronous | FileOptions.SequentialScan)
+            : null;
+        if (prefix != null)
+        {
+            var segment = checkpoint!.Segments[0];
+            segment.Integrity = LocalDownloadIntegrity.ReadVerifiedPrefix(prefix.SafeFileHandle, 0, existingBytes, segment.LocalHashes, cancellationToken);
+            segment.Done = existingBytes = segment.Integrity.Length;
+        }
+
+        // Finalize a fully committed transfer after a transient final move failure.
+        if (mayFinalizeFromDisk && existingBytes > 0 && existingBytes == expectedTotal)
+        {
+            prefix?.Dispose();
+            await FinalizeCompletedPartFileAsync(item, tempFilePath, destinationPath, existingBytes, expectedTotal, cancellationToken);
+            return;
+        }
+        if (!canCombine) existingBytes = 0;
+        if (existingBytes == 0 || completeCandidate) prefix?.Dispose();
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, item.DirectDownloadUrl);
+        ApplyRequestHeaders(request, item);
+
+        // Resume support with HTTP Range header
+        if (existingBytes > 0)
+        {
+            request.Headers.Range = new RangeHeaderValue(existingBytes, null);
+            ApplyRangeValidator(request, checkpoint);
+        }
+
+        using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+
+        if (existingBytes > 0 &&
+            (HasEncodedContent(response) || (checkpoint != null &&
+                (response.StatusCode == HttpStatusCode.PreconditionFailed ||
+                 (response.StatusCode == HttpStatusCode.PartialContent && !MatchesRepresentation(response, checkpoint, item))))))
+        {
+            response.Dispose();
+            prefix?.Dispose();
+            await ExecuteSingleConnectionCoreAsync(item, tempFilePath, cancellationToken, buffer, null, restart: true);
+            return;
+        }
+
+        if (existingBytes > 0 && response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
+        {
+            prefix?.Dispose();
+            var range = response.Content.Headers.ContentRange;
+            if (expectedTotal == 0 && range is { HasRange: false } && range.Length == existingBytes &&
+                string.Equals(range.Unit, "bytes", StringComparison.OrdinalIgnoreCase) &&
+                (!string.IsNullOrWhiteSpace(item.ExpectedChecksum) ||
+                 (checkpoint?.EntityTag != null && MatchesRepresentation(response, checkpoint, item))))
+            {
+                await FinalizeCompletedPartFileAsync(item, tempFilePath, destinationPath, existingBytes, existingBytes, cancellationToken);
+                return;
+            }
+
+            response.Dispose();
+            await ExecuteSingleConnectionCoreAsync(item, tempFilePath, cancellationToken, buffer, null, restart: true);
+            return;
+        }
+
+        response.EnsureSuccessStatusCode();
+
+        // If server returned 200 OK instead of 206 Partial Content, the server does not support ranges
+        // and sent the full file from byte 0. In that case, reset existingBytes to 0 and overwrite .part file.
+        bool isPartial = response.StatusCode == HttpStatusCode.PartialContent;
+        long effectiveInitialBytes = isPartial ? existingBytes : 0;
+        bool keepPrefix = effectiveInitialBytes > 0 && !completeCandidate && prefix != null;
+        if (!keepPrefix) prefix?.Dispose();
+
+        await ProcessResponseStreamAsync(item, response, tempFilePath, destinationPath, cancellationToken, effectiveInitialBytes, buffer,
+            isPartial ? checkpoint : null, verifiedPrefix: keepPrefix ? prefix : null);
+    }
+
+    private async Task ProcessResponseStreamAsync(
+        DownloadItem item,
+        HttpResponseMessage response,
+        string tempFilePath,
+        string finalFilePath,
+        CancellationToken cancellationToken,
+        long initialDownloadedBytes = 0,
+        byte[]? buffer = null,
+        SegmentFileState? checkpoint = null,
+        string? sourceKey = null,
+        bool requireNewPartial = false,
+        BrowserPauseState? browserPause = null,
+        FileStream? verifiedPrefix = null)
+    {
+        bool encoded = HasEncodedContent(response);
+        ContentRangeHeaderValue? contentRange = null;
+        if (response.StatusCode == HttpStatusCode.PartialContent)
+        {
+            if (encoded) throw new InvalidDataException("Encoded responses cannot be assembled as byte ranges.");
+            long? resumeTotal = initialDownloadedBytes > 0 && checkpoint is { IsUnknownLength: false }
+                ? checkpoint.TotalBytes : null;
+            contentRange = ValidateContentRange(response, initialDownloadedBytes, resumeTotal);
+        }
+
+        // File sizes from link analysis do not describe the current response.
+        long? expectedEnd = encoded ? null : response.Content.Headers.ContentLength;
+        if (contentRange?.To is long lastByte) expectedEnd = checked(lastByte + 1);
+        long totalBytes = (contentRange != null ? contentRange.Length : expectedEnd) ?? 0;
+        ApplyResponseDigest(response, item);
+        if (contentRange is { Length: null } && string.IsNullOrWhiteSpace(item.ExpectedChecksum))
+            throw new InvalidDataException("The partial response does not establish the total file size.");
+
+        // Try extracting Content-Disposition filename with sanitization & fallback
+        string? extractedFileName = ExtractContentDispositionFileName(response);
+
+        if (!item.IsCustomName && !string.IsNullOrWhiteSpace(extractedFileName) && !string.Equals(item.FileName, extractedFileName, StringComparison.OrdinalIgnoreCase))
+        {
+            // Renaming releases the protected handle. Revalidate the prefix at the new path.
+            verifiedPrefix?.Dispose();
+            verifiedPrefix = null;
+            using var pathLease = await PackagePathOperationGate.Instance.EnterAsync(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            SafeInvoke(() =>
+            {
+                if (!item.Rename(extractedFileName, isUserAction: false)) return;
+                var pkg = QueueManager.Instance.Packages.FirstOrDefault(p => p.Id == item.PackageId || p.Items.Contains(item));
+                if (pkg is { IsCustomName: false })
+                    Extractor.LinkMetadataResolverService.TryUpdatePackageNameUnderLease(pkg);
+            });
+            if (!string.IsNullOrWhiteSpace(item.SaveFilePath))
+            {
+                finalFilePath = item.SaveFilePath;
+                tempFilePath = finalFilePath + ".part";
+            }
+        }
+
+        UiState(item).Clear(cancellationToken);
+
+        int bufferSize = DetermineBufferSize(totalBytes);
+        byte[] rentedBuffer = buffer ?? ArrayPool<byte>.Shared.Rent(bufferSize);
+
+        try
+        {
+            using var networkStream = new NetworkReadTimeoutStream(await response.Content.ReadAsStreamAsync(cancellationToken), NetworkReadTimeout, cancellationToken, browserPause);
+            using var contentStream = await DecodeContentAsync(networkStream, response, cancellationToken);
+            string checkpointPath = tempFilePath + ".segments";
+            if (initialDownloadedBytes == 0)
+            {
+                checkpoint = null;
+                string? entityTag = encoded ? null : GetStrongEntityTag(response);
+                if (!encoded)
+                {
+                    checkpoint = CreateSegments(Math.Max(1, totalBytes), 1);
+                    checkpoint.IsUnknownLength = totalBytes <= 0;
+                    checkpoint.Segments[0].LocalHashes = new();
+                    checkpoint.IsSequential = true;
+                    checkpoint.EntityTag = entityTag;
+                    checkpoint.SourceKey = sourceKey ?? GetSourceKey(item);
+                    if (entityTag != null)
+                        checkpoint.ResponseSourceKey = GetResponseSourceKey(response, checkpoint.SourceKey);
+                    SaveSegmentState(checkpointPath, checkpoint, required: true);
+                }
+            }
+
+            // Keep the previous progress if the new checkpoint cannot be committed.
+            item.TotalBytes = totalBytes;
+            item.DownloadedBytes = initialDownloadedBytes;
+            PublishDownloadState(item, cancellationToken, () =>
+            {
+                item.TotalBytes = totalBytes;
+                item.DownloadedBytes = initialDownloadedBytes;
+                item.ProgressPercentage = totalBytes > 0 ? Math.Clamp((double)initialDownloadedBytes / totalBytes * 100.0, 0, 100) : 0;
+                item.Status = DownloadStatus.Downloading;
+                item.StatusMessage = Loc.Get("Status_Downloading");
+            });
+
+            if (checkpoint != null)
+            {
+                checkpoint.ResponseCompleted = false;
+                checkpoint.IsUnknownLength = totalBytes <= 0;
+                if (!checkpoint.IsUnknownLength)
+                {
+                    checkpoint.TotalBytes = totalBytes;
+                    checkpoint.Segments[0].End = totalBytes - 1;
+                }
+            }
+            var fileStreamOptions = new FileStreamOptions
+            {
+                Mode = requireNewPartial ? FileMode.CreateNew : initialDownloadedBytes > 0 ? FileMode.Open : FileMode.Create,
+                Access = FileAccess.ReadWrite,
+                Share = browserPause == null ? FileShare.Read : FileShare.Read | FileShare.Delete,
+                BufferSize = bufferSize,
+                Options = FileOptions.Asynchronous | FileOptions.SequentialScan
+            };
+            using var fileStream = verifiedPrefix ?? new FileStream(tempFilePath, fileStreamOptions);
+            if (fileStream.Length < initialDownloadedBytes)
+                throw new IOException("Partial file was shortened before resuming.");
+            fileStream.SetLength(initialDownloadedBytes);
+            item.PartFileLength = null;
+            fileStream.Position = initialDownloadedBytes;
+            if (checkpoint == null && File.Exists(checkpointPath)) File.Delete(checkpointPath);
+
+            using var transferIntegrity = verifiedPrefix != null
+                ? checkpoint!.Segments[0].Integrity!
+                : LocalDownloadIntegrity.ReadVerifiedPrefix(fileStream.SafeFileHandle, 0,
+                    initialDownloadedBytes, checkpoint?.Segments[0].LocalHashes, cancellationToken);
+            if (transferIntegrity.Length != initialDownloadedBytes)
+                throw new InvalidDataException("Partial file changed before resuming.");
+            if (checkpoint != null && verifiedPrefix == null)
+            {
+                checkpoint.Segments[0].Integrity?.Dispose();
+                checkpoint.Segments[0].Integrity = transferIntegrity;
+            }
+
+            long currentDownloaded = initialDownloadedBytes;
+            bool responseComplete = false;
+            long lastCheckpoint = Stopwatch.GetTimestamp();
+            Task pendingSave = Task.CompletedTask;
+            var progress = new SequentialProgress(UiState(item), cancellationToken, initialDownloadedBytes,
+                totalBytes, SequentialProgressInterval);
+
+            async Task WaitForResumeAsync()
+            {
+                if (browserPause == null) return;
+                bool wasPaused = browserPause.IsPaused;
+                string previousPath = tempFilePath;
+                await browserPause.WaitAsync(cancellationToken, () =>
+                {
+                    item.RecordSessionDuration();
+                    item.UpdateProgress(currentDownloaded, totalBytes, 0);
+                    if (checkpoint != null)
+                    {
+                        checkpoint.Segments[0].Done = currentDownloaded;
+                        SaveSegmentState(checkpointPath, checkpoint, dataFile: fileStream);
+                    }
+                });
+                if (!string.IsNullOrWhiteSpace(item.SaveFilePath))
+                {
+                    finalFilePath = item.SaveFilePath;
+                    tempFilePath = finalFilePath + ".part";
+                    checkpointPath = tempFilePath + ".segments";
+                }
+                if ((wasPaused || previousPath != tempFilePath) && !RejectedDownloadFiles.MatchesOpenFile(tempFilePath, fileStream.SafeFileHandle))
+                    throw new IOException("The partial download was replaced while its transfer was paused.");
+                if (wasPaused) progress.Reset(currentDownloaded);
+            }
+
+            // Dedicated throttler for "Paused" trickle mode (500 KB/s per download)
+            var trickleThrottler = new BandwidthThrottler { MaxBytesPerSecond = 500 * 1024 };
+
+            try
+            {
+                int effectiveReadSize = buffer != null ? buffer.Length : bufferSize;
+                while (true)
+                {
+                    await WaitForResumeAsync();
+                    int bytesRead = await ReadWithLimitAsync(item, contentStream, rentedBuffer.AsMemory(0, effectiveReadSize),
+                        trickleThrottler, 1, cancellationToken);
+
+                    await WaitForResumeAsync();
+                    if (bytesRead <= 0)
+                    {
+                        break;
+                    }
+                    if (!cancellationToken.IsCancellationRequested && item.Status == DownloadStatus.Downloading)
+                        item.StartDownloadSession();
+                    if (expectedEnd is long end && bytesRead > end - currentDownloaded)
+                        throw new InvalidDataException("Server sent more bytes than the declared file size.");
+
+                    await fileStream.WriteAsync(rentedBuffer.AsMemory(0, bytesRead), cancellationToken);
+                    transferIntegrity.Append(rentedBuffer.AsSpan(0, bytesRead));
+                    currentDownloaded += bytesRead;
+                    long now = Stopwatch.GetTimestamp();
+                    progress.Advance(currentDownloaded, now);
+
+                    if (checkpoint != null && pendingSave.IsCompleted && Stopwatch.GetElapsedTime(lastCheckpoint, now) >= CheckpointInterval)
+                    {
+                        checkpoint.Segments[0].Done = currentDownloaded;
+                        if (browserPause == null)
+                        {
+                            await fileStream.FlushAsync(cancellationToken);
+                            pendingSave = SaveCheckpointAsync(checkpointPath, checkpoint, fileStream.SafeFileHandle);
+                        }
+                        else
+                        {
+                            // Browser transfers may move while paused. Finish saving before acknowledging a pause.
+                            SaveSegmentState(checkpointPath, checkpoint, dataFile: fileStream);
+                        }
+                        lastCheckpoint = now;
+                    }
+                }
+
+                await progress.StopAsync();
+                await pendingSave;
+                await fileStream.FlushAsync(cancellationToken);
+                fileStream.Flush(flushToDisk: true);
+                if (fileStream.Length != currentDownloaded) throw new InvalidDataException("Downloaded file length changed.");
+                transferIntegrity.VerifyFile(fileStream.SafeFileHandle, 0, cancellationToken);
+                if (expectedEnd is long endOfResponse && currentDownloaded != endOfResponse)
+                    throw new IOException($"Download was interrupted: Only {currentDownloaded} of {endOfResponse} bytes were transferred.");
+                if (totalBytes > 0 && currentDownloaded != totalBytes)
+                    throw new IOException($"Download was interrupted: Only {currentDownloaded} of {totalBytes} bytes were transferred.");
+                responseComplete = true;
+            }
+            finally
+            {
+                await progress.StopAsync();
+                await pendingSave;
+                if (browserPause != null && !string.IsNullOrWhiteSpace(item.SaveFilePath))
+                {
+                    finalFilePath = item.SaveFilePath;
+                    tempFilePath = finalFilePath + ".part";
+                    checkpointPath = tempFilePath + ".segments";
+                }
+                if (checkpoint != null)
+                {
+                    if (browserPause != null && !RejectedDownloadFiles.MatchesOpenFile(tempFilePath, fileStream.SafeFileHandle))
+                        throw new IOException("The partial download no longer belongs to this transfer.");
+                    checkpoint.Segments[0].Done = currentDownloaded;
+                    if (!responseComplete) SaveSegmentState(checkpointPath, checkpoint, dataFile: fileStream);
+                }
+                try { await fileStream.FlushAsync(); } catch { }
+                try { fileStream.Close(); } catch { }
+                item.DownloadedBytes = currentDownloaded;
+                if (totalBytes > 0) item.TotalBytes = totalBytes;
+                PublishDownloadState(item, cancellationToken, () =>
+                {
+                    item.DownloadedBytes = currentDownloaded;
+                    if (totalBytes > 0)
+                    {
+                        item.TotalBytes = totalBytes;
+                        item.ProgressPercentage = Math.Clamp((double)currentDownloaded / totalBytes * 100.0, 0, 100);
+                    }
+                    item.SpeedBytesPerSecond = 0;
+                    item.RemainingSeconds = 0;
+                }, allowEnded: true);
+            }
+
+            if (sourceKey != null && (currentDownloaded == 0 ||
+                Verification.ChecksumVerificationService.Instance.IsHtmlErrorPage(tempFilePath, finalFilePath)))
+            {
+                item.RejectedFiles = RejectedDownloadFiles.Capture(item.SaveFilePath ?? finalFilePath, published: false);
+                var failure = new DownloadFailure { Kind = currentDownloaded == 0 ? DownloadFailureKind.EmptyFile : DownloadFailureKind.HtmlResponse };
+                throw new DownloadIntegrityException(failure.Message, new InvalidDataException("The browser response is not the requested payload."), failure.Kind);
+            }
+
+            if (checkpoint != null && currentDownloaded > 0)
+            {
+                // Only a verified end of response permits publication after a restart without another GET.
+                checkpoint.ResponseCompleted = true;
+                checkpoint.IsUnknownLength = false;
+                checkpoint.TotalBytes = currentDownloaded;
+                checkpoint.Segments[0].End = currentDownloaded - 1;
+                SaveSegmentState(checkpointPath, checkpoint);
+            }
+
+            if (browserPause != null) await browserPause.WaitAsync(cancellationToken);
+            // Download completed, atomically rename temp file to final destination
+            await FinalizeCompletedPartFileAsync(item, tempFilePath, finalFilePath, currentDownloaded, totalBytes, cancellationToken, browserPause);
+        }
+        finally
+        {
+            if (buffer == null)
+            {
+                ArrayPool<byte>.Shared.Return(rentedBuffer);
+            }
+        }
+    }
+}

@@ -39,7 +39,6 @@ public class ChecksumVerificationService
     private static readonly Lazy<ChecksumVerificationService> _instance = new(() => new ChecksumVerificationService());
     public static ChecksumVerificationService Instance => _instance.Value;
 
-    private static readonly uint[] _crc32Table = InitializeCrc32Table();
     private readonly Func<string, Stream> _openHashStream;
 
     public ChecksumVerificationService()
@@ -50,25 +49,6 @@ public class ChecksumVerificationService
     internal ChecksumVerificationService(Func<string, Stream> openHashStream)
     {
         _openHashStream = openHashStream ?? throw new ArgumentNullException(nameof(openHashStream));
-    }
-
-    private static uint[] InitializeCrc32Table()
-    {
-        const uint polynomial = 0xEDB88320;
-        var table = new uint[256];
-        for (uint i = 0; i < 256; i++)
-        {
-            uint temp = i;
-            for (int j = 0; j < 8; j++)
-            {
-                if ((temp & 1) == 1)
-                    temp = (temp >> 1) ^ polynomial;
-                else
-                    temp >>= 1;
-            }
-            table[i] = temp;
-        }
-        return table;
     }
 
     public async Task<ChecksumVerificationResult> VerifyFileIntegrityAsync(DownloadItem item, CancellationToken cancellationToken = default)
@@ -376,11 +356,7 @@ public class ChecksumVerificationService
         int bytesRead;
         while ((bytesRead = await stream.ReadAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false)) > 0)
         {
-            for (int i = 0; i < bytesRead; i++)
-            {
-                byte index = (byte)((crc & 0xFF) ^ buffer[i]);
-                crc = (crc >> 8) ^ _crc32Table[index];
-            }
+            crc = Crc32.Update(crc, buffer.AsSpan(0, bytesRead));
         }
         return (~crc).ToString("x8");
     }
@@ -427,11 +403,7 @@ public class ChecksumVerificationService
         int bytesRead;
         while ((bytesRead = stream.Read(buffer, 0, buffer.Length)) > 0)
         {
-            for (int i = 0; i < bytesRead; i++)
-            {
-                byte index = (byte)((crc & 0xFF) ^ buffer[i]);
-                crc = (crc >> 8) ^ _crc32Table[index];
-            }
+            crc = Crc32.Update(crc, buffer.AsSpan(0, bytesRead));
         }
 
         return ~crc;

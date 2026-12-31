@@ -13,6 +13,51 @@ namespace Reepax.Tests;
 public partial class ArchivePasswordTests
 {
     [Fact]
+    public async Task SingleArchive_RetryAfterProvisionalPasswordDiscardsFailedOutput()
+    {
+        var package = CreatePasswordWorkflowPackage(("first", "KnownKey"));
+        var service = ArchiveExtractionService.Instance;
+        var output = Path.Combine(_tempDirectory, "first.txt");
+        File.WriteAllText(output, "previous");
+        SettingsService.Instance.ReplaceArchivePasswords(["WrongKey", "KnownKey"]);
+        service.InvalidatePackageArchivePasswords(package);
+        var check = Assert.Single(package.ArchivePasswordState.Archives).Value;
+        // Simulate an earlier provisional probe that cannot verify the complete file.
+        check.Trials["WrongKey"] = new ArchivePasswordTrial { Outcome = ArchivePasswordOutcome.Accepted };
+        Assert.True(await service.CheckAndExtractPackageAsync(package));
+        Assert.Equal(ArchivePasswordOutcome.NotConfirmed, check.Trials["WrongKey"].Outcome);
+        Assert.Equal(ArchivePasswordOutcome.Verified, check.Trials["KnownKey"].Outcome);
+        Assert.Equal("first payload", File.ReadAllText(output));
+        Assert.Equal(output, Assert.Single(package.ExtractedFiles).Path);
+        Assert.Empty(Directory.GetDirectories(_tempDirectory, ".archive-work-*"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MultipleArchives_PasswordRetryKeepsFirstArchive(bool separateRoots)
+    {
+        string first = separateRoots ? "first.update" : "first";
+        var package = CreatePasswordWorkflowPackage((first, "FirstKey"), ("second", "SecondKey"));
+        var service = ArchiveExtractionService.Instance;
+        SettingsService.Instance.ReplaceArchivePasswords(["FirstKey", "SecondKey"]);
+        service.InvalidatePackageArchivePasswords(package);
+        service.AddPackageArchivePassword(package, "second.zip", "WrongKey", remember: false);
+        var check = package.ArchivePasswordState.Archives.Values.Single(entry => entry.DisplayName == "second.zip");
+        check.Trials["WrongKey"] = new ArchivePasswordTrial { Outcome = ArchivePasswordOutcome.Accepted };
+
+        Assert.True(await service.CheckAndExtractPackageAsync(package));
+        Assert.Equal(ArchivePasswordOutcome.NotConfirmed, check.Trials["WrongKey"].Outcome);
+        Assert.Equal(ArchivePasswordOutcome.Verified, check.Trials["SecondKey"].Outcome);
+        foreach (string name in new[] { first, "second" })
+        {
+            string directory = separateRoots ? Path.Combine(_tempDirectory, name) : _tempDirectory;
+            Assert.Equal(name + " payload", File.ReadAllText(Path.Combine(directory, name + ".txt")));
+        }
+        Assert.Empty(Directory.GetDirectories(_tempDirectory, ".archive-work-*", SearchOption.AllDirectories));
+    }
+
+    [Fact]
     public async Task AppendToExtractedPackage_PreservesEarlierPasswordAndWaitsForNewKey()
     {
         var package = CreatePasswordWorkflowPackage(("first", "FirstKey"));

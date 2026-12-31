@@ -32,7 +32,7 @@ internal sealed class ArchiveEntryOutputStream(Stream destination, Action<int> b
         _written += buffer.Length;
     }
 
-    internal void VerifyWrittenBytes(SafeFileHandle handle, CancellationToken token)
+    internal string VerifyWrittenBytes(SafeFileHandle handle, CancellationToken token, Action<int>? onRead = null)
     {
         token.ThrowIfCancellationRequested();
         using var actual = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -44,11 +44,14 @@ internal sealed class ArchiveEntryOutputStream(Stream destination, Action<int> b
             while ((read = RandomAccess.Read(handle, buffer, offset)) > 0)
             {
                 token.ThrowIfCancellationRequested();
+                onRead?.Invoke(read);
                 actual.AppendData(buffer.AsSpan(0, read));
                 offset += read;
             }
-            if (offset != _written || !CryptographicOperations.FixedTimeEquals(_hash.GetCurrentHash(), actual.GetHashAndReset()))
+            byte[] digest = actual.GetHashAndReset();
+            if (offset != _written || !CryptographicOperations.FixedTimeEquals(_hash.GetCurrentHash(), digest))
                 throw new InvalidDataException("Extracted bytes changed after being written.");
+            return Convert.ToHexString(digest);
         }
         finally { ArrayPool<byte>.Shared.Return(buffer); }
     }

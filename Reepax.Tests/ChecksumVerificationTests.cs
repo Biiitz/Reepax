@@ -39,6 +39,27 @@ public class ChecksumVerificationTests : IDisposable
     }
 
     [Fact]
+    public void Crc32_MatchesZipForEveryBlockRemainderAcrossUnevenReads()
+    {
+        var data = new byte[256 * 1024 + 8];
+        new Random(982).NextBytes(data);
+        for (int tail = 0; tail < 8; tail++)
+        {
+            var bytes = data.AsSpan(1, 256 * 1024 + tail);
+            using var memory = new MemoryStream();
+            using (var zip = new ZipArchive(memory, ZipArchiveMode.Create, leaveOpen: true))
+            using (var entry = zip.CreateEntry("sample.bin", CompressionLevel.NoCompression).Open())
+                entry.Write(bytes);
+            memory.Position = 0;
+            using var archive = new ZipArchive(memory, ZipArchiveMode.Read);
+            uint crc = Crc32.Update(uint.MaxValue, bytes[..17]);
+            crc = Crc32.Update(crc, bytes[17..65537]);
+            crc = Crc32.Update(crc, bytes[65537..]);
+            Assert.Equal(Assert.Single(archive.Entries).Crc32, ~crc);
+        }
+    }
+
+    [Fact]
     public void CalculateHashes_CalculatesAccurateSha256_Md5_Crc32()
     {
         var service = ChecksumVerificationService.Instance;

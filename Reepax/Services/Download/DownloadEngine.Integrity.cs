@@ -11,7 +11,9 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Win32.SafeHandles;
 using Reepax.Models;
+using Reepax.Services.Storage;
 
 namespace Reepax.Services.Download;
 
@@ -213,14 +215,31 @@ public partial class DownloadEngine
         };
     }
 
+    private Task SaveCheckpointAsync(string path, SegmentFileState state, SafeFileHandle handle)
+    {
+        // Freeze the committed prefix before the next write. The caller owns the handle until this task ends.
+        var snapshot = SnapshotState(state);
+        return Task.Run(() => WriteCheckpoint(path, snapshot, handle, required: false));
+    }
+
     private void SaveSegmentState(string path, SegmentFileState state, bool required = false, FileStream? dataFile = null)
+    {
+        try
+        {
+            var snapshot = SnapshotState(state);
+            dataFile?.Flush();
+            WriteCheckpoint(path, snapshot, dataFile?.SafeFileHandle, required);
+        }
+        catch when (!required) { }
+    }
+
+    private void WriteCheckpoint(string path, SegmentFileState snapshot, SafeFileHandle? handle, bool required)
     {
         string stagingPath = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            var snapshot = SnapshotState(state);
             // Commit data before publishing the corresponding progress snapshot.
-            dataFile?.Flush(flushToDisk: true);
+            if (handle != null) RandomAccess.FlushToDisk(handle);
             using (var staging = new FileStream(stagingPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 JsonSerializer.Serialize(staging, snapshot);
@@ -250,5 +269,88 @@ public partial class DownloadEngine
                 Thread.Sleep(10 * attempt);
             }
         }
+    }
+
+    private async Task FinalizeCompletedPartFileAsync(
+        DownloadItem item,
+        string tempFilePath,
+        string finalFilePath,
+        long currentDownloaded,
+        long totalBytes,
+        CancellationToken cancellationToken,
+        BrowserPauseState? browserPause = null)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (browserPause != null)
+        {
+            await browserPause.WaitAsync(cancellationToken);
+            tempFilePath = (item.SaveFilePath ?? finalFilePath) + ".part";
+        }
+        if (!string.IsNullOrWhiteSpace(item.ExpectedChecksum))
+        {
+            var rejectedFiles = RejectedDownloadFiles.Capture(item.SaveFilePath ?? finalFilePath, published: false);
+            try
+            {
+                await Reepax.Services.Verification.ChecksumVerificationService.Instance.VerifyExpectedChecksumAsync(
+                    tempFilePath, item.ExpectedChecksum, cancellationToken).ConfigureAwait(false);
+            }
+            catch (InvalidDataException ex)
+            {
+                item.RejectedFiles = rejectedFiles;
+                throw new DownloadIntegrityException(ex.Message, ex);
+            }
+        }
+        if (browserPause != null) await browserPause.WaitAsync(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        var actualFinalPath = !string.IsNullOrWhiteSpace(item.SaveFilePath) ? item.SaveFilePath : finalFilePath;
+        var targetDir = Path.GetDirectoryName(actualFinalPath);
+        if (!string.IsNullOrWhiteSpace(targetDir) && !Directory.Exists(targetDir))
+        {
+            Directory.CreateDirectory(targetDir);
+        }
+
+        try
+        {
+            // Creation time can change on rename. Read the original handle after publication.
+            using var source = SettingsService.Instance.Settings.EnableChecksumVerification
+                ? File.OpenHandle(tempFilePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete)
+                : null;
+            // Publication must never replace a file created by another download or application.
+            File.Move(tempFilePath, actualFinalPath, overwrite: false);
+            item.PartFileLength = null;
+            item.PendingVerification = source == null ? null
+                : new PendingDownloadVerification(RejectedDownloadFiles.ReadIdentity(source), item.RetryCount);
+        }
+        catch (IOException) when (Path.Exists(actualFinalPath))
+        {
+            throw new DownloadDestinationExistsException();
+        }
+        string checkpointPath = tempFilePath + ".segments";
+        if (File.Exists(checkpointPath)) Extractor.ArchiveExtractionService.DeleteOrMoveToTemp(checkpointPath);
+
+        item.IsVerifyingIntegrity = true;
+        item.RecordSessionDuration();
+        UiState(item).Stop(cancellationToken);
+        var completedAt = DateTime.Now;
+        void ApplyCompletedState()
+        {
+            item.DownloadedBytes = currentDownloaded;
+            item.TotalBytes = totalBytes > 0 ? totalBytes : currentDownloaded;
+            item.ProgressPercentage = 100;
+            item.SpeedBytesPerSecond = 0;
+            item.RemainingSeconds = 0;
+            item.Status = DownloadStatus.Completed;
+            item.StatusMessage = item.GetCompletedStatusMessage();
+            item.CompletedAt = completedAt;
+        }
+        ApplyCompletedState();
+        PublishDownloadState(item, cancellationToken, ApplyCompletedState, allowEnded: true);
+        if (item.ElapsedDurationMs <= 0 && item.StartedAt.HasValue && completedAt >= item.StartedAt.Value)
+        {
+            item.ElapsedDurationMs = (long)(completedAt - item.StartedAt.Value).TotalMilliseconds;
+        }
+
+        CompleteAndRemoveActiveDownload(item, cancellationToken);
+        DownloadCompleted?.Invoke(item);
     }
 }

@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="780" height="420" viewBox="0 0 780 420" role="img" aria-labelledby="title description" font-family="sans-serif">
+<title id="title">No speed limit on the local link</title><desc id="description">Lines mark medians. One connection / Plain HTTP 159.2 to 232.3 MiB/s. One connection / Encrypted 151.3 to 218.7 MiB/s. Four connections / Encrypted 53.2 to 200.4 MiB/s. Two downloads / Encrypted, total 81.7 to 261.9 MiB/s.</desc>
+<rect x="0" y="0" width="780.00" height="420" rx="14" fill="#111a2b"/>
+<text x="24" y="36" text-anchor="start" font-size="23" font-weight="700" fill="#e7edf7">No speed limit on the local link</text>
+<text x="24" y="63" text-anchor="start" font-size="15" font-weight="500" fill="#a3b4cf">MiB/s   /   Lines mark medians   /   dots show runs</text>
+<rect x="552" y="26" width="13.00" height="13" rx="4" fill="#a0aec8"/>
+<text x="573" y="38" text-anchor="start" font-size="16" font-weight="500" fill="#e7edf7">Before</text>
+<rect x="665" y="26" width="13.00" height="13" rx="4" fill="#55debc"/>
+<text x="686" y="38" text-anchor="start" font-size="16" font-weight="500" fill="#e7edf7">After</text>
+<path d="M225.0 90 V402" stroke="#2b3850" stroke-width="1"/>
+<text x="225.0" y="84" text-anchor="middle" font-size="14" font-weight="500" fill="#a3b4cf">0</text>
+<path d="M328.0 90 V402" stroke="#2b3850" stroke-width="1"/>
+<text x="328.0" y="84" text-anchor="middle" font-size="14" font-weight="500" fill="#a3b4cf">70</text>
+<path d="M431.0 90 V402" stroke="#2b3850" stroke-width="1"/>
+<text x="431.0" y="84" text-anchor="middle" font-size="14" font-weight="500" fill="#a3b4cf">140</text>
+<path d="M534.0 90 V402" stroke="#2b3850" stroke-width="1"/>
+<text x="534.0" y="84" text-anchor="middle" font-size="14" font-weight="500" fill="#a3b4cf">210</text>
+<path d="M637.0 90 V402" stroke="#2b3850" stroke-width="1"/>
+<text x="637.0" y="84" text-anchor="middle" font-size="14" font-weight="500" fill="#a3b4cf">280</text>
+<text x="24" y="119" text-anchor="start" font-size="18" font-weight="600" fill="#e7edf7">One connection</text>
+<text x="24" y="142" text-anchor="start" font-size="15" font-weight="500" fill="#a3b4cf">Plain HTTP</text>
+<circle cx="307.90" cy="100.2" r="3.1" fill="#a0aec8" stroke="#0f1829" stroke-width="1"/>
+<circle cx="552.66" cy="104.6" r="3.1" fill="#a0aec8" stroke="#0f1829" stroke-width="1"/>
+<circle cx="541.24" cy="109.0" r="3.1" fill="#a0aec8" stroke="#0f1829" stroke-width="1"/>
+<circle cx="459.32" cy="113.4" r="3.1" fill="#a0aec8" stroke="#0f1829" stroke-width="1"/>
+<circle cx="341.71" cy="117.8" r="3.1" fill="#a0aec8" stroke="#0f1829" stroke-width="1"/>
+<rect x="458.32" y="98" width="2.00" height="22" rx="1" fill="#a0aec8"/>
+<text x="753" y="116" text-anchor="end" font-size="19" font-weight="700" fill="#a0aec8">159.2</text>
+<circle cx="529.30" cy="126.2" r="3.1" fill="#55debc" stroke="#0f1829" stroke-width="1"/>
+<circle cx="584.56" cy="130.6" r="3.1" fill="#55debc" stroke="#0f1829" stroke-width="1"/>
+<circle cx="566.86" cy="135.0" r="3.1" fill="#55debc" stroke="#0f1829" stroke-width="1"/>
+<circle cx="587.17" cy="139.4" r="3.1" fill="#55debc" stroke="#0f1829" stroke-width="1"/>
+<circle cx="338.69" cy="143.8" r="3.1" fill="#55debc" stroke="#0f1829" stroke-width="1"/>
+<rect x="565.86" y="124" width="2.00" height="22" rx="1" fill="#55debc"/>
+<text x="753" y="142" text-anchor="end" font-size="19" font-weight="700" fill="#55debc">232.3</text>
+<path d="M24 161 H756" stroke="#28354b"/>
+<text x="24" y="197" text-anchor="start" font-size="18" font-weight="600" fill="#e7edf7">One connection</text>
+<text x="24" y="220" text-anchor="start" font-size="15" font-weight="500" fill="#a3b4cf">Encrypted</text>
+<circle cx="297.28" cy="178.2" r="3.1" fill="#a0aec8" stroke="#0f1829" stroke-width="1"/>
+<circle cx="523.61" cy="182.6" r="3.1" fill="#a0aec8" stroke="#0f1829" stroke-width="1"/>
+<circle cx="507.66" cy="187.0" r="3.1" fill="#a0aec8" stroke="#0f1829" stroke-width="1"/>
+<circle cx="447.65" cy="191.4" r="3.1" fill="#a0aec8" stroke="#0f1829" stroke-width="1"/>
+<circle cx="336.36" cy="195.8" r="3.1" fill="#a0aec8" stroke="#0f1829" stroke-width="1"/>
+<rect x="446.65" y="176" width="2.00" height="22" rx="1" fill="#a0aec8"/>
+<text x="753" y="194" text-anchor="end" font-size="19" font-weight="700" fill="#a0aec8">151.3</text>
+<circle cx="539.65" cy="204.2" r="3.1" fill="#55debc" stroke="#0f1829" stroke-width="1"/>
+<circle cx="550.89" cy="208.6" r="3.1" fill="#55debc" stroke="#0f1829" stroke-width="1"/>
+<circle cx="550.21" cy="213.0" r="3.1" fill="#55debc" stroke="#0f1829" stroke-width="1"/>
+<circle cx="546.83" cy="217.4" r="3.1" fill="#55debc" stroke="#0f1829" stroke-width="1"/>
+<circle cx="340.71" cy="221.8" r="3.1" fill="#55debc" stroke="#0f1829" stroke-width="1"/>
+<rect x="545.83" y="202" width="2.00" height="22" rx="1" fill="#55debc"/>
+<text x="753" y="220" text-anchor="end" font-size="19" font-weight="700" fill="#55debc">218.7</text>
+<path d="M24 239 H756" stroke="#28354b"/>
+<text x="24" y="275" text-anchor="start" font-size="18" font-weight="600" fill="#e7edf7">Four connections</text>
+<text x="24" y="298" text-anchor="start" font-size="15" font-weight="500" fill="#a3b4cf">Encrypted</text>
+<circle cx="279.14" cy="256.2" r="3.1" fill="#a0aec8" stroke="#0f1829" stroke-width="1"/>
+<circle cx="508.60" cy="260.6" r="3.1" fill="#a0aec8" stroke="#0f1829" stroke-width="1"/>
+<circle cx="496.99" cy="265.0" r="3.1" fill="#a0aec8" stroke="#0f1829" stroke-width="1"/>
+<circle cx="301.63" cy="269.4" r="3.1" fill="#a0aec8" stroke="#0f1829" stroke-width="1"/>
+<circle cx="303.21" cy="273.8" r="3.1" fill="#a0aec8" stroke="#0f1829" stroke-width="1"/>
+<rect x="302.21" y="254" width="2.00" height="22" rx="1" fill="#a0aec8"/>
+<text x="753" y="272" text-anchor="end" font-size="19" font-weight="700" fill="#a0aec8">53.2</text>
+<circle cx="519.88" cy="282.2" r="3.1" fill="#55debc" stroke="#0f1829" stroke-width="1"/>
+<circle cx="525.77" cy="286.6" r="3.1" fill="#55debc" stroke="#0f1829" stroke-width="1"/>
+<circle cx="517.76" cy="291.0" r="3.1" fill="#55debc" stroke="#0f1829" stroke-width="1"/>
+<circle cx="522.67" cy="295.4" r="3.1" fill="#55debc" stroke="#0f1829" stroke-width="1"/>
+<circle cx="304.54" cy="299.8" r="3.1" fill="#55debc" stroke="#0f1829" stroke-width="1"/>
+<rect x="518.88" y="280" width="2.00" height="22" rx="1" fill="#55debc"/>
+<text x="753" y="298" text-anchor="end" font-size="19" font-weight="700" fill="#55debc">200.4</text>
+<path d="M24 317 H756" stroke="#28354b"/>
+<text x="24" y="353" text-anchor="start" font-size="18" font-weight="600" fill="#e7edf7">Two downloads</text>
+<text x="24" y="376" text-anchor="start" font-size="15" font-weight="500" fill="#a3b4cf">Encrypted, total</text>
+<circle cx="297.31" cy="334.2" r="3.1" fill="#a0aec8" stroke="#0f1829" stroke-width="1"/>
+<circle cx="611.86" cy="338.6" r="3.1" fill="#a0aec8" stroke="#0f1829" stroke-width="1"/>
+<circle cx="552.43" cy="343.0" r="3.1" fill="#a0aec8" stroke="#0f1829" stroke-width="1"/>
+<circle cx="345.19" cy="347.4" r="3.1" fill="#a0aec8" stroke="#0f1829" stroke-width="1"/>
+<circle cx="327.51" cy="351.8" r="3.1" fill="#a0aec8" stroke="#0f1829" stroke-width="1"/>
+<rect x="344.19" y="332" width="2.00" height="22" rx="1" fill="#a0aec8"/>
+<text x="753" y="350" text-anchor="end" font-size="19" font-weight="700" fill="#a0aec8">81.7</text>
+<circle cx="610.33" cy="360.2" r="3.1" fill="#55debc" stroke="#0f1829" stroke-width="1"/>
+<circle cx="589.74" cy="364.6" r="3.1" fill="#55debc" stroke="#0f1829" stroke-width="1"/>
+<circle cx="614.86" cy="369.0" r="3.1" fill="#55debc" stroke="#0f1829" stroke-width="1"/>
+<circle cx="626.12" cy="373.4" r="3.1" fill="#55debc" stroke="#0f1829" stroke-width="1"/>
+<circle cx="280.45" cy="377.8" r="3.1" fill="#55debc" stroke="#0f1829" stroke-width="1"/>
+<rect x="609.33" y="358" width="2.00" height="22" rx="1" fill="#55debc"/>
+<text x="753" y="376" text-anchor="end" font-size="19" font-weight="700" fill="#55debc">261.9</text>
+</svg>

@@ -342,8 +342,8 @@ public partial class ArchiveExtractionService
                 return false;
             }
 
-            // 6. Give a small buffer (150ms) for background download file handles to be completely released
-            await Task.Delay(150, token);
+            // Only allow a grace period when a downloader still has an input locked.
+            await Task.Run(() => WaitForDownloadHandlesAsync(sources, missingVolumes, token), token);
 
             bool reuseRepair = missingVolumes.Count == 0 && resumePasswordWait && !forceReextract &&
                 PackageArchiveSourcesUnchanged(package, sources) &&
@@ -439,7 +439,9 @@ public partial class ArchiveExtractionService
             if (!ArchiveSelectionUnchanged(currentSources)) return false;
             if (missingVolumes.Count != 0) sources = currentSources;
             SafeInvoke(() => package.StatusMessage = Loc.Get("ArchivePasswords_Checking"));
-            var preparation = await Task.Run(() => PreparePackagePasswords(package, sources, PasswordCheckpoint), token);
+            // Staging, publication and cleanup must stay off the calling dispatcher, even for a fast probe.
+            var preparation = await Task.Run(() => PreparePackagePasswords(package, sources, PasswordCheckpoint), token)
+                .ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
             if (!preparation.Ready)
             {
                 if (preparation.FailureStatus != null)
@@ -459,7 +461,7 @@ public partial class ArchiveExtractionService
             var successfullyExtractedFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var verified = new List<PreparedPackageArchive>();
             var targets = sources.Select(source => GetPackageExtractionTarget(package, source.Path)).ToArray();
-            using var batch = new PackageExtractionWorkspace(targets);
+            using var batch = new PackageExtractionWorkspace(targets, package.LowResourceExtraction);
             long lastOverallReportTicks = 0;
             double lastOverallReportedPct = -1.0;
             long overallReportIntervalTicks = Stopwatch.Frequency / 10;
@@ -470,7 +472,7 @@ public partial class ArchiveExtractionService
                 string target = targets[index];
                 SafeInvoke(() => package.ExtractionDirectory = target);
                 int archiveIndex = index;
-                var result = await ExtractPreparedPackageArchiveAsync(package, archive, batch.GetStagingDirectory(target),
+                var result = await ExtractPreparedPackageArchiveAsync(package, archive, batch, target,
                     message =>
                     {
                         if (ExtractionErrorClassifier.IsExtractionErrorStatus(message)) firstErrorStatus ??= message;
@@ -694,7 +696,9 @@ public partial class ArchiveExtractionService
                 (allSuccess && package.IsAdditionalExtraction && package.AreDownloadsCompleted))
                 Download.QueueManager.Instance.ProcessQueue();
 
-            SystemIntegration.PostDownloadActionService.Instance.Evaluate(Download.QueueManager.Instance.Packages);
+            // The live package list belongs to the dispatcher and may change during extraction.
+            await SafeInvokeAsync(() => SystemIntegration.PostDownloadActionService.Instance.Evaluate(
+                Download.QueueManager.Instance.Packages)).ConfigureAwait(false);
         }
         return allSuccess;
     }
@@ -765,11 +769,29 @@ public partial class ArchiveExtractionService
         return true;
     }
 
+    internal static async Task WaitForDownloadHandlesAsync(IEnumerable<PackageArchiveSource> sources,
+        IReadOnlySet<string> missingVolumes, CancellationToken token)
+    {
+        foreach (var path in sources.SelectMany(source => source.Files))
+        {
+            token.ThrowIfCancellationRequested();
+            if (missingVolumes.Contains(path)) continue;
+            try
+            {
+                using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            }
+            catch (IOException ex) when ((ex.HResult & 0xFFFF) is 32 or 33)
+            {
+                await Task.Delay(150, token).ConfigureAwait(false);
+                return;
+            }
+        }
+    }
+
     private async Task<bool> ExtractArchiveCoreAsync(
         string archiveFilePath, 
-        string targetDirectory, 
+        ArchiveExtractionWorkspace workspace,
         Action<string>? statusCallback = null,
-        bool? lowResourceMode = null,
         Action<double>? progressCallback = null,
         string? explicitPassword = null,
         CancellationToken cancellationToken = default,
@@ -782,9 +804,7 @@ public partial class ArchiveExtractionService
     {
         var result = await Task.Run(() =>
         {
-            var originalPriority = System.Threading.Thread.CurrentThread.Priority;
-            var isLowResource = lowResourceMode
-                ?? DriveHardwareDetector.IsLowResourceRecommended(targetDirectory);
+            var throttle = workspace.Throttle;
 
             void WaitIfPaused()
             {
@@ -815,18 +835,8 @@ public partial class ArchiveExtractionService
                     return false;
                 }
 
-                var passwordToUse = explicitPassword;
-
-                if (isLowResource)
-                {
-                    try
-                    {
-                        System.Threading.Thread.CurrentThread.Priority = System.Threading.ThreadPriority.BelowNormal;
-                    }
-                    catch { }
-                }
-
-                var fullTarget = Path.GetFullPath(targetDirectory);
+                using var priority = throttle == null ? null : new ExtractionThrottle.BackgroundPriority();
+                var fullTarget = Path.GetFullPath(workspace.OutputDirectory);
                 if (!fullTarget.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal) &&
                     !fullTarget.EndsWith(Path.AltDirectorySeparatorChar.ToString(), StringComparison.Ordinal))
                 {
@@ -852,7 +862,8 @@ public partial class ArchiveExtractionService
                         }
                         else
                         {
-                            string pctStr = pct.ToString("0.00");
+                            // Publication and the final integrity check are still pending.
+                            string pctStr = Math.Min(pct, 99.0).ToString("0.00");
                             statusCallback?.Invoke(Loc.Format("Status_ExtractingProgress", pctStr));
                         }
                     }
@@ -860,9 +871,11 @@ public partial class ArchiveExtractionService
 
                 ReportCurrentProgress(0.0, force: true);
 
-                // Use the checked archive reader for every format, including unencrypted ZIP.
-                var readerOptions = new SharpCompress.Readers.ReaderOptions { Password = passwordToUse };
-                using var archive = OpenArchiveSource(archiveFilePath, readerOptions, source);
+                var readerOptions = !isArchiveEncrypted && explicitPassword == null && (source == null || source.Files.Length == 1) &&
+                    archiveFilePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)
+                    ? new SharpCompress.Readers.ReaderOptions { Providers = ArchiveEntryDecoder.ZipProviders }
+                    : new SharpCompress.Readers.ReaderOptions { Password = explicitPassword };
+                using var archive = OpenArchiveSource(archiveFilePath, readerOptions, source, throttle != null);
 
                 if (archive == null)
                     return false;
@@ -891,17 +904,20 @@ public partial class ArchiveExtractionService
 
                 long completedBytes = 0;
                 int completedEntries = 0;
-                int sharpChunkCount = 0;
 
                 var destinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var directory in archive.Entries.Where(entry => entry.IsDirectory && !string.IsNullOrEmpty(entry.Key)))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     if (directory.Key is "." or "./" or ".\\") continue;
+                    WaitIfPaused();
+                    throttle?.StartFile(cancellationToken);
                     Directory.CreateDirectory(GetSafeArchiveDestination(fullTarget, directory.Key!));
                 }
 
-                foreach (var entry in validEntries)
+                using var solidReader = ArchiveEntryDecoder.OpenSolidReader(archive, validEntries);
+                var files = solidReader == null ? validEntries : ArchiveEntryDecoder.ReadSolidFiles(solidReader, validEntries);
+                foreach (var entry in files)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     WaitIfPaused();
@@ -917,17 +933,27 @@ public partial class ArchiveExtractionService
                         Directory.CreateDirectory(entryDir);
                     }
 
+                    throttle?.StartFile(cancellationToken);
                     long entryExtractedBytes = 0;
                     try
                     {
+                        bool useBlockDecoder = solidReader != null || ArchiveEntryDecoder.CanDecodeWithCrc(entry);
+                        int bufferSize = useBlockDecoder ? 1 :
+                            knownLength && declaredLength <= ArchiveEntryDecoder.BufferSize ? 4096 : ArchiveEntryDecoder.BufferSize;
+                        var options = FileOptions.SequentialScan;
+                        // Keep large writes paced on disk instead of flushing an entire file in one burst.
+                        if (throttle != null && (!knownLength || declaredLength > ArchiveEntryDecoder.BufferSize))
+                            options |= FileOptions.WriteThrough;
                         using var outputStream = new FileStream(destinationPath, FileMode.CreateNew, FileAccess.ReadWrite,
-                            FileShare.None, 256 * 1024, FileOptions.SequentialScan);
+                            FileShare.None, bufferSize, options);
+                        if (throttle != null) VerificationFileIo.LowerPriority(outputStream);
                         using var controlledOutput = new ArchiveEntryOutputStream(outputStream, bytesWritten =>
                         {
                             cancellationToken.ThrowIfCancellationRequested();
                             WaitIfPaused();
                             if (knownLength && (declaredLength < 0 || bytesWritten > declaredLength - entryExtractedBytes))
                                 throw new InvalidDataException("Archive entry exceeds its declared length.");
+                            throttle?.Write(bytesWritten, cancellationToken);
                             entryExtractedBytes += bytesWritten;
                             double pct = totalBytes > 0
                                 ? (double)(completedBytes + entryExtractedBytes) / totalBytes * 100.0
@@ -935,12 +961,18 @@ public partial class ArchiveExtractionService
                                     ? ((double)completedEntries + (entry.Size > 0 ? (double)entryExtractedBytes / entry.Size : 0)) / totalEntries * 100.0
                                     : 0;
                             ReportCurrentProgress(Math.Clamp(pct, 0, 100));
-                            if (isLowResource && (++sharpChunkCount % 16 == 0)) System.Threading.Thread.Sleep(2);
                         });
-                        // Use the library's format-aware checks, including formats without a CRC field.
-                        entry.WriteTo(controlledOutput, new ExtractionOptions { CheckCrc = true, BufferSize = 256 * 1024 });
+                        if (useBlockDecoder)
+                            ArchiveEntryDecoder.WriteWithCrc(entry, controlledOutput, solidReader);
+                        else
+                            entry.WriteTo(controlledOutput, new ExtractionOptions { CheckCrc = true, BufferSize = ArchiveEntryDecoder.BufferSize });
                         outputStream.Flush(flushToDisk: true);
-                        controlledOutput.VerifyWrittenBytes(outputStream.SafeFileHandle, cancellationToken);
+                        workspace.VerifiedHashes.Add(destinationPath, controlledOutput.VerifyWrittenBytes(
+                            outputStream.SafeFileHandle, cancellationToken, read =>
+                            {
+                                WaitIfPaused();
+                                throttle?.ReadBack(read, cancellationToken);
+                            }));
                     }
                     catch (OperationCanceledException)
                     {
@@ -1002,17 +1034,6 @@ public partial class ArchiveExtractionService
                 var errorKind = ExtractionErrorClassifier.Classify(ex);
                 statusCallback?.Invoke(ExtractionErrorClassifier.BuildStatusMessage(errorKind, ex, archiveFilePath, source?.Files));
                 return false;
-            }
-            finally
-            {
-                if (isLowResource)
-                {
-                    try
-                    {
-                        System.Threading.Thread.CurrentThread.Priority = originalPriority;
-                    }
-                    catch { }
-                }
             }
         }).ConfigureAwait(false);
         return result;

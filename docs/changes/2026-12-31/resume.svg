@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="780" height="264" viewBox="0 0 780 264" role="img" aria-labelledby="title description" font-family="sans-serif">
+<title id="title">Time to finish a download</title><desc id="description">Lower is better. Resume / 96 of 104 MiB saved 310.4 to 143.8 ms. No range support / 8 MiB, 80 ms delay 293.3 to 133.8 ms.</desc>
+<rect x="0" y="0" width="780.00" height="264" rx="14" fill="#111a2b"/>
+<text x="24" y="36" text-anchor="start" font-size="23" font-weight="700" fill="#e7edf7">Time to finish a download</text>
+<text x="24" y="63" text-anchor="start" font-size="15" font-weight="500" fill="#a3b4cf">ms   /   Lower is better</text>
+<rect x="552" y="26" width="13.00" height="13" rx="4" fill="#a0aec8"/>
+<text x="573" y="38" text-anchor="start" font-size="16" font-weight="500" fill="#e7edf7">Before</text>
+<rect x="665" y="26" width="13.00" height="13" rx="4" fill="#55debc"/>
+<text x="686" y="38" text-anchor="start" font-size="16" font-weight="500" fill="#e7edf7">After</text>
+<path d="M225.0 90 V246" stroke="#2b3850" stroke-width="1"/>
+<text x="225.0" y="84" text-anchor="middle" font-size="14" font-weight="500" fill="#a3b4cf">0</text>
+<path d="M328.0 90 V246" stroke="#2b3850" stroke-width="1"/>
+<text x="328.0" y="84" text-anchor="middle" font-size="14" font-weight="500" fill="#a3b4cf">80</text>
+<path d="M431.0 90 V246" stroke="#2b3850" stroke-width="1"/>
+<text x="431.0" y="84" text-anchor="middle" font-size="14" font-weight="500" fill="#a3b4cf">160</text>
+<path d="M534.0 90 V246" stroke="#2b3850" stroke-width="1"/>
+<text x="534.0" y="84" text-anchor="middle" font-size="14" font-weight="500" fill="#a3b4cf">240</text>
+<path d="M637.0 90 V246" stroke="#2b3850" stroke-width="1"/>
+<text x="637.0" y="84" text-anchor="middle" font-size="14" font-weight="500" fill="#a3b4cf">320</text>
+<text x="24" y="119" text-anchor="start" font-size="18" font-weight="600" fill="#e7edf7">Resume</text>
+<text x="24" y="142" text-anchor="start" font-size="15" font-weight="500" fill="#a3b4cf">96 of 104 MiB saved</text>
+<rect x="225" y="101" width="399.70" height="16" rx="3" fill="#a0aec8"/>
+<text x="753" y="116" text-anchor="end" font-size="19" font-weight="700" fill="#a0aec8">310.4</text>
+<rect x="225" y="127" width="185.21" height="16" rx="3" fill="#55debc"/>
+<text x="753" y="142" text-anchor="end" font-size="19" font-weight="700" fill="#55debc">143.8</text>
+<path d="M24 161 H756" stroke="#28354b"/>
+<text x="24" y="197" text-anchor="start" font-size="18" font-weight="600" fill="#e7edf7">No range support</text>
+<text x="24" y="220" text-anchor="start" font-size="15" font-weight="500" fill="#a3b4cf">8 MiB, 80 ms delay</text>
+<rect x="225" y="179" width="377.66" height="16" rx="3" fill="#a0aec8"/>
+<text x="753" y="194" text-anchor="end" font-size="19" font-weight="700" fill="#a0aec8">293.3</text>
+<rect x="225" y="205" width="172.33" height="16" rx="3" fill="#55debc"/>
+<text x="753" y="220" text-anchor="end" font-size="19" font-weight="700" fill="#55debc">133.8</text>
+</svg>

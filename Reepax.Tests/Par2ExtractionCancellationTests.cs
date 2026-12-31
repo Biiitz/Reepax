@@ -13,6 +13,39 @@ namespace Reepax.Tests;
 public sealed class Par2ExtractionCancellationTests
 {
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PackageExtraction_AppliesResourceLimitsOnlyWhenRequestedAndRepairsOriginalBytes(bool lowResource)
+    {
+        await using var fixture = await PackagePipelineFixture.CreateAsync("repairable");
+        fixture.Package.LowResourceExtraction = lowResource;
+        var service = Par2RepairService.Instance;
+        var previous = service.ProcessStarted;
+        string[]? verification = null;
+        bool repaired = false;
+        try
+        {
+            service.ProcessStarted = (process, repair) =>
+            {
+                if (repair) repaired = true;
+                else verification = process.StartInfo.ArgumentList.ToArray();
+            };
+            await fixture.DownloadRepairFilesAsync();
+            await fixture.DownloadArchiveAsync();
+            var extraction = await fixture.NextExtractionAsync();
+            Assert.True(await extraction.WaitAsync(TimeSpan.FromSeconds(30)));
+            Assert.NotNull(verification);
+            foreach (string limit in new[] { "-t2", "-T1", "-m256" })
+                Assert.Equal(lowResource, verification.Contains(limit));
+            Assert.True(repaired);
+            Assert.Equal(fixture.OriginalArchive, File.ReadAllBytes(fixture.Archive.SaveFilePath!));
+            Assert.Equal(fixture.Payload, File.ReadAllBytes(fixture.OutputPath));
+            fixture.AssertUnaffectedFiles();
+        }
+        finally { service.ProcessStarted = previous; }
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(false, true)]

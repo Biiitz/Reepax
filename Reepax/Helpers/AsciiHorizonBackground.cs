@@ -18,7 +18,7 @@ public sealed class AsciiHorizonBackground : FrameworkElement
     private static void GlyphColorChanged(DependencyObject sender, DependencyPropertyChangedEventArgs args)
     {
         var element = (AsciiHorizonBackground)sender;
-        element._glyphs = new AsciiGlyphAtlas(VisualTreeHelper.GetDpi(element).PixelsPerDip, (Color)args.NewValue);
+        element._surface = null;
     }
     public static readonly DependencyProperty IsActiveProperty = DependencyProperty.Register(
         nameof(IsActive), typeof(bool), typeof(AsciiHorizonBackground), new PropertyMetadata(false, ActivityChanged));
@@ -30,15 +30,17 @@ public sealed class AsciiHorizonBackground : FrameworkElement
     private readonly DispatcherTimer _timer;
     private readonly Stopwatch _clock = new();
     private readonly Stopwatch _introClock = new();
-    private AsciiGlyphAtlas _glyphs;
+    private AsciiFieldSurface? _surface;
+    private int _columns, _rows;
+    private double _cellSize;
     private Window? _window;
     private bool _observingMotion;
     private int _revealVersion;
     private bool _introFinished;
     private Size _fieldSize;
     private Cell[] _cells = Array.Empty<Cell>();
-    private readonly record struct Cell(Rect Bounds, double X, double Y, double Seed, bool Soft);
-    internal int CellCount => _cells.Length;
+    private readonly record struct Cell(int Column, int Row, double X, double Y, double Seed, bool Soft);
+    internal int CellCount { get; private set; }
     internal bool IsAnimating => _timer.IsEnabled;
     internal long AnimationTicks { get; private set; }
     internal double RevealProgress => (double)GetValue(RevealProgressProperty);
@@ -52,7 +54,6 @@ public sealed class AsciiHorizonBackground : FrameworkElement
         IsHitTestVisible = false;
         Focusable = false;
         ClipToBounds = true;
-        _glyphs = new AsciiGlyphAtlas(VisualTreeHelper.GetDpi(this).PixelsPerDip);
         SetResourceReference(GlyphColorProperty, "BackdropGlyphColor");
         _timer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher) { Interval = TimeSpan.FromMilliseconds(1000.0 / 30) };
         _timer.Tick += (_, _) =>
@@ -101,6 +102,7 @@ public sealed class AsciiHorizonBackground : FrameworkElement
         _timer.Stop();
         _clock.Stop();
         _introClock.Stop();
+        _surface = null;
         UpdateReveal(animate: false);
         if (_window != null) _window.StateChanged -= WindowStateChanged;
         _window = null;
@@ -168,7 +170,7 @@ public sealed class AsciiHorizonBackground : FrameworkElement
     protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
     {
         base.OnDpiChanged(oldDpi, newDpi);
-        _glyphs = new AsciiGlyphAtlas(newDpi.PixelsPerDip, GlyphColor);
+        _surface = null;
         InvalidateVisual();
     }
 
@@ -182,15 +184,22 @@ public sealed class AsciiHorizonBackground : FrameworkElement
     {
         if (size.Width <= 0 || size.Height <= 0 || !double.IsFinite(size.Width) || !double.IsFinite(size.Height)) return;
         if (_fieldSize != size) BuildCells(size);
-        if (revealProgress <= 0) return;
+        if (revealProgress <= 0)
+        {
+            _surface = null;
+            return;
+        }
+        var surface = _surface ??= new AsciiFieldSurface(VisualTreeHelper.GetDpi(this).PixelsPerDip, GlyphColor);
+        surface.BeginFrame(_columns, _rows);
         introProgress = Math.Clamp(introProgress, 0, 1);
         double time = seconds * 0.55;
-        foreach (var cell in _cells)
+        foreach (ref readonly var cell in _cells.AsSpan(0, CellCount))
         {
             double reveal = Smooth(cell.Seed * 0.4, cell.Seed * 0.4 + 0.6, revealProgress);
             if (reveal <= 0) continue;
             double arch = 0.16 + 0.88 * cell.X * cell.X + 0.018 * Math.Sin(time * 0.7 + Math.Abs(cell.X) * 0.8);
             double curtain = Smooth(-0.05, 0.20, arch - cell.Y);
+            if (curtain <= 0) continue;
             double frameDistance = Math.Max(Math.Abs(cell.X), 1 - cell.Y);
             double vignette = Smooth(0.30, 1, frameDistance);
             double flow = 0.5 + 0.22 * Math.Sin(cell.X * 4.7 + cell.Y * 5.3 + time * 0.55) +
@@ -210,41 +219,33 @@ public sealed class AsciiHorizonBackground : FrameworkElement
                 opacity *= intro * (1 - scramble * (0.15 + (noise & 255) / 255.0 * 0.15));
             }
             if (opacity < 0.006) continue;
-            if (light > 0.5)
-            {
-                context.PushOpacity(opacity * 0.3);
-                context.DrawImage(_glyphs.Glow[glyph], cell.Bounds);
-                context.Pop();
-            }
-            context.PushOpacity(opacity * (cell.Soft ? 0.75 : 1));
-            context.DrawImage(cell.Soft ? _glyphs.Soft[glyph] : _glyphs.Sharp[glyph], cell.Bounds);
-            context.Pop();
+            surface.Draw(cell.Column, cell.Row, glyph, cell.Soft, opacity, light > 0.5);
         }
+        surface.Present(context, _cellSize);
     }
 
     private void BuildCells(Size size)
     {
         _fieldSize = size;
         // Limit draw work on large and high-resolution windows without adding visual children.
-        double cellSize = Math.Max(AsciiGlyphAtlas.CellSize, Math.Sqrt(size.Width * size.Height / 3200));
-        int columns = Math.Max(1, (int)Math.Ceiling(size.Width / cellSize));
-        int rows = Math.Max(1, (int)Math.Ceiling(size.Height / cellSize));
-        var cells = new System.Collections.Generic.List<Cell>(columns * rows * 3 / 4);
-        double imageSize = cellSize * AsciiGlyphAtlas.ImageSize / AsciiGlyphAtlas.CellSize;
-        for (int row = 0; row < rows; row++)
-        for (int column = 0; column < columns; column++)
+        _cellSize = Math.Max(AsciiGlyphAtlas.CellSize, Math.Sqrt(size.Width * size.Height / 3200));
+        _columns = Math.Max(1, (int)Math.Ceiling(size.Width / _cellSize));
+        _rows = Math.Max(1, (int)Math.Ceiling(size.Height / _cellSize));
+        int capacity = _columns * _rows;
+        if (_cells.Length < capacity) _cells = new Cell[Math.Max(capacity, _cells.Length * 2)];
+        CellCount = 0;
+        for (int row = 0; row < _rows; row++)
+        for (int column = 0; column < _columns; column++)
         {
             uint hash = unchecked((uint)(column * 374761393 + row * 668265263 + 1442695041));
             hash = unchecked((hash ^ (hash >> 13)) * 1274126177);
             hash ^= hash >> 16;
             if ((hash & 65535) > 49151) continue;
             double seed = (hash >> 16) / 65535.0;
-            double x = (column + 0.5) * cellSize;
-            double y = (row + 0.5) * cellSize;
-            cells.Add(new(new Rect(x - imageSize / 2, y - imageSize / 2, imageSize, imageSize),
-                x / size.Width * 2 - 1, y / size.Height, seed, seed < 0.72));
+            double x = (column + 0.5) * _cellSize;
+            double y = (row + 0.5) * _cellSize;
+            _cells[CellCount++] = new Cell(column, row, x / size.Width * 2 - 1, y / size.Height, seed, seed < 0.72);
         }
-        _cells = cells.ToArray();
     }
 
     private static double Smooth(double from, double to, double value)

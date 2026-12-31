@@ -60,8 +60,9 @@ public partial class ArchiveExtractionService
                     }
                 }
 
+                bool lowResource = lowResourceMode ?? DriveHardwareDetector.IsLowResourceRecommended(targetDirectory);
                 bool initialProbe = ProbeArchivePassword(archiveFilePath, null, WaitForProbe,
-                    out bool encrypted, out var initialFailure);
+                    out bool encrypted, out var initialFailure, lowResource: lowResource);
                 if (initialFailure is UnsupportedEncryptedVolumesException)
                 {
                     ReportFailure(initialFailure);
@@ -69,9 +70,9 @@ public partial class ArchiveExtractionService
                 }
                 if (initialProbe && !encrypted)
                 {
-                    using var workspace = new PackageExtractionWorkspace(new[] { targetDirectory });
-                    bool success = await ExtractArchiveCoreAsync(archiveFilePath, workspace.GetStagingDirectory(targetDirectory), statusCallback,
-                        lowResourceMode, progressCallback == null ? null : pct => progressCallback(Math.Min(pct, 99.0)),
+                    using var workspace = new PackageExtractionWorkspace(new[] { targetDirectory }, lowResource);
+                    bool success = await ExtractArchiveCoreAsync(archiveFilePath, workspace.GetWorkspace(targetDirectory), statusCallback,
+                        progressCallback == null ? null : pct => progressCallback(Math.Min(pct, 99.0)),
                         cancellationToken: cancellationToken, pauseEvent: pauseEvent, pauseStateChanged: pauseStateChanged,
                         keepAwakeScope: keepAwake).ConfigureAwait(false);
                     if (success)
@@ -133,7 +134,8 @@ public partial class ArchiveExtractionService
                     if (!tried.Add(password)) continue;
 
                     var attempt = SettingsService.Instance.RecordArchivePasswordAttempt(password);
-                    if (!ProbeArchivePassword(archiveFilePath, password, WaitForProbe, out _, out var probeFailure))
+                    if (!ProbeArchivePassword(archiveFilePath, password, WaitForProbe, out _, out var probeFailure,
+                        lowResource: lowResource))
                     {
                         if (probeFailure is UnsupportedEncryptedVolumesException)
                         {
@@ -145,15 +147,15 @@ public partial class ArchiveExtractionService
                     }
 
                     // Password probes are provisional; only verified output may reach the destination.
-                    using var workspace = new PackageExtractionWorkspace(new[] { targetDirectory });
+                    using var workspace = new PackageExtractionWorkspace(new[] { targetDirectory }, lowResource);
                     Exception? extractionFailure = null;
                     string? extractionStatus = null;
-                    bool extracted = await ExtractArchiveCoreAsync(archiveFilePath, workspace.GetStagingDirectory(targetDirectory),
+                    bool extracted = await ExtractArchiveCoreAsync(archiveFilePath, workspace.GetWorkspace(targetDirectory),
                         message =>
                         {
                             extractionStatus = message;
                             if (!ExtractionErrorClassifier.IsExtractionErrorStatus(message)) statusCallback?.Invoke(message);
-                        }, lowResourceMode,
+                        },
                         progressCallback == null ? null : pct => progressCallback(Math.Min(pct, 99.0)),
                         password, cancellationToken, pauseEvent, pauseStateChanged, isArchiveEncrypted: true,
                         failureCallback: failure => extractionFailure = failure, keepAwakeScope: keepAwake).ConfigureAwait(false);
@@ -219,14 +221,15 @@ public partial class ArchiveExtractionService
         out Exception? probeFailure) => ProbeArchivePassword(archiveFilePath, password, null, out isEncrypted, out probeFailure);
 
     private static bool ProbeArchivePassword(string archiveFilePath, string? password, Action? checkpoint,
-        out bool isEncrypted, out Exception? probeFailure, PackageArchiveSource? source = null)
+        out bool isEncrypted, out Exception? probeFailure, PackageArchiveSource? source = null, bool lowResource = false)
     {
         isEncrypted = false;
         probeFailure = null;
         try
         {
             checkpoint?.Invoke();
-            using var archive = OpenArchiveSource(archiveFilePath, new ReaderOptions { Password = password }, source);
+            using var priority = lowResource ? new ExtractionThrottle.BackgroundPriority() : null;
+            using var archive = OpenArchiveSource(archiveFilePath, new ReaderOptions { Password = password }, source, lowResource);
             var entries = archive.Entries.ToList();
             if (source != null && entries.Any(entry => !entry.IsDirectory && !entry.IsComplete))
                 throw new EndOfStreamException("Incomplete archive entry.");

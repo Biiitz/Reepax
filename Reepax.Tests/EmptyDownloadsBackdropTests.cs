@@ -42,6 +42,90 @@ public partial class DialogUiTests
     }
 
     [Fact]
+    public void EmptyBackdrop_ReusesOneSurfaceAcrossFramesAndResizesWithoutStalePixels()
+    {
+        RunInSta(() =>
+        {
+            var field = new AsciiHorizonBackground { EnableAnimation = false, GlyphColor = Colors.White };
+            BitmapSource Frame(int width, int height, double seconds)
+            {
+                var visual = new DrawingVisual();
+                using (var context = visual.RenderOpen())
+                    field.DrawField(context, new Size(width, height), seconds);
+                var drawing = Assert.Single(visual.Drawing.Children);
+                return Assert.IsAssignableFrom<BitmapSource>(Assert.IsType<ImageDrawing>(drawing).ImageSource);
+            }
+
+            var size = new Size(480, 320);
+            var original = Frame(480, 320, 1);
+            var reference = DrawAscii(field, size, 1);
+            Assert.Contains(reference, value => value != 0);
+            Assert.Same(original, Frame(480, 320, 5));
+            Assert.Same(original, Frame(469, 311, 7));
+            Assert.False(reference.SequenceEqual(DrawAscii(field, size, 5)));
+            Frame(1900, 1000, 9);
+            Assert.Equal(reference, DrawAscii(field, size, 1));
+            Assert.All(DrawAscii(field, size, 1, introProgress: 0), pixel => Assert.Equal(0, pixel));
+
+            field.GlyphColor = Color.FromRgb(88, 101, 121);
+            var themed = DrawAscii(field, size, 1);
+            Assert.Contains(Enumerable.Range(0, themed.Length / 4), i =>
+                themed[i * 4] > themed[i * 4 + 1] && themed[i * 4 + 1] > themed[i * 4 + 2]);
+            field.GlyphColor = Colors.White;
+            Assert.Equal(reference, DrawAscii(field, size, 1));
+        });
+    }
+
+    [Theory]
+    [InlineData(1.0)]
+    [InlineData(1.25)]
+    [InlineData(1.5)]
+    [InlineData(2.0)]
+    public void EmptyBackdrop_MatchesOriginalGlyphPlacementAndGlowAtDisplayScale(double dpi)
+    {
+        RunInSta(() =>
+        {
+            var atlas = new AsciiGlyphAtlas(dpi);
+            var surface = new AsciiFieldSurface(dpi, Colors.White);
+            int width = (int)(60 * dpi);
+            byte[] Render(bool reference)
+            {
+                var visual = new DrawingVisual();
+                using (var context = visual.RenderOpen())
+                {
+                    if (reference)
+                    {
+                        var bounds = new Rect(13, 13, 34, 34);
+                        context.PushOpacity(0.5 * 0.3);
+                        context.DrawImage(atlas.Glow[0], bounds);
+                        context.Pop();
+                        context.PushOpacity(0.5 * 0.75);
+                        context.DrawImage(atlas.Soft[0], bounds);
+                        context.Pop();
+                    }
+                    else
+                    {
+                        surface.BeginFrame(3, 3);
+                        surface.Draw(1, 1, 0, soft: true, opacity: 0.5, glowing: true);
+                        surface.Present(context, 20);
+                    }
+                }
+                var output = new RenderTargetBitmap(width, width, 96 * dpi, 96 * dpi, PixelFormats.Pbgra32);
+                output.Render(visual);
+                var pixels = new byte[width * width * 4];
+                output.CopyPixels(pixels, width * 4, 0);
+                return pixels;
+            }
+
+            var expected = Render(true);
+            var actual = Render(false);
+            Assert.Contains(expected, value => value > 32);
+            // Precomposing the two layers can round their 8-bit channels differently.
+            Assert.InRange(expected.Zip(actual, (a, b) => Math.Abs(a - b)).Max(), 0, 2);
+        });
+    }
+
+    [Fact]
     public void EmptyBackdrop_IntroRevealsBinaryBurstsThenSettlesIntoTheRegularField()
     {
         RunInSta(() =>

@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="780" height="342" viewBox="0 0 780 342" role="img" aria-labelledby="title description" font-family="sans-serif">
+<title id="title">Throughput with a 16 MiB/s limit</title><desc id="description">Closer to 16 is better. One connection / One 16 MiB file 3.85 to 15.28 MiB/s. Four connections / One 16 MiB file 7.94 to 14.78 MiB/s. Two downloads / Two 8 MiB files, total 5.59 to 15.19 MiB/s.</desc>
+<rect x="0" y="0" width="780.00" height="342" rx="14" fill="#111a2b"/>
+<text x="24" y="36" text-anchor="start" font-size="23" font-weight="700" fill="#e7edf7">Throughput with a 16 MiB/s limit</text>
+<text x="24" y="63" text-anchor="start" font-size="15" font-weight="500" fill="#a3b4cf">MiB/s   /   Closer to 16 is better</text>
+<rect x="552" y="26" width="13.00" height="13" rx="4" fill="#a0aec8"/>
+<text x="573" y="38" text-anchor="start" font-size="16" font-weight="500" fill="#e7edf7">Before</text>
+<rect x="665" y="26" width="13.00" height="13" rx="4" fill="#55debc"/>
+<text x="686" y="38" text-anchor="start" font-size="16" font-weight="500" fill="#e7edf7">After</text>
+<path d="M225.0 90 V324" stroke="#2b3850" stroke-width="1"/>
+<text x="225.0" y="84" text-anchor="middle" font-size="14" font-weight="500" fill="#a3b4cf">0</text>
+<path d="M328.0 90 V324" stroke="#2b3850" stroke-width="1"/>
+<text x="328.0" y="84" text-anchor="middle" font-size="14" font-weight="500" fill="#a3b4cf">4</text>
+<path d="M431.0 90 V324" stroke="#2b3850" stroke-width="1"/>
+<text x="431.0" y="84" text-anchor="middle" font-size="14" font-weight="500" fill="#a3b4cf">8</text>
+<path d="M534.0 90 V324" stroke="#2b3850" stroke-width="1"/>
+<text x="534.0" y="84" text-anchor="middle" font-size="14" font-weight="500" fill="#a3b4cf">12</text>
+<path d="M637.0 90 V324" stroke="#2b3850" stroke-width="1"/>
+<text x="637.0" y="84" text-anchor="middle" font-size="14" font-weight="500" fill="#a3b4cf">16</text>
+<text x="24" y="119" text-anchor="start" font-size="18" font-weight="600" fill="#e7edf7">One connection</text>
+<text x="24" y="142" text-anchor="start" font-size="15" font-weight="500" fill="#a3b4cf">One 16 MiB file</text>
+<rect x="225" y="101" width="99.03" height="16" rx="3" fill="#a0aec8"/>
+<text x="753" y="116" text-anchor="end" font-size="19" font-weight="700" fill="#a0aec8">3.85</text>
+<rect x="225" y="127" width="393.33" height="16" rx="3" fill="#55debc"/>
+<text x="753" y="142" text-anchor="end" font-size="19" font-weight="700" fill="#55debc">15.28</text>
+<path d="M24 161 H756" stroke="#28354b"/>
+<text x="24" y="197" text-anchor="start" font-size="18" font-weight="600" fill="#e7edf7">Four connections</text>
+<text x="24" y="220" text-anchor="start" font-size="15" font-weight="500" fill="#a3b4cf">One 16 MiB file</text>
+<rect x="225" y="179" width="204.48" height="16" rx="3" fill="#a0aec8"/>
+<text x="753" y="194" text-anchor="end" font-size="19" font-weight="700" fill="#a0aec8">7.94</text>
+<rect x="225" y="205" width="380.59" height="16" rx="3" fill="#55debc"/>
+<text x="753" y="220" text-anchor="end" font-size="19" font-weight="700" fill="#55debc">14.78</text>
+<path d="M24 239 H756" stroke="#28354b"/>
+<text x="24" y="275" text-anchor="start" font-size="18" font-weight="600" fill="#e7edf7">Two downloads</text>
+<text x="24" y="298" text-anchor="start" font-size="15" font-weight="500" fill="#a3b4cf">Two 8 MiB files, total</text>
+<rect x="225" y="257" width="143.89" height="16" rx="3" fill="#a0aec8"/>
+<text x="753" y="272" text-anchor="end" font-size="19" font-weight="700" fill="#a0aec8">5.59</text>
+<rect x="225" y="283" width="391.25" height="16" rx="3" fill="#55debc"/>
+<text x="753" y="298" text-anchor="end" font-size="19" font-weight="700" fill="#55debc">15.19</text>
+<path d="M637.0 90 V324" stroke="#f3c772" stroke-dasharray="4 5" stroke-width="2"/>
+</svg>

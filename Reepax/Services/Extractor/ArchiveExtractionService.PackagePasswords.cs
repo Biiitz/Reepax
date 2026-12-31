@@ -138,7 +138,8 @@ public partial class ArchiveExtractionService
                 failureStatus ??= ExtractionErrorClassifier.BuildMissingVolumeStatus(missingVolume);
                 continue;
             }
-            bool initialProbe = ProbeArchivePassword(path, null, checkpoint, out bool encrypted, out var initialFailure, source);
+            bool initialProbe = ProbeArchivePassword(path, null, checkpoint, out bool encrypted, out var initialFailure,
+                source, package.LowResourceExtraction);
             lock (state.Sync)
             {
                 check.IsEncrypted = encrypted;
@@ -174,7 +175,8 @@ public partial class ArchiveExtractionService
                     continue;
                 }
                 trial = new ArchivePasswordTrial { Counter = SettingsService.Instance.RecordArchivePasswordAttempt(password) };
-                bool matches = ProbeArchivePassword(path, password, checkpoint, out _, out var failure, source);
+                bool matches = ProbeArchivePassword(path, password, checkpoint, out _, out var failure,
+                    source, package.LowResourceExtraction);
                 lock (state.Sync)
                 {
                     trial.Outcome = matches ? ArchivePasswordOutcome.Accepted : ArchivePasswordOutcome.NotConfirmed;
