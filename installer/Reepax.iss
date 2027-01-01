@@ -92,8 +92,8 @@ german.UpdateStartFailed=Die aktualisierte Anwendung konnte nicht gestartet werd
 english.UpdateStartFailed=The updated application could not be started.
 german.UpdateStartTimeout=Die aktualisierte Anwendung hat den Start nicht bestätigt.
 english.UpdateStartTimeout=The updated application did not confirm startup.
-german.MachineInstallationFound=Eine ältere Reepax-Version ist für alle Windows-Benutzer installiert. Windows verlangt Adminrechte, um sie zu ersetzen. Dieses Setup ist für Benutzerinstallationen vorgesehen.
-english.MachineInstallationFound=An older Reepax version is installed for all Windows users. Windows requires administrator rights to replace it. This setup is intended for per-user installations.
+german.MachineInstallationFound=Reepax ist für alle Benutzer installiert. Der Wechsel zur persönlichen Installation erfordert einmalig Adminrechte.%n%n1. Schließe Reepax und deinstalliere die alte Version unter Einstellungen > Apps > Installierte Apps.%n2. Wähle „Nein“, wenn du gefragt wirst, ob deine Daten gelöscht werden sollen.%n3. Klicke nach der Deinstallation hier auf „Wiederholen“.%n%nWenn andere Benutzer Reepax noch brauchen, brich den Wechsel vor der Deinstallation ab.
+english.MachineInstallationFound=Reepax is installed for all users. Switching to a per-user installation requires administrator rights once.%n%n1. Close Reepax and uninstall the old version in Settings > Apps > Installed apps.%n2. Choose “No” when asked whether to delete your data.%n3. After the uninstall finishes, click “Retry” here.%n%nIf other users still need Reepax, cancel before uninstalling.
 
 [Code]
 const
@@ -104,12 +104,16 @@ var
 
 function InitializeSetup: Boolean;
 begin
-  Result := not (RegKeyExists(HKLM64, UninstallKey) or RegKeyExists(HKLM32, UninstallKey));
-  if not Result then
+  Result := False;
+  while RegKeyExists(HKLM64, UninstallKey) or RegKeyExists(HKLM32, UninstallKey) do
   begin
     Log('An existing all-users installation prevents per-user setup.');
-    SuppressibleMsgBox(CustomMessage('MachineInstallationFound'), mbError, MB_OK, IDOK);
+    // Released interactive helpers suppress normal setup messages after closing the app.
+    if WizardSilent and (ExpandConstant('{param:UPDATEHELPER|0}') <> '1') then Exit;
+    if MsgBox(CustomMessage('MachineInstallationFound'), mbInformation,
+      MB_RETRYCANCEL or MB_DEFBUTTON2) <> IDRETRY then Exit;
   end;
+  Result := True;
 end;
 
 function InstallManagedLayout: Boolean;

@@ -254,6 +254,7 @@ public partial class MainWindow : Window
     protected override void OnContentRendered(EventArgs e)
     {
         base.OnContentRendered(e);
+        if (Application.Current is App app && app.MainWindow == this) app.OnMainWindowRendered();
         RunStartupWarmupSequenceAsync();
     }
 

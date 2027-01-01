@@ -169,7 +169,14 @@ public partial class AppUpdateService
             IsLegacyTransitionStartup(root, directory);
         if (Guid.TryParseExact(session, "N", out _) && (directLaunch || transitionLaunch) &&
             root.GetProperty("Version").GetString() == AppCurrentVersion)
-            File.WriteAllText(Path.Combine(SettingsService.AppDataDirectory, "update-startup.ready"), session);
+        {
+            string ready = Path.Combine(SettingsService.AppDataDirectory, "update-startup.ready");
+            string temporary = ready + "." + session;
+            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write))
+            using (var writer = new StreamWriter(stream))
+                writer.Write(session);
+            File.Move(temporary, ready, overwrite: true);
+        }
     }
 
     private static bool IsLegacyTransitionStartup(JsonElement request, string directory)

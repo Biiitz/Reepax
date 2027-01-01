@@ -683,7 +683,7 @@ public static class Strings_de
         ["Toolbar_UpdateCheckFailed_ToolTip"] = "Aktualisierungen konnten nicht geprüft werden. Bitte Verbindung prüfen und später erneut versuchen.",
         ["UpdateDialog_Status_StartFailed"] = "Das Update-Hilfsprogramm konnte nicht gestartet werden. Die Anwendung bleibt geöffnet.",
         ["UpdateDialog_Status_PreviousFailed"] = "Die letzte Aktualisierung wurde nicht erfolgreich abgeschlossen. Benötigte Wiederherstellungsdateien wurden aufbewahrt.",
-        ["UpdateDialog_Status_MigrationRequired"] = "Diese ältere Reepax-Version ist für alle Windows-Benutzer installiert. Windows verlangt Adminrechte, um sie zu ersetzen. Benutzerinstallationen lassen sich ohne Adminabfrage aktualisieren.",
+        ["UpdateDialog_Status_MigrationRequired"] = "Reepax ist für alle Benutzer installiert. Lade das Setup über die Release-Seite. Deinstalliere die alte Version mit Adminrechten, wenn andere Nutzer sie nicht mehr benötigen. Wähle beim Löschen der Daten „Nein“. Starte dann das Setup als normaler Benutzer.",
         ["UpdateDialog_Status_Cancelled"] = "Download abgebrochen.",
         ["LineIndicator_Remaining"] = "Noch {0} von {1} Zeilen",
         ["LineIndicator_ClickToScroll"] = "Klicken, um nach unten zu scrollen",

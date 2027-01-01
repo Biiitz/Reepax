@@ -12,6 +12,11 @@ $packageVersion = if ($parsedVersion.Revision -gt 0) {
     "$($parsedVersion.Major).$($parsedVersion.Minor).$($parsedVersion.Build + 1)-patch.$($parsedVersion.Revision)"
 } else { $parsedVersion.ToString(3) }
 if (Test-Path -LiteralPath $InstallerDirectory) { throw 'Installer staging must use a new directory.' }
+$basePackages = @()
+if (Test-Path -LiteralPath $OutputDirectory) {
+    $basePackages = @(Get-ChildItem -LiteralPath $OutputDirectory -File -Filter "$packageId-*-full.nupkg")
+    if ($basePackages.Count -gt 1) { throw 'The delta base must be unambiguous.' }
+}
 $payload = [IO.Path]::GetFullPath($PayloadDirectory)
 $inventory = @(Get-ChildItem -LiteralPath $payload -Recurse -File | ForEach-Object {
     [IO.Path]::GetRelativePath($payload, $_.FullName).Replace('\', '/')
@@ -53,6 +58,12 @@ $feedPath = Join-Path $OutputDirectory 'releases.win.json'
 $feed = Get-Content -LiteralPath $feedPath -Raw | ConvertFrom-Json
 $feed.Assets = @($feed.Assets | Where-Object { $_.Version -eq $packageVersion -and $_.Type -in @('Full', 'Delta') })
 if (@($feed.Assets | Where-Object Type -EQ 'Full').Count -ne 1) { throw 'The release requires exactly one full package.' }
+if ($feed.Assets | Where-Object Type -EQ 'Delta') {
+    if ($basePackages.Count -ne 1 -or $basePackages[0].Name -notmatch ('^' + [regex]::Escape($packageId) + '-([0-9][a-zA-Z0-9.\-]*)-full\.nupkg$')) {
+        throw 'Missing delta base version.'
+    }
+    $feed | Add-Member -NotePropertyName DeltaBaseVersion -NotePropertyValue $Matches[1] -Force
+}
 foreach ($asset in $feed.Assets) {
     $file = Join-Path $OutputDirectory $asset.FileName
     if ($asset.PackageId -ne $packageId -or $asset.Size -ne (Get-Item -LiteralPath $file).Length -or

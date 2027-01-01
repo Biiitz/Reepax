@@ -11,7 +11,7 @@ using Velopack.Locators;
 namespace Reepax.Tests;
 
 [Trait("Category", "Integration")]
-public sealed class VelopackProcessTests
+public sealed class VelopackProcessTests(Xunit.Abstractions.ITestOutputHelper output)
 {
     [Theory]
     [InlineData("26.11.2")]
@@ -49,7 +49,7 @@ public sealed class VelopackProcessTests
                 var targetAssets = feed.RootElement.GetProperty("Assets").EnumerateArray()
                     .Where(asset => asset.GetProperty("Version").GetString() == AppUpdateService.GetPackageVersion(targetVersion)).ToArray();
                 Assert.Contains(targetAssets, asset => asset.GetProperty("Type").GetString() == "Delta");
-                foreach (string scenario in new[] { "delta", "fallback", "full" })
+                foreach (string scenario in new[] { "delta", "fallback", "full", "wrong-base" })
                 {
                     string installed = Path.Combine(root, scenario);
                     ZipFile.ExtractToDirectory(Path.Combine(root, "base.zip"), installed);
@@ -64,7 +64,10 @@ public sealed class VelopackProcessTests
                     string report = Path.Combine(installed, "report.json");
                     var files = targetAssets.ToDictionary(asset => asset.GetProperty("FileName").GetString()!,
                         asset => File.ReadAllBytes(Path.Combine(releases, asset.GetProperty("FileName").GetString()!)));
-                    files[AppUpdateService.PackageFeedName] = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { Assets = targetAssets }));
+                    files[AppUpdateService.PackageFeedName] = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+                    {
+                        Assets = targetAssets, DeltaBaseVersion = scenario == "wrong-base" ? "26.10.4" : "26.11.1"
+                    }));
                     using (var zip = ZipFile.OpenRead(Path.Combine(releases, files.Keys.Single(name => name.EndsWith("-full.nupkg")))))
                     {
                         var contents = zip.Entries.ToDictionary(entry => entry.FullName, entry =>
@@ -95,15 +98,18 @@ public sealed class VelopackProcessTests
                     if (scenario != "delta") Assert.Equal(files[fullName], File.ReadAllBytes(package));
                     Assert.NotNull(info!.VerifiedSha256);
                     var paths = server.Requests.Keys.ToArray();
-                    Assert.Equal(scenario != "full", paths.Any(path => path.EndsWith("-delta.nupkg")));
+                    Assert.Equal(scenario is "delta" or "fallback", paths.Any(path => path.EndsWith("-delta.nupkg")));
                     Assert.Equal(scenario != "delta", paths.Any(path => path.EndsWith("-full.nupkg")));
                     var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                     using var watcher = new FileSystemWatcher(installed, Path.GetFileName(report) + ".ready");
                     watcher.Created += (_, _) => ready.TrySetResult();
                     watcher.EnableRaisingEvents = true;
+                    var elapsed = Stopwatch.StartNew();
                     Assert.True(await service.ApplyDownloadedUpdateAsync(info!, package));
                     Assert.Equal(1, shutdowns);
                     await ready.Task.WaitAsync(TimeSpan.FromSeconds(45));
+                    output.WriteLine($"{targetVersion}, {scenario}, apply to startup marker: {elapsed.ElapsedMilliseconds} ms");
+                    AppUpdateService.ValidateInstallationContents(Path.Combine(installed, "current"));
                     using var startup = JsonDocument.Parse(File.ReadAllText(report));
                     Assert.Equal(targetVersion, startup.RootElement.GetProperty("Version").GetString());
                     Assert.Contains(startup.RootElement.GetProperty("Arguments").EnumerateArray(), argument => argument.GetString() == "--restart");

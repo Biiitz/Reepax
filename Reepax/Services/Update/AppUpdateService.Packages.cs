@@ -54,7 +54,15 @@ public partial class AppUpdateService
             throw new InvalidDataException("The update feed exceeds its size limit.");
         string path = await DownloadAssetAsync(manifest, null, token);
         VelopackAssetFeed feed;
-        try { feed = VelopackAssetFeed.FromJson(await File.ReadAllTextAsync(path, token)); }
+        string? deltaBase = null;
+        try
+        {
+            string json = await File.ReadAllTextAsync(path, token);
+            feed = VelopackAssetFeed.FromJson(json);
+            using var document = JsonDocument.Parse(json);
+            if (document.RootElement.TryGetProperty("DeltaBaseVersion", out var version))
+                deltaBase = version.GetString();
+        }
         finally { DeleteUpdateWorkspace(Path.GetDirectoryName(path)!); }
 
         var assets = new Dictionary<string, UpdateInfo>(StringComparer.OrdinalIgnoreCase);
@@ -88,6 +96,9 @@ public partial class AppUpdateService
         var update = await manager.CheckForUpdatesAsync().WaitAsync(token);
         if (update == null || update.TargetFullRelease.Version.ToString() != GetPackageVersion(info.NewVersion))
             throw new InvalidDataException("The update feed does not match the release version.");
+        // A release can carry just one delta. Older feeds omit its base and rely on verified fallback.
+        if (deltaBase != null && update.BaseRelease?.Version.ToString() != deltaBase)
+            update = new Velopack.UpdateInfo(update.TargetFullRelease, false);
         info.PackageManager = manager;
         info.PackageUpdate = update;
         info.PackageFiles = contents;
@@ -125,12 +136,10 @@ public partial class AppUpdateService
     internal static bool IsPackageFileName(string name) => Regex.IsMatch(name,
         "\\A" + Regex.Escape(PackageId) + "-[0-9][a-zA-Z0-9.\\-]*-(full|delta)\\.nupkg\\z");
 
-    private static string VerifyPackage(UpdateInfo info, string path, CancellationToken token = default)
+    private static string VerifyPackage(UpdateInfo info, string path, CancellationToken token)
     {
         using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         string actual = Convert.ToHexString(SHA256.HashData(stream));
-        if (info.VerifiedSha256 != null && !actual.Equals(info.VerifiedSha256, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("The update package failed its integrity check.");
         VerifyPackageContents(path, info.PackageFiles!, token);
         var package = VelopackAsset.FromNupkgNoChecksum(path);
         if (package.PackageId != PackageId || package.Version != info.PackageUpdate!.TargetFullRelease.Version)
@@ -200,7 +209,10 @@ public partial class AppUpdateService
             if (!string.Equals(GetPackagePath(info), Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase) ||
                 info.VerifiedSha256 == null)
                 throw new InvalidDataException("The update is not verified for this installation.");
-            VerifyPackage(info, path);
+            // Hold the exact archive verified at download through handoff, without inflating it again.
+            using var package = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (!Convert.ToHexString(SHA256.HashData(package)).Equals(info.VerifiedSha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("The update package failed its integrity check.");
             ValidateInstallationContents(_packageLocator.AppContentDir!);
             info.PackageManager!.WaitExitThenApplyUpdates(info.PackageUpdate!.TargetFullRelease,
                 silent: false, restart: true, restartArgs: new[] { "--restart" });

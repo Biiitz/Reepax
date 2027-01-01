@@ -1,5 +1,8 @@
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Threading;
+using Microsoft.Web.WebView2.Wpf;
 using Reepax.Services;
 using Reepax.Services.Localization;
 using Reepax.Services.Storage;
@@ -10,6 +13,81 @@ namespace Reepax.Tests;
 
 public partial class DialogUiTests
 {
+    [Theory]
+    [InlineData("https://example.test/notes#section", true)]
+    [InlineData("http://example.test/path", true)]
+    [InlineData("file:///C:/test.txt", false)]
+    [InlineData("custom:command", false)]
+    [InlineData("https://user@example.test/", false)]
+    [InlineData("//example.test", false)]
+    public void UpdateDialog_OpensOnlyWebLinks(string address, bool allowed) =>
+        Assert.Equal(allowed, UpdateDialog.IsWebLink(address));
+
+    [Fact]
+    public async Task UpdateDialog_LoadsPublishedNotesInAnIsolatedViewerWithoutOverlappingActions()
+    {
+        RunInSta(EnsureSettingsTheme);
+        await _staDispatcher!.InvokeAsync(async () =>
+        {
+            var profile = Directory.CreateTempSubdirectory("NotesPreview_");
+            string? previous = SettingsService.AppDataDirectoryOverride;
+            var shutdown = Application.Current.ShutdownMode;
+            var settings = SettingsService.Instance.Settings;
+            var bounds = (settings.UpdateDialogWidth, settings.UpdateDialogHeight,
+                settings.UpdateDialogLeft, settings.UpdateDialogTop, settings.IsUpdateDialogMaximized);
+            UpdateDialog? dialog = null;
+            var exited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            try
+            {
+                SettingsService.AppDataDirectoryOverride = profile.FullName;
+                Application.Current.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+                dialog = new UpdateDialog(new UpdateInfo
+                {
+                    CurrentVersion = "26.11.3", NewVersion = "26.12.1", Changelog = "Text fallback",
+                    ChangelogHtml = "<p><strong>Ready</strong> 🎉</p><table><tr><td>12</td></tr></table>",
+                    SetupAssetUrl = "https://example.test/setup.exe", SetupAssetSize = 1,
+                    Sha256ChecksumAssetUrl = "https://example.test/SHA256SUMS.txt"
+                })
+                {
+                    WindowState = WindowState.Normal, Left = -16000, Top = -16000, Width = 360, Height = 480,
+                    ShowActivated = false
+                };
+                dialog.Show();
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                var viewer = Assert.Single(((Grid)dialog.FindName("NotesHost")).Children.OfType<WebView2>());
+                var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                viewer.IsVisibleChanged += (_, _) => { if (viewer.IsVisible) ready.TrySetResult(); };
+                if (!viewer.IsVisible) await ready.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                var core = viewer.CoreWebView2;
+                core.Environment.BrowserProcessExited += (_, _) => exited.TrySetResult();
+                Assert.False(core.Settings.IsScriptEnabled);
+                Assert.False(core.Settings.IsWebMessageEnabled);
+                Assert.False(core.Settings.AreHostObjectsAllowed);
+                Assert.True(core.Profile.IsInPrivateModeEnabled);
+                Assert.Equal(Visibility.Collapsed, ((FlowDocumentScrollViewer)dialog.FindName("ChangelogViewer")).Visibility);
+                var left = (Button)dialog.FindName("ViewOnGitHubButton");
+                var right = (Button)dialog.FindName("LaterButton");
+                foreach (double width in new[] { 360d, 860d })
+                {
+                    dialog.Width = width;
+                    dialog.UpdateLayout();
+                    Assert.True(viewer.ActualHeight > 0);
+                    Assert.True(left.TranslatePoint(new Point(left.ActualWidth, 0), dialog).X < right.TranslatePoint(new Point(), dialog).X);
+                }
+            }
+            finally
+            {
+                dialog?.Close();
+                SettingsService.AppDataDirectoryOverride = previous;
+                (settings.UpdateDialogWidth, settings.UpdateDialogHeight, settings.UpdateDialogLeft,
+                    settings.UpdateDialogTop, settings.IsUpdateDialogMaximized) = bounds;
+                Application.Current.ShutdownMode = shutdown;
+            }
+            await exited.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            profile.Delete(true);
+        }).Task.Unwrap();
+    }
+
     [Theory]
     [InlineData("en", ThemeCatalog.DefaultId, "Preparing update: 50%", true, false)]
     [InlineData("de", ThemeCatalog.MacOSId, "Update wird vorbereitet: 50%", true, false)]

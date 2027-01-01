@@ -41,7 +41,7 @@
                 <StackPanel Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,8">
                     <!-- Current Version Chip -->
                     <Border Background="{DynamicResource BgDarkBrush}" BorderBrush="{DynamicResource BorderDarkBrush}" BorderThickness="1" CornerRadius="{DynamicResource CompactCornerRadius}" Padding="8,4">
-                        <StackPanel Orientation="Horizontal">
+                        <StackPanel x:Name="CurrentVersionLabel" Orientation="Horizontal">
                             <TextBlock Text="{loc:Loc UpdateDialog_CurrentVersion}" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,5,0" VerticalAlignment="Center" />
                             <TextBlock x:Name="CurrentVersionTextBlock" d:Text="26.12.1" FontWeight="SemiBold" FontSize="11.5" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
                         </StackPanel>
@@ -52,7 +52,7 @@
 
                     <!-- New Version Chip -->
                     <Border Background="{DynamicResource SecondaryAccentSurfaceBrush}" BorderBrush="{DynamicResource AccentBlueBrush}" BorderThickness="1" CornerRadius="{DynamicResource CompactCornerRadius}" Padding="8,4">
-                        <StackPanel Orientation="Horizontal">
+                        <StackPanel x:Name="NewVersionLabel" Orientation="Horizontal">
                             <TextBlock Text="{loc:Loc UpdateDialog_NewVersion}" FontSize="11" Foreground="{DynamicResource AccentBlueBrush}" Margin="0,0,5,0" VerticalAlignment="Center" />
                             <TextBlock x:Name="NewVersionTextBlock" d:Text="26.12.1" FontWeight="Bold" FontSize="11.5" Foreground="{DynamicResource AccentBlueBrush}" VerticalAlignment="Center" />
                         </StackPanel>
@@ -78,7 +78,7 @@
             <TextBlock Grid.Row="0" Text="{loc:Loc UpdateDialog_ChangelogTitle}" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,6" />
 
             <Border Grid.Row="1" Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource BorderDarkBrush}" BorderThickness="1" CornerRadius="{DynamicResource CompactCornerRadius}" Padding="0" ClipToBounds="True">
-                <Grid>
+                <Grid x:Name="NotesHost">
                     <FlowDocumentScrollViewer x:Name="ChangelogViewer"
                                               FontFamily="Segoe UI Emoji, Segoe UI, sans-serif"
                                               IsToolBarVisible="False"
@@ -144,6 +144,8 @@
             <Grid Grid.Row="1">
                 <!-- Left: View on GitHub / Open in Browser button -->
                 <Button x:Name="ViewOnGitHubButton"
+                        ToolTip="{loc:Loc UpdateDialog_Button_ViewOnGitHub}"
+                        AutomationProperties.Name="{loc:Loc UpdateDialog_Button_ViewOnGitHub}"
                         HorizontalAlignment="Left"
                         VerticalAlignment="Center"
                         Click="ViewOnGitHubButton_Click"
@@ -152,8 +154,8 @@
                         FontSize="11.5"
                         Visibility="Collapsed">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <Path Data="{StaticResource IconExternalLink}" Fill="{DynamicResource TextSecondaryBrush}" Width="11" Height="11" Stretch="Uniform" Margin="0,0,6,0" VerticalAlignment="Center" />
-                        <TextBlock Text="{loc:Loc UpdateDialog_Button_ViewOnGitHub}" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" />
+                        <Path x:Name="ReleaseLinkIcon" Data="{StaticResource IconExternalLink}" Fill="{DynamicResource TextSecondaryBrush}" Width="11" Height="11" Stretch="Uniform" Margin="0,0,6,0" VerticalAlignment="Center" />
+                        <TextBlock x:Name="ReleaseLinkLabel" Text="{loc:Loc UpdateDialog_Button_ViewOnGitHub}" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" />
                     </StackPanel>
                 </Button>
 

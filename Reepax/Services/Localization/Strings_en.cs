@@ -683,7 +683,7 @@ public static class Strings_en
         ["Toolbar_UpdateCheckFailed_ToolTip"] = "Updates could not be checked. Please check your connection and try again later.",
         ["UpdateDialog_Status_StartFailed"] = "The update helper could not be started. The application remains open.",
         ["UpdateDialog_Status_PreviousFailed"] = "The previous update did not finish successfully. Recovery files have been preserved where needed.",
-        ["UpdateDialog_Status_MigrationRequired"] = "This older Reepax version is installed for all Windows users. Windows requires administrator rights to replace it. Per-user installations can update without elevation.",
+        ["UpdateDialog_Status_MigrationRequired"] = "Reepax is installed for all users. Download the installer from the release page. If other users no longer need it, uninstall the old version with administrator rights. Choose “No” when asked to delete your data. Then run the installer as a regular user.",
         ["UpdateDialog_Status_Cancelled"] = "Download cancelled.",
         ["LineIndicator_Remaining"] = "{0} of {1} lines remaining",
         ["LineIndicator_ClickToScroll"] = "Click to scroll down",

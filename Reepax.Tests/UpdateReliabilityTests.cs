@@ -42,6 +42,33 @@ public sealed class UpdateReliabilityTests : IDisposable
     private static AppUpdateService CreateInstallerService(HttpClient? client = null) =>
         new(client, client) { HasMachineInstallerRegistration = () => false };
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReleaseNotes_RequestBothFormatsForDirectAndFallbackChecks(bool fallback)
+    {
+        const string notes = "**Ready** 🎉";
+        const string html = "<p><strong>Ready</strong> 🎉</p>";
+        var accepts = new List<string>();
+        var release = new { tag_name = "v26.10.5", body = notes, body_html = html };
+        using var client = new HttpClient(new Handler((request, _) =>
+        {
+            accepts.Add(request.Headers.Accept.ToString());
+            if (fallback && accepts.Count == 1) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(fallback ? JsonSerializer.Serialize(new[] { release }) : JsonSerializer.Serialize(release))
+            });
+        }));
+
+        var info = await CreateInstallerService(client).CheckForUpdatesAsync("26.10.4");
+        Assert.NotNull(info);
+        Assert.Equal(fallback ? 2 : 1, accepts.Count);
+        Assert.All(accepts, value => Assert.Equal("application/vnd.github.full+json", value));
+        Assert.Equal(notes, info.Changelog);
+        Assert.Equal(html, info.ChangelogHtml);
+    }
+
     [Fact]
     public void CurrentVersion_ComesFromBuiltAssembly()
     {
@@ -303,10 +330,13 @@ public sealed class UpdateReliabilityTests : IDisposable
     }
 
     [Theory]
+    [InlineData(0, 0, true)]
+    [InlineData(0, 1, true, true)]
     [InlineData(0, 0)]
     [InlineData(5, 1)]
     [InlineData(3010, 1)]
-    public async Task InstallerScript_RespectsExitCodeDestinationAndSingleRestart(int installerExit, int expectedExit)
+    public async Task InstallerScript_RespectsExitCodeDestinationAndSingleRestart(int installerExit, int expectedExit,
+        bool bootstrapped = false, bool unrelatedSession = false)
     {
         string setup = Path.Combine(_root, "setup.exe");
         File.WriteAllText(setup, "installer");
@@ -320,20 +350,23 @@ public sealed class UpdateReliabilityTests : IDisposable
             function Get-AuthenticodeSignature { param($LiteralPath) return [pscustomobject]@{ Status = 'NotSigned' } }
             function Start-Process { param($FilePath, $ArgumentList, $WorkingDirectory, [switch]$PassThru, [switch]$Wait)
                 Add-Content -LiteralPath (Join-Path $sessionDir 'launches.txt') -Value $ArgumentList
-                if ($FilePath -eq $exe) { Set-Content -LiteralPath $readyPath -Value $updateSession }
+                if ($FilePath -eq $exe -or BOOTSTRAPPED) { Set-Content -LiteralPath $readyPath -Value READY_SESSION }
                 return [pscustomobject]@{ ExitCode = INSTALLER_EXIT; HasExited = $true } |
                     Add-Member ScriptMethod WaitForExit {} -PassThru | Add-Member ScriptMethod Dispose {} -PassThru
             }
             $setup = $source
-            """.Replace("INSTALLER_EXIT", installerExit.ToString()));
+            """.Replace("INSTALLER_EXIT", installerExit.ToString()).Replace("BOOTSTRAPPED", bootstrapped ? "$true" : "$false")
+                .Replace("READY_SESSION", unrelatedSession ? "'unrelated'" : "$updateSession"));
         Assert.Equal(expectedExit, await RunScript(script));
         string[] launches = File.ReadAllLines(Path.Combine(_root, "launches.txt"));
         Assert.Contains("/NORESTART", launches[0]);
         Assert.Contains("/DIR=\"" + Path.Combine(_root, "Application") + "\"", launches[0]);
-        Assert.Equal(installerExit == 0 ? 2 : 1, launches.Length);
+        Assert.Equal(installerExit == 0 && !bootstrapped ? 2 : 1, launches.Length);
         using var result = JsonDocument.Parse(File.ReadAllText(Path.Combine(SettingsService.AppDataDirectory, "update-result.json")));
         Assert.Equal(installerExit, result.RootElement.GetProperty("InstallerExitCode").GetInt32());
-        Assert.Equal(installerExit == 0 ? "cleanup" : "installation", result.RootElement.GetProperty("Stage").GetString());
+        Assert.Equal(unrelatedSession ? "startup-confirmation" : installerExit == 0 ? "cleanup" : "installation",
+            result.RootElement.GetProperty("Stage").GetString());
+        if (unrelatedSession) Assert.Equal("failed", result.RootElement.GetProperty("Status").GetString());
     }
 
     [Fact]

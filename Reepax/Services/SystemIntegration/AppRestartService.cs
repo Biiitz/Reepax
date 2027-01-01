@@ -73,17 +73,7 @@ public sealed class AppRestartService
                 return false;
             }
 
-            try
-            {
-                QueueManager.Instance.StopQueue(isExiting: true);
-                SettingsService.Instance.SaveSettings();
-            }
-            catch (Exception ex)
-            {
-                AppLogger.Error("[AppRestartService] Error during restart preparation", ex);
-            }
-
-            _exitApplication();
+            CompleteRestart(_exitApplication);
             return true;
         }
         finally
@@ -93,6 +83,29 @@ public sealed class AppRestartService
             if (!replacementStarted)
                 Interlocked.Exchange(ref _isRestarting, 0);
         }
+    }
+
+    internal static void ExitForUpdate()
+    {
+        SaveWindowState();
+        CompleteRestart(() =>
+        {
+            if (!DownloadPersistenceService.IsTestEnvironment) ExitApplication();
+        });
+    }
+
+    private static void CompleteRestart(Action exit)
+    {
+        try
+        {
+            QueueManager.Instance.StopQueue(isExiting: true);
+            SettingsService.Instance.SaveSettings();
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("[AppRestartService] Error during restart preparation", ex);
+        }
+        exit();
     }
 
     private static string? ResolveExecutablePath()

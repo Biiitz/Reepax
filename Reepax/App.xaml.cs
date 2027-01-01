@@ -117,17 +117,7 @@ public partial class App : Application
         }
         catch { }
 
-        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, new Action(() =>
-        {
-            if (MainWindow?.IsLoaded != true) return;
-            ProcessPendingInstanceArguments();
-            try
-            {
-                Services.Update.AppUpdateService.ConfirmUpdateStartup(AppContext.BaseDirectory, e.Args);
-                Services.Update.AppUpdateService.ShowPreviousUpdateResult();
-            }
-            catch (Exception ex) { AppLogger.Warn("[Update] Startup confirmation failed: " + ex.GetType().Name); }
-        }));
+        _startupArguments = e.Args;
 
         // ProcessExit hook for emergency shutdown
         AppDomain.CurrentDomain.ProcessExit += (_, _) =>
@@ -152,6 +142,21 @@ public partial class App : Application
         // Keep WPF's normal shutdown path if the native handler could not be installed.
         base.OnSessionEnding(e);
         if (!e.Cancel) CompleteWindowsSession();
+    }
+
+    private string[]? _startupArguments;
+
+    internal void OnMainWindowRendered()
+    {
+        if (_startupArguments is not { } args) return;
+        _startupArguments = null;
+        try
+        {
+            Services.Update.AppUpdateService.ConfirmUpdateStartup(AppContext.BaseDirectory, args);
+            Services.Update.AppUpdateService.ShowPreviousUpdateResult();
+        }
+        catch (Exception ex) { AppLogger.Warn("[Update] Startup confirmation failed: " + ex.GetType().Name); }
+        ProcessPendingInstanceArguments();
     }
 
     protected override void OnExit(ExitEventArgs e)

@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
@@ -11,8 +10,6 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Windows;
-using Reepax.Services.Download;
 using Reepax.Services.Storage;
 using Reepax.Services.SystemIntegration;
 
@@ -24,6 +21,7 @@ public class UpdateInfo
     public string NewVersion { get; set; } = string.Empty;
     public string Title { get; set; } = string.Empty;
     public string Changelog { get; set; } = string.Empty;
+    internal string? ChangelogHtml { get; set; }
     public string ReleaseUrl { get; set; } = "https://github.com/Biiitz/Reepax/releases";
     public string FormattedDate { get; set; } = string.Empty;
 
@@ -33,7 +31,7 @@ public class UpdateInfo
 
     public string? Sha256ChecksumAssetUrl { get; set; }
     public Dictionary<string, string> ExpectedSha256Hashes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
-    public string? VerifiedSha256 { get; set; }
+    public string? VerifiedSha256 { get; internal set; }
     internal string AssetFileName { get; set; } = "setup.exe";
     internal Velopack.UpdateInfo? PackageUpdate { get; set; }
     internal Velopack.UpdateManager? PackageManager { get; set; }
@@ -267,7 +265,7 @@ public partial class AppUpdateService
         try
         {
             using var req = new HttpRequestMessage(HttpMethod.Get, GitHubApiLatestReleaseUrl);
-            req.Headers.Accept.ParseAdd("application/vnd.github.v3+json");
+            req.Headers.Accept.ParseAdd("application/vnd.github.full+json");
             req.Headers.UserAgent.ParseAdd("Reepax-AppUpdateChecker");
 
             using var resp = await _httpClient.SendAsync(req, cancellationToken);
@@ -283,7 +281,7 @@ public partial class AppUpdateService
                 try
                 {
                     using var fallbackReq = new HttpRequestMessage(HttpMethod.Get, "https://api.github.com/repos/Biiitz/Reepax/releases?per_page=5");
-                    fallbackReq.Headers.Accept.ParseAdd("application/vnd.github.v3+json");
+                    fallbackReq.Headers.Accept.ParseAdd("application/vnd.github.full+json");
                     fallbackReq.Headers.UserAgent.ParseAdd("Reepax-AppUpdateChecker");
                     using var fallbackResp = await _httpClient.SendAsync(fallbackReq, cancellationToken);
                     if (fallbackResp.IsSuccessStatusCode)
@@ -396,6 +394,8 @@ public partial class AppUpdateService
                 NewVersion = tagName.TrimStart('v', 'V'),
                 Title = title,
                 Changelog = body,
+                ChangelogHtml = root.TryGetProperty("body_html", out var html) && html.ValueKind == JsonValueKind.String
+                    ? html.GetString() : null,
                 ReleaseUrl = releaseUrl,
                 FormattedDate = formattedDate,
                 ReleaseTag = tagName,
@@ -645,75 +645,5 @@ public partial class AppUpdateService
         return result;
     }
 
-    private static void PerformSafeShutdownAndExit()
-    {
-        try
-        {
-            var app = Application.Current;
-            if (!DownloadPersistenceService.IsTestEnvironment &&
-                app?.Dispatcher != null &&
-                app.Dispatcher.Thread?.IsAlive == true &&
-                !app.Dispatcher.HasShutdownStarted &&
-                !app.Dispatcher.HasShutdownFinished)
-            {
-                if (app.Dispatcher.CheckAccess())
-                {
-                    if (app.MainWindow is MainWindow mw)
-                    {
-                        mw.PrepareForRestart();
-                    }
-                }
-                else
-                {
-                    app.Dispatcher.Invoke(() =>
-                    {
-                        if (app.MainWindow is MainWindow mw)
-                        {
-                            mw.PrepareForRestart();
-                        }
-                    });
-                }
-            }
-        }
-        catch { }
-
-        try
-        {
-            QueueManager.Instance.StopQueue(isExiting: true);
-            SettingsService.Instance.SaveSettings();
-        }
-        catch { }
-
-        try
-        {
-            TrayIconService.Instance.HideTrayIcon();
-            TrayIconService.Instance.Dispose();
-        }
-        catch { }
-
-        try
-        {
-            SingleInstanceService.Instance.Dispose();
-        }
-        catch { }
-
-        if (DownloadPersistenceService.IsTestEnvironment)
-            return;
-
-        try
-        {
-            var app = Application.Current;
-            app?.Dispatcher?.Invoke(() =>
-            {
-                if (app.MainWindow is MainWindow mw)
-                {
-                    mw.ForceExit();
-                }
-                app.Shutdown();
-            });
-        }
-        catch { }
-
-        Environment.Exit(0);
-    }
+    private static void PerformSafeShutdownAndExit() => AppRestartService.ExitForUpdate();
 }

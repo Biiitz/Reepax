@@ -38,7 +38,11 @@ try {
         Start-Sleep -Milliseconds 50
     }
     if ($procId -gt 0 -and (Get-Process -Id $procId -ErrorAction SilentlyContinue)) {
-        Wait-Process -Id $procId -Timeout 60 -ErrorAction Stop
+        try { Wait-Process -Id $procId -Timeout 60 -ErrorAction Stop }
+        catch {
+            # The parent can exit between the lookup and the wait.
+            if (Get-Process -Id $procId -ErrorAction SilentlyContinue) { throw }
+        }
     }
     if ($procId -gt 0 -and (Get-Process -Id $procId -ErrorAction SilentlyContinue)) { throw 'Application is still running.' }
     if (Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($exe)) -ErrorAction SilentlyContinue |
@@ -63,11 +67,13 @@ try {
         if (-not $version -or $version.Split('+')[0] -ne $expectedVersion) { throw 'Installed version differs from the expected update.' }
     }
     $stage = 'startup-confirmation'
-    # Windows PowerShell resolves the working directory as a wildcard path.
-    $process = Start-Process -FilePath $exe -WorkingDirectory ([Management.Automation.WildcardPattern]::Escape($destination)) -ArgumentList "$restartArgs --update-session=$updateSession" -PassThru
-    $timer = [Diagnostics.Stopwatch]::StartNew()
-    while (-not (Test-Path -LiteralPath $readyPath) -and -not $process.HasExited -and $timer.Elapsed.TotalSeconds -lt 60) {
-        Start-Sleep -Milliseconds 100
+    # A managed transition may have already started and confirmed the new executable.
+    if (-not (Test-Path -LiteralPath $readyPath)) {
+        $process = Start-Process -FilePath $exe -WorkingDirectory ([Management.Automation.WildcardPattern]::Escape($destination)) -ArgumentList "$restartArgs --update-session=$updateSession" -PassThru
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        while (-not (Test-Path -LiteralPath $readyPath) -and -not $process.HasExited -and $timer.Elapsed.TotalSeconds -lt 60) {
+            Start-Sleep -Milliseconds 100
+        }
     }
     if (-not (Test-Path -LiteralPath $readyPath) -or (Get-Content -LiteralPath $readyPath -Raw).Trim() -ne $updateSession) {
         throw 'Updated application startup was not confirmed.'

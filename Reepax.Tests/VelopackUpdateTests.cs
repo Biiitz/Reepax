@@ -64,6 +64,7 @@ public sealed class VelopackUpdateTests : IDisposable
         var info = await Check();
         Assert.True(info.IsPackageUpdate);
         Assert.Equal("Example release notes", info.Changelog);
+        Assert.Null(info.ChangelogHtml);
         string downloaded = await _service.DownloadUpdateAsync(info);
 
         Assert.Equal(_assets[PackageName], File.ReadAllBytes(downloaded));

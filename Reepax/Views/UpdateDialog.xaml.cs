@@ -1,5 +1,4 @@
 using System;
-using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -66,6 +65,11 @@ public partial class UpdateDialog : Window
         LocationChanged += (_, _) => SaveWindowBounds();
         SizeChanged += (_, _) =>
         {
+            bool compact = ActualWidth < 450;
+            ReleaseLinkLabel.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+            ReleaseLinkIcon.Margin = compact ? new Thickness(0) : new Thickness(0, 0, 6, 0);
+            CurrentVersionLabel.Orientation = NewVersionLabel.Orientation =
+                compact ? Orientation.Vertical : Orientation.Horizontal;
             SaveWindowBounds();
             UpdateChangelogLineIndicator(null);
         };
@@ -83,6 +87,11 @@ public partial class UpdateDialog : Window
     private void UpdateTitleBarTheme(bool isDark)
     {
         ThemeService.ApplyDarkTitleBar(this, isDark);
+        if (_notes != null && _updateInfo.ChangelogHtml is { } html)
+        {
+            DisposeNotes();
+            _ = ShowPublishedNotesAsync(html);
+        }
     }
 
     private void RestoreWindowBounds()
@@ -247,7 +256,7 @@ public partial class UpdateDialog : Window
             UpdateProgressBar.Value = 100;
             UpdateStatusTextBlock.Text = Loc.Format("UpdateDialog_Status_ReadyRestarting", _updateInfo.NewVersion);
 
-            await Task.Delay(600, _downloadCts.Token);
+            await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
 
             if (Application.Current?.MainWindow?.DataContext is Reepax.ViewModels.MainViewModel viewModel)
                 await viewModel.WaitForRemovalAsync().WaitAsync(_downloadCts.Token);
@@ -288,6 +297,7 @@ public partial class UpdateDialog : Window
 
     private void ShowMigrationInstructions()
     {
+        MinHeight = 440;
         InstallUpdateButton.Visibility = Visibility.Collapsed;
         GetUpdateButton.Visibility = Visibility.Collapsed;
         ViewOnGitHubButton.Visibility = Visibility.Visible;
@@ -321,18 +331,8 @@ public partial class UpdateDialog : Window
 
     private void OpenReleaseUrlInBrowser()
     {
-        try
-        {
-            var url = !string.IsNullOrWhiteSpace(_updateInfo.ReleaseUrl)
-                ? _updateInfo.ReleaseUrl
-                : "https://github.com/Biiitz/Reepax/releases";
-
-            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
-        }
-        catch (Exception ex)
-        {
-            AppLogger.Warn($"[UpdateDialog] Could not open release url", ex);
-        }
+        OpenNotesLink(string.IsNullOrWhiteSpace(_updateInfo.ReleaseUrl)
+            ? "https://github.com/Biiitz/Reepax/releases" : _updateInfo.ReleaseUrl);
     }
 
     private void LaterButton_Click(object sender, RoutedEventArgs e)
@@ -359,6 +359,8 @@ public partial class UpdateDialog : Window
             scv.ScrollChanged += (_, _) => UpdateChangelogLineIndicator(scv);
         }
         Dispatcher.BeginInvoke(new Action(() => UpdateChangelogLineIndicator(scv)), System.Windows.Threading.DispatcherPriority.Loaded);
+        if (!string.IsNullOrWhiteSpace(_updateInfo.ChangelogHtml))
+            _ = ShowPublishedNotesAsync(_updateInfo.ChangelogHtml);
     }
 
     private void ChangelogViewer_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
@@ -391,6 +393,7 @@ public partial class UpdateDialog : Window
 
     private void UpdateChangelogLineIndicator(ScrollViewer? scv)
     {
+        if (ChangelogViewer.Visibility != Visibility.Visible) return;
         if (scv == null)
         {
             ChangelogViewer.ApplyTemplate();
@@ -446,6 +449,7 @@ public partial class UpdateDialog : Window
     protected override void OnClosed(EventArgs e)
     {
         ThemeService.Instance.ThemeChanged -= UpdateTitleBarTheme;
+        DisposeNotes();
         base.OnClosed(e);
     }
 }
