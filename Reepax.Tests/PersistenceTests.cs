@@ -1597,6 +1597,7 @@ public class PersistenceTests
                 DownloadedBytes = 100,
                 Status = DownloadStatus.Paused
             };
+            PartialDownloadFixture.Bind(pausedItem);
             pkg.Items.Add(pausedItem);
             service.SaveDownloads(new[] { pkg }, sync: true);
 

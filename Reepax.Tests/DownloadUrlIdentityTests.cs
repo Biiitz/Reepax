@@ -1131,6 +1131,7 @@ public sealed class DownloadUrlIdentityTests(ITestOutputHelper output)
         byte[] partialBytes = [7, 11];
         File.WriteAllBytes(archive.SaveFilePath, archiveBytes);
         File.WriteAllBytes(partial.SaveFilePath + ".part", partialBytes);
+        PartialDownloadFixture.Bind(partial);
 
         var editedUrl = useDirectUrl ? "HTTPS://EXAMPLE.INVALID/download/42?token=MixedCase" : originalUrl;
         var input = string.Join(Environment.NewLine, archiveUrl, editedUrl);

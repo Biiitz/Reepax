@@ -71,6 +71,7 @@ public class SafeExitTests
                 IsEnabled = true
             };
 
+            PartialDownloadFixture.Bind(item1);
             pkg.Items.Add(item1);
             pkg.Items.Add(item2);
             pkg.Items.Add(item3);
@@ -173,6 +174,7 @@ public class SafeExitTests
                 IsEnabled = true
             };
 
+            PartialDownloadFixture.Bind(item);
             pkg.Items.Add(item);
             queue.Packages.Add(pkg);
 

@@ -35,7 +35,6 @@ public partial class DownloadEngine
         internal TaskCompletionSource<bool> Tcs { get; } = tcs;
         internal CancellationToken Token { get; } = cts.Token;
         internal BrowserPauseState? BrowserPause { get; init; }
-        internal bool NeedsNewPartial { get; set; }
     }
 
     private void PublishDownloadState(DownloadItem item, CancellationToken token, Action action, bool allowEnded = false)

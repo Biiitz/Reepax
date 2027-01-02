@@ -225,8 +225,25 @@ public partial class DownloadEngine
                     checkpoint.SourceKey = sourceKey ?? GetSourceKey(item);
                     if (entityTag != null)
                         checkpoint.ResponseSourceKey = GetResponseSourceKey(response, checkpoint.SourceKey);
-                    if (!requireNewPartial) SaveSegmentState(checkpointPath, checkpoint, required: true);
                 }
+            }
+
+            var fileStreamOptions = new FileStreamOptions
+            {
+                Mode = FileMode.Open,
+                Access = FileAccess.ReadWrite,
+                Share = browserPause == null ? FileShare.Read : FileShare.Read | FileShare.Delete,
+                BufferSize = SequentialFileBuffer(totalBytes, bufferSize),
+                Options = FileOptions.Asynchronous | FileOptions.SequentialScan
+            };
+            using var fileStream = verifiedPrefix ?? (requireNewPartial
+                ? CreatePartial(item, tempFilePath, fileStreamOptions, checkpoint, cancellationToken)
+                : new FileStream(tempFilePath, fileStreamOptions));
+            if (!requireNewPartial)
+            {
+                CheckPartialHandle(item, fileStream);
+                if (initialDownloadedBytes == 0 && checkpoint != null)
+                    SaveSegmentState(item, checkpointPath, checkpoint, required: true);
             }
 
             // Keep the previous progress if the new checkpoint cannot be committed.
@@ -251,23 +268,17 @@ public partial class DownloadEngine
                     checkpoint.Segments[0].End = totalBytes - 1;
                 }
             }
-            var fileStreamOptions = new FileStreamOptions
-            {
-                Mode = initialDownloadedBytes > 0 ? FileMode.Open : FileMode.Create,
-                Access = FileAccess.ReadWrite,
-                Share = browserPause == null ? FileShare.Read : FileShare.Read | FileShare.Delete,
-                BufferSize = SequentialFileBuffer(totalBytes, bufferSize),
-                Options = FileOptions.Asynchronous | FileOptions.SequentialScan
-            };
-            using var fileStream = verifiedPrefix ?? (requireNewPartial
-                ? CreatePartial(item, tempFilePath, fileStreamOptions, checkpoint, cancellationToken)
-                : new FileStream(tempFilePath, fileStreamOptions));
             if (fileStream.Length < initialDownloadedBytes)
                 throw new IOException("Partial file was shortened before resuming.");
             fileStream.SetLength(initialDownloadedBytes);
             item.PartFileLength = null;
             fileStream.Position = initialDownloadedBytes;
-            if (!requireNewPartial && checkpoint == null && File.Exists(checkpointPath)) File.Delete(checkpointPath);
+            if (!requireNewPartial && checkpoint == null && File.Exists(checkpointPath))
+            {
+                if (item.PartialFiles?.Checkpoint?.Matches(checkpointPath) != true) throw RejectPartialCollision(item);
+                File.Delete(checkpointPath);
+                item.PartialFiles = item.PartialFiles with { Checkpoint = null };
+            }
 
             using var transferIntegrity = verifiedPrefix != null
                 ? checkpoint!.Segments[0].Integrity!
@@ -284,7 +295,7 @@ public partial class DownloadEngine
             long currentDownloaded = initialDownloadedBytes;
             bool responseComplete = false;
             long lastCheckpoint = Stopwatch.GetTimestamp();
-            var writeback = new TransferWriteback(this, fileStream.SafeFileHandle, totalBytes - initialDownloadedBytes);
+            var writeback = new TransferWriteback(this, item, fileStream.SafeFileHandle, totalBytes - initialDownloadedBytes);
             var progress = new SequentialProgress(UiState(item), cancellationToken, initialDownloadedBytes,
                 totalBytes, SequentialProgressInterval);
 
@@ -302,7 +313,7 @@ public partial class DownloadEngine
                     if (checkpoint != null)
                     {
                         checkpoint.Segments[0].Done = currentDownloaded;
-                        SaveSegmentState(checkpointPath, checkpoint, dataFile: fileStream);
+                        SaveSegmentState(item, checkpointPath, checkpoint, dataFile: fileStream);
                     }
                 });
                 if (!string.IsNullOrWhiteSpace(item.SaveFilePath))
@@ -401,7 +412,7 @@ public partial class DownloadEngine
                     checkpointPath = tempFilePath + ".segments";
                 }
                 if (checkpoint != null) checkpoint.Segments[0].Done = currentDownloaded;
-                await writeback.FinishAsync(item, tempFilePath, fileStream, checkpoint,
+                await writeback.FinishAsync(tempFilePath, fileStream, checkpoint,
                     checkOwnership: browserPause != null, verified: responseComplete);
                 try { await fileStream.FlushAsync(); } catch { }
                 try { fileStream.Close(); } catch { }
@@ -423,6 +434,7 @@ public partial class DownloadEngine
             if (sourceKey != null && (currentDownloaded == 0 ||
                 Verification.ChecksumVerificationService.Instance.IsHtmlErrorPage(tempFilePath, finalFilePath)))
             {
+                if (item.PartialFiles?.Matches(item, tempFilePath) != true) throw RejectPartialCollision(item);
                 item.RejectedFiles = RejectedDownloadFiles.Capture(item.SaveFilePath ?? finalFilePath, published: false);
                 var failure = new DownloadFailure { Kind = currentDownloaded == 0 ? DownloadFailureKind.EmptyFile : DownloadFailureKind.HtmlResponse };
                 throw new DownloadIntegrityException(failure.Message, new InvalidDataException("The browser response is not the requested payload."), failure.Kind);
@@ -435,7 +447,7 @@ public partial class DownloadEngine
                 checkpoint.IsUnknownLength = false;
                 checkpoint.TotalBytes = currentDownloaded;
                 checkpoint.Segments[0].End = currentDownloaded - 1;
-                SaveSegmentState(checkpointPath, checkpoint);
+                SaveSegmentState(item, checkpointPath, checkpoint);
             }
 
             if (browserPause != null) await browserPause.WaitAsync(cancellationToken);

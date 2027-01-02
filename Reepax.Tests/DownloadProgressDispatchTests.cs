@@ -246,6 +246,7 @@ public partial class DialogUiTests
                             Start = i * (long)Data.Length / connections, End = (i + 1L) * Data.Length / connections - 1, Done = 0L
                         })
                     }));
+                    PartialDownloadFixture.Bind(item);
                 }
             }
             _client = new HttpClient(new TestMockHttpMessageHandler((request, _) =>

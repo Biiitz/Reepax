@@ -221,6 +221,7 @@ public class DownloadReliabilityTests : IDisposable
                     new { Start = half, End = original.Length - 1, Done = 0 }
                 }
             }));
+            PartialDownloadFixture.Bind(item);
         }
 
         var ranges = new System.Collections.Concurrent.ConcurrentBag<long?>();

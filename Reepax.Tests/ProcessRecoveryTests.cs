@@ -59,7 +59,11 @@ public sealed partial class ProcessRecoveryTests : IDisposable
         }
         Assert.InRange(committed, 1, original.Length - 1);
         if (connections > 1) Assert.Equal(original.Length, new FileInfo(final + ".part").Length);
-        var partial = new DownloadItem { SaveFilePath = final, TotalBytes = original.Length };
+        var partial = new DownloadItem
+        {
+            Id = checkpoint.RootElement.GetProperty("Files").GetProperty("ItemId").GetGuid(),
+            SaveFilePath = final, TotalBytes = original.Length
+        };
         Assert.True(DownloadPersistenceService.RestorePartialFileProgress(partial));
         Assert.Equal(committed, partial.DownloadedBytes);
         if (File.GetAttributes(final + ".part").HasFlag(FileAttributes.SparseFile))

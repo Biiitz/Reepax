@@ -228,7 +228,7 @@ internal sealed class PackageDirectoryMoveService
                     throw new IOException("The verified destination changed before relocation completed.");
             }
             var trackedItems = plan.ItemPaths.Where(entry =>
-                entry.Key.RejectedFiles != null || entry.Key.PendingVerification != null).ToArray();
+                entry.Key.PartialFiles != null || entry.Key.RejectedFiles != null || entry.Key.PendingVerification != null).ToArray();
             if (trackedItems.Length > 0)
             {
                 var sources = copies.ToDictionary(copy => copy.RelativePath, StringComparer.OrdinalIgnoreCase);
@@ -241,18 +241,19 @@ internal sealed class PackageDirectoryMoveService
                             RejectedDownloadFiles.ReadIdentity(sources[relative].Source.Stream.SafeFileHandle) == identity)
                             entry.Key.PendingVerification = pending with { FileIdentity = RejectedDownloadFiles.ReadIdentity(copy.SafeFileHandle) };
                     }
-                    if (entry.Key.RejectedFiles == null) continue;
-                    var rejected = entry.Key.RejectedFiles!;
+                    var rejected = entry.Key.RejectedFiles;
                     void Rebind(string suffix, bool checkpoint)
                     {
                         var relative = Path.GetRelativePath(plan.Target, entry.Value + suffix);
-                        if (publishedFiles.TryGetValue(relative, out var published))
-                            rejected.RebindVerifiedCopy(sources[relative].Source.Stream.SafeFileHandle,
-                                published.SafeFileHandle, checkpoint);
+                        if (!publishedFiles.TryGetValue(relative, out var published)) return;
+                        var source = sources[relative].Source.Stream.SafeFileHandle;
+                        rejected?.RebindVerifiedCopy(source, published.SafeFileHandle, checkpoint);
+                        if (entry.Key.PartialFiles is { } files && suffix.Length != 0)
+                            entry.Key.PartialFiles = files.RebindVerifiedCopy(source, published.SafeFileHandle, checkpoint);
                     }
-                    // Only verified copies of the original rejected objects inherit cleanup permission.
-                    Rebind(rejected.Published ? "" : ".part", checkpoint: false);
-                    if (!rejected.Published) Rebind(".part.segments", checkpoint: true);
+                    // Only verified copies inherit the right to resume or remove working files.
+                    Rebind(rejected?.Published == true ? "" : ".part", checkpoint: false);
+                    if (rejected?.Published != true) Rebind(".part.segments", checkpoint: true);
                 }
             }
             bool cleaned = true;

@@ -343,6 +343,7 @@ public sealed class DownloadThroughputTests : IDisposable
             SourceKey = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Url))),
             Segments = new[] { new { Start = 0, End = data.Length - 1, Done = prefix, LocalHashes = integrity.Snapshot().Hashes } }
         }));
+        PartialDownloadFixture.Bind(item);
         bool writeBlocked = false;
         using var client = new HttpClient(new TestMockHttpMessageHandler((request, _) =>
         {

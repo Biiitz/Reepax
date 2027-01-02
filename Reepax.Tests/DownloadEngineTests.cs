@@ -109,6 +109,7 @@ public class DownloadEngineTests
                 Status = DownloadStatus.Paused, TotalBytes = data.Length, IsCustomName = true,
                 ExpectedChecksum = WholeFileChecksum(data)
             };
+            PartialDownloadFixture.Bind(item);
             int completed = 0;
             engine.DownloadCompleted += _ => completed++;
             await engine.ResumeDownloadAsync(item).WaitAsync(TimeSpan.FromSeconds(10));
@@ -168,6 +169,7 @@ public class DownloadEngineTests
                 Status = DownloadStatus.Paused, TotalBytes = data.Length, IsCustomName = true,
                 ExpectedChecksum = WholeFileChecksum(data)
             };
+            PartialDownloadFixture.Bind(item);
             await engine.ResumeDownloadAsync(item).WaitAsync(TimeSpan.FromSeconds(10));
             Assert.Equal(DownloadStatus.Completed, item.Status);
             Assert.Equal(data, File.ReadAllBytes(path));
@@ -206,6 +208,7 @@ public class DownloadEngineTests
                 Status = DownloadStatus.Paused, TotalBytes = 128 * 1024, IsCustomName = true,
                 ExpectedChecksum = WholeFileChecksum(new byte[128 * 1024])
             };
+            PartialDownloadFixture.Bind(item);
             await engine.ResumeDownloadAsync(item).WaitAsync(TimeSpan.FromSeconds(10));
             Assert.Equal(DownloadStatus.Failed, item.Status);
             Assert.Equal(0, requests);
@@ -262,6 +265,7 @@ public class DownloadEngineTests
                 FileName = "payload.bin", SaveFilePath = path, DirectDownloadUrl = "https://example.com/payload.bin",
                 Status = DownloadStatus.Paused, IsCustomName = true, ExpectedChecksum = WholeFileChecksum(data)
             };
+            PartialDownloadFixture.Bind(item);
             await engine.ResumeDownloadAsync(item).WaitAsync(TimeSpan.FromSeconds(10));
             Assert.Equal(DownloadStatus.Completed, item.Status);
             Assert.Equal(data, File.ReadAllBytes(path));
@@ -431,6 +435,7 @@ public class DownloadEngineTests
                     tcs.TrySetException(ex);
             };
 
+            PartialDownloadFixture.Bind(item);
             await engine.ResumeDownloadAsync(item);
 
             var completedTask = await Task.WhenAny(tcs.Task, Task.Delay(10000));
@@ -519,6 +524,7 @@ public class DownloadEngineTests
                     tcs.TrySetException(ex);
             };
 
+            PartialDownloadFixture.Bind(item);
             await engine.ResumeDownloadAsync(item);
 
             var completedTask = await Task.WhenAny(tcs.Task, Task.Delay(10000));
@@ -786,6 +792,7 @@ public class DownloadEngineTests
                     tcs.TrySetException(ex);
             };
 
+            PartialDownloadFixture.Bind(item);
             await engine.ResumeDownloadAsync(item);
 
             var completedTask = await Task.WhenAny(tcs.Task, Task.Delay(10000));
@@ -873,6 +880,7 @@ public class DownloadEngineTests
                     tcs.TrySetException(ex);
             };
 
+            PartialDownloadFixture.Bind(item);
             await engine.ResumeDownloadAsync(item);
 
             var completedTask = await Task.WhenAny(tcs.Task, Task.Delay(10000));
@@ -1251,6 +1259,7 @@ public class DownloadEngineTests
                     tcs.TrySetException(new Exception($"Download failed: {ex.Message} (StatusMessage: {item.StatusMessage})", ex));
             };
 
+            PartialDownloadFixture.Bind(item);
             await engine.StartDownloadAsync(item, "https://example.com/resumable", null, null, null, "resumable.txt");
 
             var completedTask = await Task.WhenAny(tcs.Task, Task.Delay(5000));
@@ -1308,6 +1317,7 @@ public class DownloadEngineTests
                     tcs.TrySetResult(true);
             };
 
+            PartialDownloadFixture.Bind(item);
             await engine.StartDownloadAsync(item, "https://example.com/fresh", null, null, null, "fresh.txt");
 
             var completedTask = await Task.WhenAny(tcs.Task, Task.Delay(10000));
@@ -1611,6 +1621,7 @@ public class DownloadEngineTests
             engine.DownloadCompleted += i => { if (i.Id == item.Id) tcs.TrySetResult(true); };
             engine.DownloadFailed += (i, ex) => { if (i.Id == item.Id) tcs.TrySetException(ex); };
 
+            PartialDownloadFixture.Bind(item);
             await engine.ResumeDownloadAsync(item);
 
             var completedTask = await Task.WhenAny(tcs.Task, Task.Delay(15000));
@@ -1866,6 +1877,7 @@ public class DownloadEngineTests
             engine.DownloadCompleted += i => { if (i.Id == item.Id) tcs.TrySetResult(true); };
             engine.DownloadFailed += (i, ex) => { if (i.Id == item.Id) tcs.TrySetException(ex); };
 
+            PartialDownloadFixture.Bind(item);
             await engine.ResumeDownloadAsync(item);
 
             var completedTask = await Task.WhenAny(tcs.Task, Task.Delay(15000));
@@ -2321,6 +2333,7 @@ public class DownloadEngineTests
             engine.DownloadCompleted += i => { if (i.Id == item.Id) tcs.TrySetResult(true); };
             engine.DownloadFailed += (i, ex) => { if (i.Id == item.Id) tcs.TrySetException(ex); };
 
+            PartialDownloadFixture.Bind(item);
             await engine.ResumeDownloadAsync(item);
 
             var completedTask = await Task.WhenAny(tcs.Task, Task.Delay(15000));
@@ -2719,6 +2732,7 @@ public class DownloadEngineTests
                     failedTcs.TrySetResult(ex);
             };
 
+            PartialDownloadFixture.Bind(item);
             await engine.ResumeDownloadAsync(item);
 
             var completedTask = await Task.WhenAny(failedTcs.Task, Task.Delay(10000));
@@ -2841,6 +2855,7 @@ public class DownloadEngineTests
             engine.DownloadCompleted += i => { if (i.Id == item.Id) tcs.TrySetResult(true); };
             engine.DownloadFailed += (i, ex) => { if (i.Id == item.Id) tcs.TrySetException(ex); };
 
+            PartialDownloadFixture.Bind(item);
             await engine.ResumeDownloadAsync(item);
 
             var completedTask = await Task.WhenAny(tcs.Task, Task.Delay(15000));
@@ -3028,6 +3043,7 @@ public class DownloadEngineTests
             engine.DownloadCompleted += i => { if (i.Id == item.Id) completedTcs.TrySetResult(true); };
             engine.DownloadFailed += (i, ex) => { if (i.Id == item.Id) completedTcs.TrySetException(ex); };
 
+            PartialDownloadFixture.Bind(item);
             await engine.ResumeDownloadAsync(item);
 
             var done = await Task.WhenAny(completedTcs.Task, Task.Delay(5000));

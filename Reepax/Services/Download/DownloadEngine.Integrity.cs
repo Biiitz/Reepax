@@ -214,17 +214,40 @@ public partial class DownloadEngine
         };
     }
 
-    private bool NeedsNewPartial(DownloadItem item, string path, CancellationToken token)
+    private static void PreparePartial(DownloadItem item, CancellationToken token)
     {
-        if (!_activeDownloads.TryGetValue(item.Id, out var transfer) || transfer.Token != token || !transfer.NeedsNewPartial)
+        if (string.IsNullOrWhiteSpace(item.SaveFilePath)) return;
+        var path = item.SaveFilePath + ".part";
+        if (item.PartialFiles != null && !Path.Exists(path) && !Path.Exists(path + ".segments"))
+            item.PartialFiles = null;
+        NeedsNewPartial(item, path, token);
+    }
+
+    private static bool NeedsNewPartial(DownloadItem item, string path, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (item.PartialFiles is { } files)
+        {
+            if (!files.Matches(item, path)) throw RejectPartialCollision(item);
             return false;
+        }
         if (Path.Exists(path) || Path.Exists(path + ".segments")) throw RejectPartialCollision(item);
         return true;
     }
 
+    private static void CheckPartialHandle(DownloadItem item, FileStream file)
+    {
+        if (item.PartialFiles?.Data != PartialFileId.Read(file.SafeFileHandle))
+            throw RejectPartialCollision(item);
+    }
+
     private static DownloadDestinationExistsException RejectPartialCollision(DownloadItem item)
     {
-        // No identities are ours. Even after restart a retry must not delete or adopt these files.
+        // Keep ambiguous files in place, even when the item is retried after a restart.
+        item.PartialFiles = null;
+        item.PartFileLength = null;
+        item.DownloadedBytes = 0;
+        item.ProgressPercentage = 0;
         item.RejectedFiles = new RejectedDownloadFiles { PartialCollision = true };
         return new DownloadDestinationExistsException();
     }
@@ -240,10 +263,9 @@ public partial class DownloadEngine
         catch (IOException) when (Path.Exists(path)) { throw RejectPartialCollision(item); }
         try
         {
+            item.PartialFiles = new(item.Id, PartialFileId.Read(file.SafeFileHandle), null);
             if (checkpoint != null)
-                SaveSegmentState(path + ".segments", checkpoint, required: true, createNew: true);
-            if (_activeDownloads.TryGetValue(item.Id, out var transfer) && transfer.Token == token)
-                transfer.NeedsNewPartial = false;
+                SaveSegmentState(item, path + ".segments", checkpoint, required: true, createNew: true);
             return file;
         }
         catch
@@ -261,8 +283,8 @@ public partial class DownloadEngine
         }
     }
 
-    private void SaveSegmentState(string path, SegmentFileState state, bool required = false, FileStream? dataFile = null,
-        bool createNew = false)
+    private void SaveSegmentState(DownloadItem item, string path, SegmentFileState state, bool required = false,
+        FileStream? dataFile = null, bool createNew = false)
     {
         // A metadata replacement can be optional. Failing to persist the payload is never optional.
         if (dataFile != null)
@@ -270,28 +292,34 @@ public partial class DownloadEngine
             dataFile.Flush();
             FlushDataToDisk(dataFile.SafeFileHandle);
         }
-        WriteCheckpoint(path, SnapshotState(state), required, createNew);
+        WriteCheckpoint(item, path, SnapshotState(state), required, createNew);
     }
 
-    private void WriteCheckpoint(string path, SegmentFileState snapshot, bool required, bool createNew = false)
+    private void WriteCheckpoint(DownloadItem item, string path, SegmentFileState snapshot, bool required, bool createNew = false)
     {
         string stagingPath = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
+            var files = item.PartialFiles ?? throw RejectPartialCollision(item);
             using (var staging = new FileStream(stagingPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
+                // A crash can leave the queue one or more checkpoint replacements behind.
+                snapshot.Files = files with { Checkpoint = PartialFileId.Read(staging.SafeFileHandle) };
                 JsonSerializer.Serialize(staging, snapshot);
                 staging.Flush(flushToDisk: true);
             }
-            if (!createNew && File.Exists(path)) ReplaceCheckpointWithRetry(stagingPath, path);
+            if (!createNew && File.Exists(path))
+                ReplaceCheckpointWithRetry(item, stagingPath, path);
             else File.Move(stagingPath, path);
+            item.PartialFiles = snapshot.Files;
             CheckpointPublished?.Invoke(path);
         }
+        catch (DownloadDestinationExistsException) { throw; }
         catch when (!required) { }
         finally { try { File.Delete(stagingPath); } catch when (!required) { } }
     }
 
-    private void ReplaceCheckpointWithRetry(string stagingPath, string path)
+    private void ReplaceCheckpointWithRetry(DownloadItem item, string stagingPath, string path)
     {
         // ERROR_UNABLE_TO_REMOVE_REPLACED leaves both names intact. Reuse the flushed snapshot.
         const int unableToRemoveReplaced = unchecked((int)0x80070497);
@@ -299,6 +327,7 @@ public partial class DownloadEngine
         {
             try
             {
+                if (item.PartialFiles?.Checkpoint?.Matches(path) != true) throw RejectPartialCollision(item);
                 ReplaceCheckpointFile(stagingPath, path);
                 return;
             }
@@ -326,6 +355,7 @@ public partial class DownloadEngine
         }
         if (!string.IsNullOrWhiteSpace(item.ExpectedChecksum))
         {
+            if (item.PartialFiles?.Matches(item, tempFilePath) != true) throw RejectPartialCollision(item);
             var rejectedFiles = RejectedDownloadFiles.Capture(item.SaveFilePath ?? finalFilePath, published: false);
             try
             {
@@ -354,17 +384,20 @@ public partial class DownloadEngine
                 ? File.OpenHandle(tempFilePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete)
                 : null;
             // Publication must never replace a file created by another download or application.
+            if (item.PartialFiles?.Matches(item, tempFilePath) != true) throw RejectPartialCollision(item);
             File.Move(tempFilePath, actualFinalPath, overwrite: false);
             item.PartFileLength = null;
             item.PendingVerification = source == null ? null
                 : new PendingDownloadVerification(RejectedDownloadFiles.ReadIdentity(source), item.RetryCount);
         }
-        catch (IOException) when (Path.Exists(actualFinalPath))
+        catch (IOException ex) when (ex is not DownloadDestinationExistsException && Path.Exists(actualFinalPath))
         {
             throw new DownloadDestinationExistsException();
         }
         string checkpointPath = tempFilePath + ".segments";
-        if (File.Exists(checkpointPath)) Extractor.ArchiveExtractionService.DeleteOrMoveToTemp(checkpointPath);
+        if (item.PartialFiles.Checkpoint?.Matches(checkpointPath) == true)
+            Extractor.ArchiveExtractionService.DeleteOrMoveToTemp(checkpointPath);
+        item.PartialFiles = null;
 
         item.IsVerifyingIntegrity = true;
         item.RecordSessionDuration();

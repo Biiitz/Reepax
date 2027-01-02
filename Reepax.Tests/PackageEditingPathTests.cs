@@ -425,6 +425,7 @@ public sealed class PackageEditingPathTests : IDisposable
         {
             TotalBytes = 10, IsSequential = true, Segments = new[] { new { Start = 0, End = 9, Done = 3 } }
         }));
+        PartialDownloadFixture.Bind(package.Items[1]);
         _model.Packages.Add(package);
         if (shared)
         {

@@ -192,6 +192,7 @@ public sealed class DownloadStartupTests : IDisposable
         item.TotalBytes = data.Length;
         string part = item.SaveFilePath + ".part";
         File.WriteAllBytes(part, data[..2]);
+        PartialDownloadFixture.Bind(item);
         var starts = new List<long?>();
         using var client = new HttpClient(new TestMockHttpMessageHandler((request, _) =>
         {
@@ -256,6 +257,7 @@ public sealed class DownloadStartupTests : IDisposable
                 new { Start = 4, End = 7, Done = 0, ResponseCompleted = false }
             }
         }));
+        PartialDownloadFixture.Bind(item);
         var starts = new List<long?>();
         using var client = new HttpClient(new TestMockHttpMessageHandler((request, _) =>
         {
@@ -405,6 +407,7 @@ public sealed class DownloadStartupTests : IDisposable
             response.Content.Headers.ContentRange = new ContentRangeHeaderValue(start.Value, start.Value + 1, 6);
             return Task.FromResult(response);
         }));
+        PartialDownloadFixture.Bind(item);
         await new DownloadEngine(client).ResumeDownloadAsync(item);
         Assert.Equal(changed ? new long?[] { 2, 4, null } : [2, 4], starts);
         Assert.Equal(DownloadStatus.Completed, item.Status);
@@ -423,6 +426,7 @@ public sealed class DownloadStartupTests : IDisposable
         item.ExpectedChecksum = Convert.ToHexString(SHA256.HashData(data));
         string part = item.SaveFilePath + ".part";
         File.WriteAllBytes(part, data[..97]);
+        PartialDownloadFixture.Bind(item);
         var starts = new List<long>();
         using var client = new HttpClient(new TestMockHttpMessageHandler((request, _) =>
         {

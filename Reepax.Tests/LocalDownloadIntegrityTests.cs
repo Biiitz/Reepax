@@ -368,6 +368,7 @@ public sealed class LocalDownloadIntegrityTests : IDisposable
         var engine = new DownloadEngine(client) { MaxConnectionsPerDownload = connections };
         var item = Item(path, data.Length);
         item.ExpectedChecksum = Convert.ToHexString(SHA256.HashData(data));
+        PartialDownloadFixture.Bind(item);
         await engine.ResumeDownloadAsync(item).WaitAsync(TimeSpan.FromSeconds(15));
         Assert.Equal(DownloadStatus.Completed, item.Status);
         Assert.Equal(1, requests);
@@ -405,6 +406,7 @@ public sealed class LocalDownloadIntegrityTests : IDisposable
         var engine = new DownloadEngine(client) { MaxConnectionsPerDownload = connections };
         var item = Item(path, data.Length);
         item.ExpectedChecksum = Convert.ToHexString(SHA256.HashData(new byte[] { 0 }));
+        if (connections > 1) PartialDownloadFixture.Bind(item);
         int completed = 0;
         engine.DownloadCompleted += _ => completed++;
         await engine.ResumeDownloadAsync(item).WaitAsync(TimeSpan.FromSeconds(15));

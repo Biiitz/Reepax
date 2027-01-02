@@ -148,6 +148,7 @@ public sealed class SegmentedResponseCompletionTests : IDisposable
             Segments = segments
         }));
 
+        PartialDownloadFixture.Bind(item);
         await new DownloadEngine(client) { MaxConnectionsPerDownload = 2 }.ResumeDownloadAsync(item)
             .WaitAsync(TimeSpan.FromSeconds(15));
 

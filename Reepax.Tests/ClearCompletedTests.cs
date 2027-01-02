@@ -51,6 +51,7 @@ public sealed class ClearCompletedTests : IDisposable
         byte[] full = [1, 2, 3, 4], partial = [5, 6, 7];
         File.WriteAllBytes(done.SaveFilePath, full);
         File.WriteAllBytes(rest.SaveFilePath + ".part", partial);
+        PartialDownloadFixture.Bind(rest);
         done.IsEnabled = doneEnabled;
         rest.IsEnabled = restEnabled;
         _model.SelectedItem = done;

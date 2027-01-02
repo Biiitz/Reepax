@@ -168,6 +168,7 @@ public class PackageClippingTests
                 PackageId = child.Id, FileName = "payload.bin", SaveFilePath = path,
                 DownloadedBytes = bytes.Length, TotalBytes = 10, Status = DownloadStatus.Paused
             };
+            PartialDownloadFixture.Bind(item);
             child.Items.Add(item);
             var packages = childFirst ? new[] { child, parent, root } : new[] { root, parent, child };
             string storagePath = Path.Combine(directory.FullName, "downloads.json");

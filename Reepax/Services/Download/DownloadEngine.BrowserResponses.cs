@@ -45,6 +45,7 @@ public partial class DownloadEngine
                     if (item.IsUnavailableForProcessing) throw new OperationCanceledException(token);
                     EnsureDownloadTargetIsExclusive(item);
                     if (item.RejectedFiles != null && !item.RejectedFiles.TryReset(item)) throw new DownloadRetryBlockedException();
+                    PreparePartial(item, token);
                     string originalPath = item.SaveFilePath ?? throw new IOException("The download destination is missing.");
                     if (Path.Exists(originalPath)) throw new DownloadDestinationExistsException();
                     if (Path.Exists(originalPath + ".part") || Path.Exists(originalPath + ".part.segments"))

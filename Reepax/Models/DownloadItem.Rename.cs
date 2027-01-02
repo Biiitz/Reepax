@@ -38,6 +38,9 @@ public partial class DownloadItem
                 if (QueueManager.IsInitialized &&
                     PackageImportTargets.HasOtherOwner(target, this, QueueManager.Instance.Packages))
                     return false;
+                // Metadata can suggest a name before the engine has checked the original paths.
+                if (!isUserAction && (Path.Exists(SaveFilePath + ".part") || Path.Exists(SaveFilePath + ".part.segments")) &&
+                    PartialFiles?.Matches(this, SaveFilePath + ".part") != true) return false;
                 if (!TryRenameFiles(SaveFilePath, target)) return false;
             }
         }

@@ -89,6 +89,7 @@ public sealed class PackageRenameOwnershipTests : IDisposable
             Directory.CreateDirectory(Path.GetDirectoryName(file.Key)!);
             File.WriteAllBytes(file.Key, file.Value);
         }
+        PartialDownloadFixture.Bind(paused);
         string otherDirectory = other.SaveDirectory;
         string? otherExtraction = other.ExtractionDirectory;
         string expectedName = mode == "automatic" ? "ReleaseBundle" : "Renamed";

@@ -39,8 +39,10 @@ public sealed class DownloadReadTimeoutTests : IDisposable
                 })
             }));
         }
-        return new DownloadItem { FileName = "payload.bin", SaveFilePath = path, IsCustomName = true,
+        var item = new DownloadItem { FileName = "payload.bin", SaveFilePath = path, IsCustomName = true,
             DirectDownloadUrl = url, TotalBytes = Data.Length, Status = DownloadStatus.Paused };
+        if (connections > 1) PartialDownloadFixture.Bind(item);
+        return item;
     }
 
     private static HttpResponseMessage Response(HttpRequestMessage request, Stream stream)

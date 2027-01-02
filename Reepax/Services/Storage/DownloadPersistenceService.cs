@@ -50,6 +50,9 @@ public class DownloadItemDto
     public bool IsCustomName { get; set; }
     public bool IsMetadataResolved { get; set; }
     public Download.RejectedDownloadFiles? RejectedFiles { get; set; }
+    [System.Text.Json.Serialization.JsonInclude]
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    internal Download.PartialDownloadFiles? PartialFiles { get; set; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public Download.PendingDownloadVerification? PendingVerification { get; set; }
 }
@@ -295,8 +298,10 @@ public class DownloadPersistenceService : IDisposable
             // The sidecar records transferred bytes, while the file length includes reserved segments.
             long length = part.Length;
             bool sparse = (part.Attributes & FileAttributes.SparseFile) != 0;
-            long downloaded = Download.DownloadEngine.CheckpointBytes(part) ?? Math.Max(length, item.DownloadedBytes);
-            item.PartFileLength = sparse || length == downloaded ? null : length;
+            long downloaded = Download.DownloadEngine.CheckpointBytes(part, item, restore: true) ?? Math.Max(length, item.DownloadedBytes);
+            bool reserved = !sparse && length != downloaded &&
+                (downloaded > 0 || item.PartialFiles?.Matches(item, part.FullName) == true);
+            item.PartFileLength = reserved ? length : null;
             item.DownloadedBytes = downloaded;
             return true;
         }
@@ -853,7 +858,7 @@ public class DownloadPersistenceService : IDisposable
                         try
                         {
                             var partial = new FileInfo(item.SaveFilePath + ".part");
-                            downloaded = Download.DownloadEngine.CheckpointBytes(partial)
+                            downloaded = Download.DownloadEngine.CheckpointBytes(partial, item)
                                 ?? (partial.Exists ? Math.Max(downloaded, partial.Length) : downloaded);
                         }
                         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
@@ -897,6 +902,7 @@ public class DownloadPersistenceService : IDisposable
                         ExpectedChecksumHasKnownSource = item.ExpectedChecksumHasKnownSource,
                         CalculatedChecksum = item.CalculatedChecksum,
                         RejectedFiles = item.RejectedFiles,
+                        PartialFiles = item.PartialFiles,
                         PendingVerification = itemStatus == DownloadStatus.Completed || item.RejectedFiles != null
                             ? null : item.PendingVerification,
                         IsCustomName = item.IsCustomName,
@@ -1573,6 +1579,7 @@ public class DownloadPersistenceService : IDisposable
                             ExpectedChecksum = itemDto.ExpectedChecksum,
                             ExpectedChecksumHasKnownSource = itemDto.ExpectedChecksumHasKnownSource,
                             CalculatedChecksum = itemDto.CalculatedChecksum,
+                            PartialFiles = itemDto.PartialFiles,
                             RejectedFiles = itemDto.RejectedFiles,
                             PendingVerification = itemDto.PendingVerification,
                             RetryCount = itemDto.PendingVerification?.RetryCount ?? 0,
@@ -1876,6 +1883,7 @@ public class DownloadPersistenceService : IDisposable
                             ExpectedChecksum = itemDto.ExpectedChecksum,
                             ExpectedChecksumHasKnownSource = itemDto.ExpectedChecksumHasKnownSource,
                             CalculatedChecksum = itemDto.CalculatedChecksum,
+                            PartialFiles = itemDto.PartialFiles,
                             RejectedFiles = itemDto.RejectedFiles,
                             IsMetadataResolved = itemDto.IsMetadataResolved || itemDto.TotalBytes > 0 || itemDto.DownloadedBytes > 0 || itemDto.Status == DownloadStatus.Completed
                         };

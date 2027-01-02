@@ -44,6 +44,7 @@ public partial class DownloadItem : ObservableObject
     // Runtime only. A preallocated or restored .part can differ from transfer progress.
     // Sequential writers use DownloadedBytes while the file grows.
     internal long? PartFileLength { get; set; }
+    internal Services.Download.PartialDownloadFiles? PartialFiles { get; set; }
 
     [ObservableProperty]
     private double _progressPercentage;

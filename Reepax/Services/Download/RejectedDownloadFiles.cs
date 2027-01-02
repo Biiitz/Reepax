@@ -22,7 +22,7 @@ public sealed class RejectedDownloadFiles
         Checkpoint = published || path == null ? null : CaptureIdentity(path + ".part.segments")
     };
 
-    internal static Identity? CaptureIdentity(string? path)
+    internal static Identity? CaptureIdentity(string? path, bool requireSingleLink = false)
     {
         if (string.IsNullOrWhiteSpace(path)) return null;
         try
@@ -30,7 +30,7 @@ public sealed class RejectedDownloadFiles
             // Metadata-only access also identifies rejected files held by another reader.
             using var handle = CreateFileW(NativePath(path), 0, FileShare.ReadWrite | FileShare.Delete,
                 0, 3, 0x00200000, 0);
-            return handle.IsInvalid ? null : ReadIdentity(handle);
+            return handle.IsInvalid ? null : ReadIdentity(handle, requireSingleLink);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
@@ -62,6 +62,7 @@ public sealed class RejectedDownloadFiles
             foreach (var lease in leases) lease.Dispose();
         }
         item.RejectedFiles = null;
+        item.PartialFiles = null;
         item.PartFileLength = null;
         item.DownloadedBytes = 0;
         item.ProgressPercentage = 0;

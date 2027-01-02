@@ -11,7 +11,7 @@ public partial class DownloadEngine
     internal Action<SafeFileHandle> FlushDataToDisk { get; init; } = RandomAccess.FlushToDisk;
 
     // One flush at a time per open file, shared by all ranges. Only a checkpoint advances recovery.
-    private sealed class TransferWriteback(DownloadEngine engine, SafeFileHandle handle, long remaining)
+    private sealed class TransferWriteback(DownloadEngine engine, DownloadItem item, SafeFileHandle handle, long remaining)
     {
         private const int FlushBytes = 2 * 1024 * 1024;
         private const int SmallTransferBytes = 32 * 1024 * 1024;
@@ -24,7 +24,7 @@ public partial class DownloadEngine
         internal Task Pending { get { lock (_gate) return _pending; } }
         internal bool CheckpointPending { get { lock (_gate) return _saving && !_pending.IsCompleted; } }
 
-        internal async Task FinishAsync(DownloadItem item, string path, FileStream file,
+        internal async Task FinishAsync(string path, FileStream file,
             SegmentFileState? state, bool checkOwnership = false, bool verified = false)
         {
             try
@@ -33,8 +33,9 @@ public partial class DownloadEngine
                 if (state == null) return;
                 if (checkOwnership && !RejectedDownloadFiles.MatchesOpenFile(path, handle))
                     throw new IOException("The partial download no longer belongs to this transfer.");
-                if (!verified) engine.SaveSegmentState(path + ".segments", state, dataFile: file);
+                if (!verified) engine.SaveSegmentState(item, path + ".segments", state, dataFile: file);
             }
+            catch (DownloadDestinationExistsException) { throw; }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 // Only a published snapshot is recoverable after a failed data flush.
@@ -97,7 +98,7 @@ public partial class DownloadEngine
             {
                 // Data errors are fatal. A failed sidecar replacement can keep the older snapshot.
                 engine.FlushDataToDisk(handle);
-                engine.WriteCheckpoint(path, snapshot, required: false);
+                engine.WriteCheckpoint(item, path, snapshot, required: false);
             }).ConfigureAwait(false);
         }
     }

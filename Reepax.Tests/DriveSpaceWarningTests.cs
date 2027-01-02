@@ -204,6 +204,7 @@ public sealed class DriveSpaceWarningTests : IDisposable
             var package = AddPackage(folder.FullName);
             package.Items.Add(new DownloadItem { FileName = "sample.bin", SaveFilePath = path, TotalBytes = 8,
                 Status = DownloadStatus.Downloading });
+            PartialDownloadFixture.Bind(package.Items[0]);
             _free = 1;
             _model.UpdateDriveSpace(force: true);
             QueueManager.Instance.StopQueue(isExiting: true);

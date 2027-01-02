@@ -119,6 +119,7 @@ public sealed class MultipartTransferTests : IDisposable
             parts[i].DownloadedBytes = 8;
             File.WriteAllBytes(parts[i].SaveFilePath + ".part", bytes);
             File.WriteAllText(parts[i].SaveFilePath + ".part.segments", sidecars[i % sidecars.Length]);
+            PartialDownloadFixture.Bind(parts[i]);
         }
         package.AddItems(parts);
         var snapshot = Assert.Single(DownloadPersistenceService.CreateDtos([package]));
@@ -162,6 +163,7 @@ public sealed class MultipartTransferTests : IDisposable
         File.WriteAllBytes(part, stale);
         File.WriteAllText(part + ".segments",
             $$"""{"TotalBytes":10,"IsSequential":true,"Segments":[{"Start":0,"End":9,"Done":{{reported}}}]}""");
+        PartialDownloadFixture.Bind(item);
         Assert.True(DownloadPersistenceService.RestorePartialFileProgress(item));
         Assert.Equal(displayed, item.DownloadedBytes);
         Assert.Equal(stale, File.ReadAllBytes(part));

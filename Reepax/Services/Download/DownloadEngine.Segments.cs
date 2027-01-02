@@ -75,7 +75,7 @@ public partial class DownloadEngine
             segMetaPath = tempFilePath + ".segments";
         }
 
-        if (!fresh) SaveSegmentState(segMetaPath, segState, required: true);
+        if (!fresh) SaveSegmentState(item, segMetaPath, segState, required: true);
         await DownloadWithRangeFallbackAsync(item, segState, tempFilePath, segMetaPath, cancellationToken,
             reuseFirstRange ? response : null);
         return true;
@@ -173,6 +173,7 @@ public partial class DownloadEngine
 
     private sealed class SegmentFileState
     {
+        public PartialDownloadFiles? Files { get; set; }
         public long TotalBytes { get; set; }
         public bool IsSequential { get; set; }
         public bool ResponseCompleted { get; set; }
@@ -248,14 +249,20 @@ public partial class DownloadEngine
         state != null && (state.IsSequential ? state.Segments[0].Done <= length : state.TotalBytes == length) &&
         state.Segments.All(segment => segment.Done == 0 || segment.LocalHashes != null);
 
-    internal static long? CheckpointBytes(FileInfo partial)
+    internal static long? CheckpointBytes(FileInfo partial, DownloadItem? item = null, bool restore = false)
     {
         bool sparse = partial.Exists && (partial.Attributes & FileAttributes.SparseFile) != 0;
         string path = partial.FullName + ".segments";
-        // Only a regular partial with no checkpoint can use legacy length-based progress.
-        if (!Path.Exists(path)) return sparse ? 0 : null;
-        if (!partial.Exists) return 0;
-        var state = LoadSegmentState(path, regularProgressLength: sparse ? null : partial.Length);
+        bool hasCheckpoint = Path.Exists(path);
+        if (!partial.Exists) return hasCheckpoint ? 0 : null;
+        var state = hasCheckpoint ? LoadSegmentState(path, regularProgressLength: sparse ? null : partial.Length) : null;
+        if (item != null && item.RejectedFiles == null && item.PartialFiles?.Matches(item, partial.FullName) != true)
+        {
+            // Recover only the exact pair published for this item, never a same-name or copied pair.
+            if (state?.Files is not { } files || !files.Matches(item, partial.FullName)) return 0;
+            if (restore) item.PartialFiles = files;
+        }
+        if (!hasCheckpoint) return sparse ? 0 : null;
         if (state == null || (sparse && !ValidSparseCheckpoint(state, partial.Length))) return 0;
         if (!state.IsSequential && state.TotalBytes != partial.Length) return 0;
         long done = state.Segments.Sum(segment => segment.Done);
@@ -339,7 +346,8 @@ public partial class DownloadEngine
             {
                 Access = FileAccess.ReadWrite, Share = FileShare.None, Options = FileOptions.Asynchronous
             }, state, cancellationToken)
-            : new FileStream(tempFilePath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 4096, FileOptions.Asynchronous);
+            : new FileStream(tempFilePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None, 4096, FileOptions.Asynchronous);
+        if (!fresh) CheckPartialHandle(item, fs);
         if (fresh) SegmentAllocation.InitializeNew(fs, totalBytes);
         bool sparse = (File.GetAttributes(fs.SafeFileHandle) & FileAttributes.SparseFile) != 0;
         if (sparse && !ValidSparseCheckpoint(state, fs.Length))
@@ -355,7 +363,7 @@ public partial class DownloadEngine
                     segment.LocalHashes = null;
                 }
                 // Publish the reset before preallocating the file.
-                SaveSegmentState(segMetaPath, state, required: true);
+                SaveSegmentState(item, segMetaPath, state, required: true);
             }
             fs.SetLength(totalBytes);
         }
@@ -373,7 +381,7 @@ public partial class DownloadEngine
             segment.InitializeReceivedBytes();
         }
         long initialDownloaded = segments.Sum(segment => segment.ReceivedBytes);
-        var writeback = new TransferWriteback(this, fs.SafeFileHandle, totalBytes - initialDownloaded);
+        var writeback = new TransferWriteback(this, item, fs.SafeFileHandle, totalBytes - initialDownloaded);
 
         var speedTracker = new RollingSpeedTracker(initialDownloaded);
         // Shared trickle throttler across ALL segments -> 500 KB/s in paused mode
@@ -478,7 +486,7 @@ public partial class DownloadEngine
             watcherCancellation.Cancel();
             try { await watcher; } catch { }
             EndPayload(item, cancellationToken);
-            await writeback.FinishAsync(item, tempFilePath, fs, state);
+            await writeback.FinishAsync(tempFilePath, fs, state);
             long doneBytes = segments.Sum(s => s.Done);
             item.DownloadedBytes = doneBytes;
             item.TotalBytes = totalBytes;

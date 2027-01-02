@@ -288,6 +288,7 @@ public partial class DownloadEngine
                 EnsureDownloadTargetIsExclusive(item);
                 if (item.RejectedFiles != null && !item.RejectedFiles.TryReset(item))
                     throw new DownloadRetryBlockedException();
+                PreparePartial(item, cancellationToken);
                 SafeInvoke(() =>
                 {
                     var pkg = QueueManager.Instance.Packages.FirstOrDefault(p => p.Id == item.PackageId || p.Items.Contains(item));
@@ -314,7 +315,7 @@ public partial class DownloadEngine
             tempFilePath = destinationPath + ".part";
 
             var partial = new FileInfo(tempFilePath);
-            bool hadPartial = partial.Exists;
+            bool hadPartial = !NeedsNewPartial(item, tempFilePath, cancellationToken);
             long existingBytes = hadPartial ? partial.Length : 0;
             bool sparse = hadPartial && (partial.Attributes & FileAttributes.SparseFile) != 0;
             item.PartFileLength = sparse ? null : existingBytes;
@@ -353,9 +354,6 @@ public partial class DownloadEngine
                 await ExecuteSingleConnectionWithRetriesAsync(item, tempFilePath, cancellationToken, null, null, restart: true);
                 return;
             }
-
-            if (!hadPartial && _activeDownloads.TryGetValue(item.Id, out var transfer))
-                transfer.NeedsNewPartial = true;
 
             if (existingBytes == 0 && MaxConnectionsPerDownload > 1 &&
                 await TryStartRangedDownloadAsync(item, tempFilePath, segMetaPath, cancellationToken)) return;
