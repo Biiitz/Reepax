@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -26,6 +27,7 @@ public partial class LinkMetadataResolverService
 
     private readonly HttpClient _pageClient;
     private readonly HttpClient _fileProbeClient;
+    private long _lastProbeTimestamp;
 
     private static readonly Regex SizeRegex = new(
         @"(?i)(?:file\s*size|size|größe|download\s*size|datei|taille|tamanho|poids|dimension|storage)[\s:>=<""'\/a-z\(\)]*?([0-9]+(?:[\.,][0-9]+)?\s*(?:TB|GB|MB|KB|Bytes|B|GiB|MiB|KiB|TiB))\b",
@@ -72,8 +74,7 @@ public partial class LinkMetadataResolverService
         _pageClient = httpClient ?? HttpUserAgentService.CreateHttpClient(TimeSpan.FromSeconds(15), HttpContentType.BinaryOrAny,
             scopedCookies: true, maxResponseDrainSize: 0);
         // File probes need the original headers to identify the representation.
-        _fileProbeClient = httpClient ?? HttpUserAgentService.CreateHttpClient(TimeSpan.FromSeconds(15), HttpContentType.BinaryOrAny,
-            automaticDecompression: false, scopedCookies: true, maxResponseDrainSize: 0);
+        _fileProbeClient = httpClient ?? HttpUserAgentService.CreateFileClient(TimeSpan.FromSeconds(15));
     }
 
     private static void ApplyFileProbeRequestHeaders(HttpRequestMessage request, DownloadItem item)
@@ -142,8 +143,15 @@ public partial class LinkMetadataResolverService
         if (string.IsNullOrWhiteSpace(targetUrl) || !Uri.TryCreate(targetUrl, UriKind.Absolute, out var uri))
             return false;
 
-        // Apply slight jitter to prevent server rate limiting
-        await HttpJitterHelper.DelayJitterAsync(50, 150, cancellationToken);
+        // Pace bursts without delaying the first probe after an idle period.
+        cancellationToken.ThrowIfCancellationRequested();
+        long now = Stopwatch.GetTimestamp();
+        long previous = Interlocked.Exchange(ref _lastProbeTimestamp, now);
+        if (previous != 0 && Stopwatch.GetElapsedTime(previous, now) < TimeSpan.FromMilliseconds(150))
+        {
+            await HttpJitterHelper.DelayJitterAsync(50, 150, cancellationToken);
+            Interlocked.Exchange(ref _lastProbeTimestamp, Stopwatch.GetTimestamp());
+        }
 
         try
         {
@@ -152,6 +160,8 @@ public partial class LinkMetadataResolverService
             ApplyFileProbeRequestHeaders(headRequest, item);
 
             using var headResponse = await _fileProbeClient.SendAsync(headRequest, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            if (headResponse.StatusCode == HttpStatusCode.TooManyRequests)
+                return FinishWithoutNewMetadata();
 
             if (headResponse.IsSuccessStatusCode)
             {
@@ -171,6 +181,8 @@ public partial class LinkMetadataResolverService
             ApplyFileProbeRequestHeaders(rangeRequest, item);
 
             using var rangeResponse = await _fileProbeClient.SendAsync(rangeRequest, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            if (rangeResponse.StatusCode == HttpStatusCode.TooManyRequests)
+                return FinishWithoutNewMetadata();
 
             if (rangeResponse.StatusCode == HttpStatusCode.PartialContent)
             {
@@ -209,8 +221,13 @@ public partial class LinkMetadataResolverService
             AppLogger.Warn("[LinkMetadataResolver] Could not resolve link metadata", ex);
         }
 
-        item.IsMetadataResolved = true;
-        return item.TotalBytes > 0;
+        return FinishWithoutNewMetadata();
+
+        bool FinishWithoutNewMetadata()
+        {
+            item.IsMetadataResolved = true;
+            return item.TotalBytes > 0;
+        }
     }
 
     internal static DownloadItem[] GetPendingMetadataItems(DownloadPackage package, IEnumerable<DownloadItem>? targetItems = null)

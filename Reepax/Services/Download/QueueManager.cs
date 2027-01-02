@@ -48,9 +48,6 @@ public partial class QueueManager
 
     private IBrowserWindowHost? _browserHost;
 
-    /// <summary>Prevents stacked cooldown resumptions of the queue.</summary>
-    private bool _continuationScheduled;
-
     /// <summary>Guards against concurrent execution of ProcessQueue passes (0 = idle, 1 = processing).</summary>
     private int _isProcessingQueue;
 
@@ -653,66 +650,26 @@ public partial class QueueManager
 
     private void StartWaitingDirectDownloads()
     {
-        bool startedOne = false;
+        if (GetActiveDownloadsCount() >= MaxConcurrentDownloads) return;
 
-        while (GetActiveDownloadsCount() < MaxConcurrentDownloads)
+        foreach (var package in Packages.ToArray())
         {
-            var nextDirectItem = FindNextWaitingDirectItem();
-            if (nextDirectItem == null)
-                break;
-
-            SafeInvoke(() =>
+            if (!package.IsEnabled) continue;
+            foreach (var item in package.ItemsSnapshot)
             {
-                if (nextDirectItem.IsUnavailableForProcessing)
-                    return;
-                nextDirectItem.Status = DownloadStatus.Downloading;
-                nextDirectItem.StatusMessage = Loc.Get("Status_Starting");
-            });
+                if (!IsRunning) return;
+                if (!package.IsEnabled) break;
+                if (!item.IsEnabled || item.IsUnavailableForProcessing || item.Status != DownloadStatus.Queued ||
+                    item.PendingVerification != null || string.IsNullOrWhiteSpace(item.DirectDownloadUrl) ||
+                    item.DirectDownloadUrl.StartsWith("blob:", StringComparison.OrdinalIgnoreCase) ||
+                    DownloadEngine.Instance.IsDownloading(item.Id)) continue;
 
-            if (nextDirectItem.IsUnavailableForProcessing)
-                continue;
-            _ = DownloadEngine.Instance.ResumeDownloadAsync(nextDirectItem);
-            startedOne = true;
-
-            // Brief cooldown between download starts to prevent hoster rate limits
-            break;
-        }
-
-        if (startedOne)
-        {
-            var moreWaiting = FindNextWaitingDirectItem() != null &&
-                              GetActiveDownloadsCount() < MaxConcurrentDownloads;
-            if (moreWaiting)
-            {
-                ScheduleProcessQueueContinuation(150, 400);
+                // Ready links take priority over opening more browser windows.
+                // Resume reserves its transfer slot before dispatching network work.
+                _ = DownloadEngine.Instance.ResumeDownloadAsync(item);
+                if (GetActiveDownloadsCount() >= MaxConcurrentDownloads) return;
             }
         }
-    }
-
-    private DownloadItem? FindNextWaitingDirectItem()
-    {
-        var packageSnapshot = Packages.ToArray();
-        foreach (var package in packageSnapshot)
-        {
-            if (!package.IsEnabled)
-                continue;
-
-            var itemsSnapshot = package.Items.ToArray();
-            foreach (var item in itemsSnapshot)
-            {
-                if (!item.IsEnabled || item.IsUnavailableForProcessing)
-                    continue;
-
-                if (item.Status == DownloadStatus.Queued && item.PendingVerification == null &&
-                    !string.IsNullOrWhiteSpace(item.DirectDownloadUrl) &&
-                    !item.DirectDownloadUrl.StartsWith("blob:", StringComparison.OrdinalIgnoreCase) &&
-                    !DownloadEngine.Instance.IsDownloading(item.Id))
-                {
-                    return item;
-                }
-            }
-        }
-        return null;
     }
 
     // ==================== Scenario B + C: Browser Windows (hidden & visible) ====================
@@ -1806,8 +1763,9 @@ public partial class QueueManager
                     item.SetDownloadFailure(failure);
                     AudioNotificationService.Instance.PlayErrorSound();
                 }
+                // A background failure can post this update to the dispatcher. Schedule after the state change.
+                ProcessQueue();
             });
-            ProcessQueue();
             return;
         }
         // Expired/dead direct link (404/410/403)? -> Re-resolve original page
@@ -1831,9 +1789,8 @@ public partial class QueueManager
                     item.SpeedBytesPerSecond = 0;
                     item.RemainingSeconds = 0;
                     item.CurrentSlot = null;
+                    ProcessQueue();
                 });
-
-                ProcessQueue();
                 return;
             }
         }
@@ -1910,31 +1867,6 @@ public partial class QueueManager
     }
 
     // ==================== Helpers ====================
-
-    /// <summary>
-    /// Schedules a delayed queue continuation (cooldown between starts),
-    /// without stacking concurrent delays.
-    /// </summary>
-    private void ScheduleProcessQueueContinuation(int minMs, int maxMs)
-    {
-        if (_continuationScheduled)
-            return;
-
-        _continuationScheduled = true;
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                await HttpJitterHelper.DelayJitterAsync(minMs, maxMs);
-            }
-            catch { }
-            finally
-            {
-                _continuationScheduled = false;
-            }
-            ProcessQueue();
-        });
-    }
 
     internal static T UiInvoke<T>(Func<T> func, int timeoutMs = 2000)
     {

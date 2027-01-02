@@ -8,7 +8,7 @@ namespace Reepax.Models;
 public enum DownloadFailureKind
 {
     Unknown, HtmlResponse, ChecksumMismatch, SizeMismatch, InvalidArchive,
-    Http, FileAccess, MissingFile, EmptyFile, DestinationExists
+    Http, FileAccess, MissingFile, EmptyFile, DestinationExists, ReadTimeout, DiskFull, InvalidCheckpoint
 }
 
 public sealed class DownloadFailure
@@ -30,7 +30,10 @@ public sealed class DownloadFailure
         DownloadFailureKind.InvalidArchive => Loc.Get("DownloadFailure_Archive"),
         DownloadFailureKind.Http when HttpStatusCode is >= 100 and <= 599 => Loc.Format("DownloadFailure_HttpStatus", HttpStatusCode.Value),
         DownloadFailureKind.Http => Loc.Get("DownloadFailure_Network"),
+        DownloadFailureKind.ReadTimeout => Loc.Get("Error_DownloadReadTimeout"),
         DownloadFailureKind.FileAccess => Loc.Get("DownloadFailure_FileAccess"),
+        DownloadFailureKind.DiskFull => Loc.Get("DownloadFailure_DiskFull"),
+        DownloadFailureKind.InvalidCheckpoint => Loc.Get("DownloadFailure_InvalidCheckpoint"),
         DownloadFailureKind.MissingFile => Loc.Get("DownloadFailure_MissingFile"),
         DownloadFailureKind.EmptyFile => Loc.Get("Validation_FileIsEmpty"),
         DownloadFailureKind.DestinationExists => Loc.Get("Error_DownloadDestinationExists"),
@@ -47,9 +50,12 @@ public sealed class DownloadFailure
         DownloadDestinationExistsException => new() { Kind = DownloadFailureKind.DestinationExists },
         DownloadRetryBlockedException => new() { RetryBlocked = true },
         DownloadIntegrityException integrity => new() { Kind = integrity.Kind },
+        DownloadEngine.DownloadReadTimeoutException => new() { Kind = DownloadFailureKind.ReadTimeout },
+        DownloadEngine.InvalidCheckpointException => new() { Kind = DownloadFailureKind.InvalidCheckpoint },
         HttpRequestException http => new() { Kind = DownloadFailureKind.Http, HttpStatusCode = (int?)http.StatusCode },
         FileNotFoundException or DirectoryNotFoundException => new() { Kind = DownloadFailureKind.MissingFile },
         UnauthorizedAccessException => new() { Kind = DownloadFailureKind.FileAccess },
+        IOException io when DownloadEngine.IsOutOfSpace(io) => new() { Kind = DownloadFailureKind.DiskFull },
         IOException io when (io.HResult & 0xffff) is 32 or 33 => new() { Kind = DownloadFailureKind.FileAccess },
         _ => new() { Kind = DownloadFailureKind.Unknown }
     };

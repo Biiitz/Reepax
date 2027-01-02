@@ -106,6 +106,26 @@ internal sealed class LocalDownloadIntegrity : IDisposable
         return true;
     }
 
+    internal async Task FlushAndVerifyAsync(FileStream file, long length, CancellationToken token)
+    {
+        await file.FlushAsync(token).ConfigureAwait(false);
+        var handle = file.SafeFileHandle;
+        if (length < 1024 * 1024)
+        {
+            file.Flush(flushToDisk: true);
+            VerifyFile(handle, 0, token);
+        }
+        else
+        {
+            // All writes have finished and the open handle excludes other writers.
+            // Both the durable flush and the full readback must finish before publication or close.
+            var flush = Task.Run(() => RandomAccess.FlushToDisk(handle));
+            try { VerifyFile(handle, 0, token); }
+            finally { await flush.ConfigureAwait(false); }
+        }
+        if (file.Length != length) throw new InvalidDataException("Downloaded file length changed.");
+    }
+
     internal void VerifyFile(SafeFileHandle handle, long start, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();

@@ -64,7 +64,7 @@ public partial class DownloadEngine
             Changed?.Invoke();
         }
 
-        internal async Task WaitAsync(CancellationToken token, Action? checkpoint = null)
+        internal async Task WaitAsync(CancellationToken token, Func<Task>? checkpoint = null)
         {
             while (true)
             {
@@ -76,8 +76,11 @@ public partial class DownloadEngine
                     resume = _resume.Task;
                     paused = _paused!;
                 }
-                checkpoint?.Invoke();
-                if (checkpoint != null) paused.TrySetResult();
+                if (checkpoint != null)
+                {
+                    await checkpoint().ConfigureAwait(false);
+                    paused.TrySetResult();
+                }
                 await resume.WaitAsync(token).ConfigureAwait(false);
             }
         }

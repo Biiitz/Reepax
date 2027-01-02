@@ -18,6 +18,16 @@ public sealed class DownloadFailureLocalizationTests : IDisposable
     private readonly string _language = LocalizationService.Instance.CurrentLanguage;
 
     [Theory]
+    [InlineData("en", 112, "space")]
+    [InlineData("de", 39, "Speicherplatz")]
+    public void FullDrive_ReportsStorageErrorInSelectedLanguage(string language, int code, string expected)
+    {
+        LocalizationService.Instance.CurrentLanguage = language;
+        var failure = DownloadFailure.FromException(new IOException("test", unchecked((int)0x80070000) | code));
+        Assert.Contains(expected, failure.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
     [InlineData("en", "Waiting...")]
     [InlineData("de", "Warten...")]
     public void BrowserWaiting_UsesCompactLocalizedStatusForPackagesAndItems(string language, string expected)
@@ -108,6 +118,7 @@ public sealed class DownloadFailureLocalizationTests : IDisposable
             foreach (var (error, key) in new (Exception, string)[]
             {
                 (new DownloadDestinationExistsException(), "Error_DownloadDestinationExists"),
+                (new DownloadEngine.DownloadReadTimeoutException(new TimeoutException()), "Error_DownloadReadTimeout"),
                 (new DownloadRetryBlockedException(), "Status_IntegrityRetryBlocked")
             })
             {

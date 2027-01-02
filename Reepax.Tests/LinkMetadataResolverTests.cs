@@ -6,6 +6,7 @@ using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Threading;
 using System.Threading.Tasks;
+using Reepax.Helpers;
 using Reepax.Models;
 using Reepax.Services.Extractor;
 using Reepax.Services.Localization;
@@ -15,6 +16,51 @@ namespace Reepax.Tests;
 
 public class LinkMetadataResolverTests
 {
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task RateLimitedProbe_StopsBeforeAnyFurtherFallback(int limitedRequest)
+    {
+        int calls = 0;
+        using var client = new HttpClient(new MockHttpHandler(_ =>
+            new HttpResponseMessage(++calls == limitedRequest ? HttpStatusCode.TooManyRequests : HttpStatusCode.MethodNotAllowed)));
+        var resolver = new LinkMetadataResolverService(client);
+        var item = new DownloadItem { OriginalUrl = "https://example.invalid/data.bin", FileName = "data.bin" };
+        Assert.False(await resolver.ResolveItemMetadataAsync(item));
+        Assert.Equal(limitedRequest, calls);
+        Assert.True(item.IsMetadataResolved);
+        Assert.Null(item.DirectDownloadUrl);
+        Assert.Equal(0, item.TotalBytes);
+    }
+
+    [Fact]
+    public async Task IsolatedProbe_StartsImmediatelyAndHonorsCancellation()
+    {
+        int calls = 0;
+        using var client = new HttpClient(new MockHttpHandler(request =>
+        {
+            Assert.Equal(HttpMethod.Head, request.Method);
+            calls++;
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(new byte[8]) };
+        }));
+        var resolver = new LinkMetadataResolverService(client);
+        var item = new DownloadItem { OriginalUrl = "https://example.invalid/data.bin", FileName = "data.bin" };
+        bool jitter = HttpJitterHelper.IsEnabled;
+        try
+        {
+            HttpJitterHelper.IsEnabled = true;
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                resolver.ResolveItemMetadataAsync(item, new CancellationToken(canceled: true)));
+            Assert.Equal(0, calls);
+            var pending = resolver.ResolveItemMetadataAsync(item);
+            int callsBeforeYield = calls;
+            Assert.True(await pending);
+            Assert.Equal(1, callsBeforeYield);
+            Assert.Equal(8, item.TotalBytes);
+        }
+        finally { HttpJitterHelper.IsEnabled = jitter; }
+    }
+
     [Theory]
     [InlineData("en", "Analyzing metadata (0 of 3)", "Analyzing metadata (3 of 3)")]
     [InlineData("de", "Metadaten werden analysiert (0 von 3)", "Metadaten werden analysiert (3 von 3)")]

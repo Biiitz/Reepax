@@ -21,27 +21,34 @@ public partial class DownloadEngine
     private async Task<bool> TryStartRangedDownloadAsync(DownloadItem item, string tempFilePath, string segMetaPath,
         CancellationToken cancellationToken)
     {
-        var response = await SendRangeProbeAsync(item, cancellationToken);
-        if (response?.StatusCode == HttpStatusCode.OK && !response.Content.Headers.Contains("Content-Range"))
+        // Metadata is only a sizing hint. The response still determines the actual layout.
+        long hint = item.IsMetadataResolved ? item.TotalBytes : 0;
+        if (hint is > 0 and < MinBytesForChunking) return false;
+        long requestedEnd = hint >= MinBytesForChunking ? hint / SegmentCount(hint) - 1 : 0;
+        using var response = await SendRangeProbeAsync(item, requestedEnd, cancellationToken);
+        // A rate limit is not a range refusal. Do not follow it with another immediate GET.
+        if (response?.StatusCode == HttpStatusCode.TooManyRequests) response.EnsureSuccessStatusCode();
+        var probe = InspectProbe(response, item);
+        // A stale size hint can make the first range cover the entire current file.
+        bool completeRange = requestedEnd > 0 && probe.TotalBytes > 0 && probe.TotalBytes - 1 <= requestedEnd &&
+            response?.Content.Headers.ContentRange?.To == probe.TotalBytes - 1;
+        if (completeRange || (response?.StatusCode == HttpStatusCode.OK && !response.Content.Headers.Contains("Content-Range")))
         {
-            // A server ignoring Range has already sent the whole representation.
-            using (response)
-                await ExecuteSingleConnectionWithRetriesAsync(item, tempFilePath, cancellationToken, null, null,
-                    initialResponse: response);
+            await ExecuteSingleConnectionWithRetriesAsync(item, tempFilePath, cancellationToken, null, null,
+                initialResponse: response);
             return true;
         }
-        var probe = InspectProbe(response, item);
         if (probe.TotalBytes < MinBytesForChunking || !CanCombineResponses(item, probe.EntityTag)) return false;
 
-        int segmentCount = (int)Math.Clamp(
-            Math.Min(MaxConnectionsPerDownload, probe.TotalBytes / MinSegmentBytes),
-            2, 20);
-
-        var segState = CreateSegments(probe.TotalBytes, segmentCount);
+        var segState = CreateSegments(probe.TotalBytes, SegmentCount(probe.TotalBytes));
+        bool reuseFirstRange = requestedEnd > 0 &&
+            response?.Content.Headers.ContentRange?.To <= segState.Segments[0].End;
+        if (!reuseFirstRange) response?.Dispose();
         segState.EntityTag = probe.EntityTag;
         segState.SourceKey = GetSourceKey(item);
         segState.ResponseSourceKey = probe.ResponseSourceKey;
 
+        bool fresh = NeedsNewPartial(item, tempFilePath, cancellationToken);
         // Adopt filename from Content-Disposition of probe response
         if (!item.IsCustomName &&
             !string.IsNullOrWhiteSpace(probe.FileName) &&
@@ -68,69 +75,31 @@ public partial class DownloadEngine
             segMetaPath = tempFilePath + ".segments";
         }
 
-        SaveSegmentState(segMetaPath, segState, required: true);
-        await DownloadWithRangeFallbackAsync(item, segState, tempFilePath, segMetaPath, cancellationToken);
+        if (!fresh) SaveSegmentState(segMetaPath, segState, required: true);
+        await DownloadWithRangeFallbackAsync(item, segState, tempFilePath, segMetaPath, cancellationToken,
+            reuseFirstRange ? response : null);
         return true;
     }
 
+    private int SegmentCount(long length) =>
+        (int)Math.Clamp(Math.Min(MaxConnectionsPerDownload, length / MinSegmentBytes), 2, 20);
+
     private async Task DownloadWithRangeFallbackAsync(DownloadItem item, SegmentFileState state, string tempFilePath,
-        string segMetaPath, CancellationToken cancellationToken)
+        string segMetaPath, CancellationToken cancellationToken, HttpResponseMessage? firstRange = null)
     {
         try
         {
-            await ExecuteChunkedDownloadAsync(item, state, tempFilePath, segMetaPath, cancellationToken);
+            await ExecuteChunkedDownloadAsync(item, state, tempFilePath, segMetaPath, cancellationToken, firstRange);
         }
-        catch (Exception ex) when (IsRangeNotSupported(ex))
+        catch (Exception ex) when (ex is RepresentationChangedException || IsRangeNotSupported(ex))
         {
-            await FallbackToSingleConnectionDownloadAsync(item, tempFilePath, segMetaPath, cancellationToken);
+            // Keep the checkpoint and the existing bytes until a valid replacement response arrives.
+            cancellationToken.ThrowIfCancellationRequested();
+            AppLogger.Warn("[DownloadEngine] Restarting the transfer using a clean single-connection stream.");
+            UiState(item).Clear(cancellationToken);
+            item.PartFileLength = null;
+            await ExecuteSingleConnectionWithRetriesAsync(item, tempFilePath, cancellationToken, null, null, restart: true);
         }
-        catch (RepresentationChangedException)
-        {
-            await FallbackToSingleConnectionDownloadAsync(item, tempFilePath, segMetaPath, cancellationToken);
-        }
-    }
-
-    private async Task FallbackToSingleConnectionDownloadAsync(
-        DownloadItem item,
-        string tempFilePath,
-        string segMetaPath,
-        CancellationToken cancellationToken,
-        byte[]? buffer = null)
-    {
-        Services.Storage.AppLogger.Warn("[DownloadEngine] Restarting the transfer using a clean single-connection stream.");
-
-        try
-        {
-            if (File.Exists(segMetaPath))
-            {
-                File.Delete(segMetaPath);
-            }
-        }
-        catch { }
-
-        try
-        {
-            if (File.Exists(tempFilePath))
-            {
-                using var fs = new FileStream(tempFilePath, FileMode.Truncate, FileAccess.Write, FileShare.None);
-            }
-        }
-        catch
-        {
-            try { File.Delete(tempFilePath); } catch { }
-        }
-
-        UiState(item).Clear(cancellationToken);
-        item.PartFileLength = null;
-        item.DownloadedBytes = 0;
-        item.ProgressPercentage = 0;
-        PublishDownloadState(item, cancellationToken, () =>
-        {
-            item.DownloadedBytes = 0;
-            item.ProgressPercentage = 0;
-        });
-
-        await ExecuteSingleConnectionDownloadAsync(item, tempFilePath, cancellationToken, buffer);
     }
 
     private static readonly Regex Range416Regex = new(
@@ -145,8 +114,8 @@ public partial class DownloadEngine
         if (ex is RangeNotSupportedException)
             return true;
 
-        if (ex is HttpRequestException hre && hre.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
-            return true;
+        if (ex is HttpRequestException { StatusCode: { } status })
+            return status == HttpStatusCode.RequestedRangeNotSatisfiable;
 
         if (ex is AggregateException agg)
         {
@@ -227,7 +196,7 @@ public partial class DownloadEngine
         return new SegmentFileState { TotalBytes = totalBytes, Segments = list };
     }
 
-    private static SegmentFileState? LoadSegmentState(string segMetaPath)
+    private static SegmentFileState? LoadSegmentState(string segMetaPath, long? regularProgressLength = null)
     {
         try
         {
@@ -242,7 +211,14 @@ public partial class DownloadEngine
             if (state.IsUnknownLength && !state.IsSequential) return null;
             if (state.EntityTag != null &&
                 (!EntityTagHeaderValue.TryParse(state.EntityTag, out var tag) || tag.IsWeak || state.SourceKey == null)) return null;
-            if (state.IsSequential && state.EntityTag == null && state.Segments[0].LocalHashes == null) return null;
+            if (state.IsSequential && state.EntityTag == null && state.Segments[0].LocalHashes == null)
+            {
+                // Only the progress display accepts an exact legacy prefix. Transfer callers always restart.
+                var prefix = state.Segments[0];
+                if (regularProgressLength != prefix.Done || prefix.Done >= state.TotalBytes ||
+                    state.IsUnknownLength || state.ResponseCompleted || prefix.ResponseCompleted ||
+                    state.SourceKey != null || state.ResponseSourceKey != null) return null;
+            }
 
             // Validation: segments must cover the range 0..TotalBytes-1 without gaps
             long expectedStart = 0;
@@ -266,6 +242,26 @@ public partial class DownloadEngine
         }
     }
 
+    internal sealed class InvalidCheckpointException() : IOException("Invalid checkpoint for sparse partial file.");
+
+    private static bool ValidSparseCheckpoint(SegmentFileState? state, long length) =>
+        state != null && (state.IsSequential ? state.Segments[0].Done <= length : state.TotalBytes == length) &&
+        state.Segments.All(segment => segment.Done == 0 || segment.LocalHashes != null);
+
+    internal static long? CheckpointBytes(FileInfo partial)
+    {
+        bool sparse = partial.Exists && (partial.Attributes & FileAttributes.SparseFile) != 0;
+        string path = partial.FullName + ".segments";
+        // Only a regular partial with no checkpoint can use legacy length-based progress.
+        if (!Path.Exists(path)) return sparse ? 0 : null;
+        if (!partial.Exists) return 0;
+        var state = LoadSegmentState(path, regularProgressLength: sparse ? null : partial.Length);
+        if (state == null || (sparse && !ValidSparseCheckpoint(state, partial.Length))) return 0;
+        if (!state.IsSequential && state.TotalBytes != partial.Length) return 0;
+        long done = state.Segments.Sum(segment => segment.Done);
+        return done <= partial.Length ? done : 0;
+    }
+
     private static ContentRangeHeaderValue ValidateContentRange(HttpResponseMessage response, long expectedStart, long? expectedTotal = null)
     {
         var range = response.Content.Headers.ContentRange;
@@ -278,16 +274,23 @@ public partial class DownloadEngine
         return range;
     }
 
-    private async Task<HttpResponseMessage?> SendRangeProbeAsync(DownloadItem item, CancellationToken token)
+    private async Task<HttpResponseMessage> RequestRangeAsync(DownloadItem item, SegmentFileState? state,
+        long start, long? end, CancellationToken token)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, item.DirectDownloadUrl);
-        request.Headers.Range = new RangeHeaderValue(0, 0);
+        request.Headers.Range = new RangeHeaderValue(start, end);
         ApplyRequestHeaders(request, item);
+        ApplyRangeValidator(request, state);
+        return await SendForHeadersAsync(request, token);
+    }
+
+    private async Task<HttpResponseMessage?> SendRangeProbeAsync(DownloadItem item, long requestedEnd, CancellationToken token)
+    {
         try
         {
-            return await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
+            return await RequestRangeAsync(item, null, 0, requestedEnd, token);
         }
-        catch (Exception ex) when (ex is HttpRequestException || (ex is OperationCanceledException && !token.IsCancellationRequested))
+        catch (Exception ex) when (ex is HttpRequestException or DownloadReadTimeoutException)
         {
             AppLogger.Warn($"[DownloadEngine] Range probe for '{item.FileName}' failed", ex);
             return null;
@@ -297,23 +300,20 @@ public partial class DownloadEngine
     private static (long TotalBytes, string? FileName, string? EntityTag, string? ResponseSourceKey)
         InspectProbe(HttpResponseMessage? response, DownloadItem item)
     {
-        using (response)
+        if (response?.StatusCode != HttpStatusCode.PartialContent || HasEncodedContent(response))
+            return default;
+        try
         {
-            if (response?.StatusCode != HttpStatusCode.PartialContent || HasEncodedContent(response))
-                return default;
-            try
-            {
-                var range = ValidateContentRange(response, 0);
-                ApplyResponseDigest(response, item);
-                string? tag = GetStrongEntityTag(response);
-                return (range.Length ?? 0, ExtractContentDispositionFileName(response), tag,
-                    tag == null ? null : GetResponseSourceKey(response, GetSourceKey(item)));
-            }
-            catch (InvalidDataException ex)
-            {
-                AppLogger.Warn($"[DownloadEngine] Invalid range probe for '{item.FileName}'", ex);
-                return default;
-            }
+            var range = ValidateContentRange(response, 0);
+            ApplyResponseDigest(response, item);
+            string? tag = GetStrongEntityTag(response);
+            return (range.Length ?? 0, ExtractContentDispositionFileName(response), tag,
+                tag == null ? null : GetResponseSourceKey(response, GetSourceKey(item)));
+        }
+        catch (InvalidDataException ex)
+        {
+            AppLogger.Warn($"[DownloadEngine] Invalid range probe for '{item.FileName}'", ex);
+            return default;
         }
     }
 
@@ -326,13 +326,24 @@ public partial class DownloadEngine
         SegmentFileState state,
         string tempFilePath,
         string segMetaPath,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        HttpResponseMessage? firstRange)
     {
         var totalBytes = state.TotalBytes;
         var segments = state.Segments;
         using var integrityLifetime = new SegmentIntegrityLifetime(segments);
         if (!MatchesSource(item, state)) throw new RepresentationChangedException();
-        using var fs = new FileStream(tempFilePath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 4096, FileOptions.Asynchronous);
+        bool fresh = NeedsNewPartial(item, tempFilePath, cancellationToken);
+        using var fs = fresh
+            ? CreatePartial(item, tempFilePath, new FileStreamOptions
+            {
+                Access = FileAccess.ReadWrite, Share = FileShare.None, Options = FileOptions.Asynchronous
+            }, state, cancellationToken)
+            : new FileStream(tempFilePath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 4096, FileOptions.Asynchronous);
+        if (fresh) SegmentAllocation.InitializeNew(fs, totalBytes);
+        bool sparse = (File.GetAttributes(fs.SafeFileHandle) & FileAttributes.SparseFile) != 0;
+        if (sparse && !ValidSparseCheckpoint(state, fs.Length))
+            throw new InvalidCheckpointException();
         if (fs.Length != totalBytes)
         {
             if (segments.Any(segment => segment.Done > 0))
@@ -348,7 +359,7 @@ public partial class DownloadEngine
             }
             fs.SetLength(totalBytes);
         }
-        item.PartFileLength = totalBytes;
+        item.PartFileLength = sparse ? null : totalBytes;
 
         foreach (var segment in segments)
         {
@@ -362,6 +373,7 @@ public partial class DownloadEngine
             segment.InitializeReceivedBytes();
         }
         long initialDownloaded = segments.Sum(segment => segment.ReceivedBytes);
+        var writeback = new TransferWriteback(this, fs.SafeFileHandle, totalBytes - initialDownloaded);
 
         var speedTracker = new RollingSpeedTracker(initialDownloaded);
         // Shared trickle throttler across ALL segments -> 500 KB/s in paused mode
@@ -391,11 +403,9 @@ public partial class DownloadEngine
                 UiState(item).Report(cancellationToken, aggregated, totalBytes, speed);
 
                 var now = Stopwatch.GetTimestamp();
-                if ((double)(now - lastSaveTs) / Stopwatch.Frequency >= 2.0)
-                {
-                    SaveSegmentState(segMetaPath, state, dataFile: fs);
+                if (Stopwatch.GetElapsedTime(lastSaveTs, now) >= CheckpointInterval &&
+                    writeback.TryCheckpoint(segMetaPath, state))
                     lastSaveTs = now;
-                }
             }
         });
 
@@ -412,7 +422,8 @@ public partial class DownloadEngine
                 await segmentSemaphore.WaitAsync(linkedCts.Token);
                 try
                 {
-                    await DownloadSegmentAsync(item, seg, state, fs.SafeFileHandle, trickleThrottler, linkedCts.Token, maxConcurrentSegments);
+                    await DownloadSegmentAsync(item, seg, state, fs.SafeFileHandle, writeback, trickleThrottler, speedTracker,
+                        linkedCts.Token, maxConcurrentSegments, seg.Start == 0 ? firstRange : null);
                 }
                 catch (OperationCanceledException) when (linkedCts.IsCancellationRequested)
                 {
@@ -438,6 +449,12 @@ public partial class DownloadEngine
                 if (allTask.Exception != null)
                 {
                     var flatExceptions = allTask.Exception.Flatten().InnerExceptions;
+                    var storageFailure = flatExceptions.OfType<IOException>().FirstOrDefault(IsOutOfSpace);
+                    if (storageFailure != null) throw storageFailure;
+                    // A concurrent range refusal must not trigger a new GET after a rate limit.
+                    var limited = flatExceptions.OfType<HttpRequestException>()
+                        .FirstOrDefault(e => e.StatusCode == HttpStatusCode.TooManyRequests);
+                    if (limited != null) throw limited;
                     var rangeEx = flatExceptions.FirstOrDefault(IsRangeNotSupported);
                     if (rangeEx != null)
                     {
@@ -460,7 +477,8 @@ public partial class DownloadEngine
         {
             watcherCancellation.Cancel();
             try { await watcher; } catch { }
-            SaveSegmentState(segMetaPath, state, dataFile: fs);
+            EndPayload(item, cancellationToken);
+            await writeback.FinishAsync(item, tempFilePath, fs, state);
             long doneBytes = segments.Sum(s => s.Done);
             item.DownloadedBytes = doneBytes;
             item.TotalBytes = totalBytes;
@@ -485,19 +503,26 @@ public partial class DownloadEngine
             throw new IOException($"Download was interrupted: Only {written} of {totalBytes} bytes were transferred.");
         }
 
-        fs.Flush(flushToDisk: true);
+        // The final checkpoint flushed all data before readback.
+        if (fs.Length != totalBytes) throw new InvalidDataException("Downloaded file length changed.");
+        if (sparse) SegmentAllocation.Finish(fs.SafeFileHandle, totalBytes);
         fs.Close();
         await FinalizeCompletedPartFileAsync(item, tempFilePath, item.SaveFilePath ?? tempFilePath[..^5], written, totalBytes, cancellationToken);
     }
+
+    internal static bool IsOutOfSpace(IOException error) => (error.HResult & 0xFFFF) is 39 or 112;
 
     private async Task DownloadSegmentAsync(
         DownloadItem item,
         SegmentState segment,
         SegmentFileState state,
         SafeFileHandle fileHandle,
+        TransferWriteback writeback,
         BandwidthThrottler trickleThrottler,
+        RollingSpeedTracker speedTracker,
         CancellationToken cancellationToken,
-        int activeSegmentsCount = 1)
+        int activeSegmentsCount,
+        HttpResponseMessage? firstRange)
     {
         const int maxSegmentRetries = 3;
         long segmentLength = segment.End - segment.Start + 1;
@@ -507,6 +532,7 @@ public partial class DownloadEngine
         try
         {
             int failures = 0;
+            bool receivedPayload = false;
             while (true)
             {
                 try
@@ -517,12 +543,8 @@ public partial class DownloadEngine
                     segment.InitializeReceivedBytes();
                     long rangeStart = segment.Start + segment.Done;
 
-                    using var request = new HttpRequestMessage(HttpMethod.Get, item.DirectDownloadUrl);
-                    request.Headers.Range = new RangeHeaderValue(rangeStart, segment.End);
-                    ApplyRequestHeaders(request, item);
-                    ApplyRangeValidator(request, state);
-
-                    using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+                    using var response = firstRange ?? await RequestRangeAsync(item, state, rangeStart, segment.End, cancellationToken);
+                    firstRange = null;
 
                     if (response.StatusCode == HttpStatusCode.PreconditionFailed && state.EntityTag != null)
                         throw new RepresentationChangedException();
@@ -563,6 +585,7 @@ public partial class DownloadEngine
                         segment.Integrity!.Append(rentedBuffer.AsSpan(0, bufferedBytes));
                         offset += bufferedBytes;
                         segment.Done += bufferedBytes;
+                        writeback.Written(bufferedBytes);
                         bufferedBytes = 0;
                         lastFlushTimestamp = Stopwatch.GetTimestamp();
                     }
@@ -580,6 +603,11 @@ public partial class DownloadEngine
                             break;
                         }
 
+                        if (!receivedPayload)
+                        {
+                            speedTracker.ObserveFirstBlock(bytesRead, Stopwatch.GetTimestamp());
+                            receivedPayload = true;
+                        }
                         if (!cancellationToken.IsCancellationRequested && item.Status == DownloadStatus.Downloading)
                             item.StartDownloadSession();
                         bufferedBytes += bytesRead;
@@ -618,11 +646,19 @@ public partial class DownloadEngine
                 {
                     throw;
                 }
+                catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests)
+                {
+                    throw;
+                }
                 catch (Exception ex) when (IsRangeNotSupported(ex))
                 {
                     throw;
                 }
-                catch (Exception) when (failures < maxSegmentRetries - 1)
+                catch (IOException ex) when (IsOutOfSpace(ex))
+                {
+                    throw;
+                }
+                catch (Exception) when (failures < maxSegmentRetries - 1 && !writeback.Pending.IsFaulted)
                 {
                     failures++;
                     // Brief jitter backoff before segment retry

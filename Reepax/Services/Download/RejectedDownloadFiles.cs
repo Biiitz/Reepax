@@ -11,6 +11,7 @@ public sealed class RejectedDownloadFiles
     public sealed record Identity(uint Volume, ulong Index, ulong Length, long Created, long Written);
 
     public bool Published { get; set; }
+    public bool PartialCollision { get; set; }
     public Identity? Data { get; set; }
     public Identity? Checkpoint { get; set; }
 

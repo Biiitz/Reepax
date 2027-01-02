@@ -18,12 +18,24 @@ public partial class DownloadEngine
     private DownloadUiState UiState(DownloadItem item) => _downloadUiStates.GetValue(item,
         key => new DownloadUiState(key, () => DownloadProgressUpdated?.Invoke(key)));
 
+    private void EndPayload(DownloadItem item, CancellationToken token)
+    {
+        // Drop queued rate updates before waiting for storage and integrity checks.
+        UiState(item).Clear(token);
+        PublishDownloadState(item, token, () =>
+        {
+            item.SpeedBytesPerSecond = 0;
+            item.RemainingSeconds = 0;
+        });
+    }
+
     private sealed class ActiveDownload(CancellationTokenSource cts, TaskCompletionSource<bool> tcs)
     {
         internal CancellationTokenSource Cts { get; } = cts;
         internal TaskCompletionSource<bool> Tcs { get; } = tcs;
         internal CancellationToken Token { get; } = cts.Token;
         internal BrowserPauseState? BrowserPause { get; init; }
+        internal bool NeedsNewPartial { get; set; }
     }
 
     private void PublishDownloadState(DownloadItem item, CancellationToken token, Action action, bool allowEnded = false)
@@ -156,6 +168,7 @@ public partial class DownloadEngine
         private long _latest;
         private long _published;
         private double _speed;
+        private bool _hasPayload;
 
         internal SequentialProgress(DownloadUiState ui, CancellationToken token, long initial, long total, TimeSpan interval)
         {
@@ -172,6 +185,11 @@ public partial class DownloadEngine
 
         internal void Advance(long bytes, long now)
         {
+            if (!_hasPayload)
+            {
+                _tracker.ObserveFirstBlock(bytes - _latest, now);
+                _hasPayload = true;
+            }
             Volatile.Write(ref _lastRead, now);
             Volatile.Write(ref _latest, bytes);
             if (Stopwatch.GetElapsedTime(_lastReadReport, now) < _interval) return;
@@ -188,6 +206,7 @@ public partial class DownloadEngine
             {
                 _latest = _published = bytes;
                 _speed = 0;
+                _hasPayload = false;
                 _lastRead = _lastReadReport = Stopwatch.GetTimestamp();
                 _tracker = new RollingSpeedTracker(bytes, _lastReadReport);
             }
@@ -223,23 +242,57 @@ public partial class DownloadEngine
     internal sealed class RollingSpeedTracker
     {
         private const double WindowSeconds = 4.0;
+        private const double LiveWindowSeconds = 0.9;
         private const double EmaAlpha = 0.28;
         private readonly Queue<(long Timestamp, long CumulativeBytes)> _samples = new();
         private readonly object _lock = new();
         private double _smoothedSpeed;
+        private long _lastBytes;
+        private long _lastMovement;
+        private (long Timestamp, long CumulativeBytes)? _firstBlock;
+        private bool _started;
 
         public RollingSpeedTracker(long initialCumulativeBytes = 0, long? initialTimestamp = null)
         {
+            _lastBytes = initialCumulativeBytes;
             _samples.Enqueue((initialTimestamp ?? Stopwatch.GetTimestamp(), initialCumulativeBytes));
         }
 
         public double CalculateSpeed(long currentCumulativeBytes)
             => CalculateSpeed(currentCumulativeBytes, Stopwatch.GetTimestamp());
 
+        internal void ObserveFirstBlock(long count, long timestamp)
+        {
+            lock (_lock)
+                if (!_started) _firstBlock ??= (timestamp, _lastBytes + count);
+        }
+
         internal double CalculateSpeed(long currentCumulativeBytes, long nowTimestamp)
         {
             lock (_lock)
             {
+                bool moving = currentCumulativeBytes > _lastBytes;
+                // Exclude the wait for the first block and the block itself from the same interval.
+                // A lone block can already have been reported. Keep its baseline for the next update.
+                if (_firstBlock is { } first && moving && currentCumulativeBytes > first.CumulativeBytes &&
+                    Stopwatch.GetElapsedTime(first.Timestamp, nowTimestamp).TotalSeconds > 0.05)
+                {
+                    _samples.Clear();
+                    _samples.Enqueue(first);
+                    _firstBlock = null;
+                }
+                _started |= moving;
+                if (moving) _lastMovement = nowTimestamp;
+                // A short dip may be smoothed, but stale history must not mask a sustained stall.
+                if (currentCumulativeBytes < _lastBytes || (!moving && (_smoothedSpeed == 0 ||
+                    Stopwatch.GetElapsedTime(_lastMovement, nowTimestamp) > TimeSpan.FromSeconds(1))))
+                {
+                    // Idle time before the first payload or after a stall is not a speed sample.
+                    _samples.Clear();
+                    if (_started) _firstBlock = null;
+                    _smoothedSpeed = 0;
+                }
+                _lastBytes = currentCumulativeBytes;
                 _samples.Enqueue((nowTimestamp, currentCumulativeBytes));
                 PruneOldSamples(nowTimestamp);
 
@@ -247,6 +300,16 @@ public partial class DownloadEngine
                     return _smoothedSpeed;
 
                 var earliest = _samples.Peek();
+                if (moving)
+                {
+                    // Use recent byte deltas directly. Keep the longer history only for short stalls.
+                    foreach (var sample in _samples)
+                    {
+                        if (Stopwatch.GetElapsedTime(sample.Timestamp, nowTimestamp).TotalSeconds < LiveWindowSeconds)
+                            break;
+                        earliest = sample;
+                    }
+                }
                 var duration = (double)(nowTimestamp - earliest.Timestamp) / Stopwatch.Frequency;
 
                 if (duration <= 0.05)
@@ -255,14 +318,17 @@ public partial class DownloadEngine
                 long bytesDiff = currentCumulativeBytes - earliest.CumulativeBytes;
                 if (bytesDiff <= 0)
                 {
+                    _firstBlock = null;
+                    _samples.Clear();
+                    _samples.Enqueue((nowTimestamp, currentCumulativeBytes));
                     _smoothedSpeed = 0;
                     return 0;
                 }
 
                 double windowSpeed = bytesDiff / duration;
-                _smoothedSpeed = _smoothedSpeed <= 0
+                _smoothedSpeed = moving || _smoothedSpeed <= 0
                     ? windowSpeed
-                    : (EmaAlpha * windowSpeed) + ((1.0 - EmaAlpha) * _smoothedSpeed);
+                    : Math.Min(_smoothedSpeed, (EmaAlpha * windowSpeed) + ((1.0 - EmaAlpha) * _smoothedSpeed));
 
                 return _smoothedSpeed;
             }

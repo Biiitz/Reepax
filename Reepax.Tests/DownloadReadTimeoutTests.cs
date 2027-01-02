@@ -94,6 +94,7 @@ public sealed class DownloadReadTimeoutTests : IDisposable
         }
         Assert.True(finished, "A stalled response remained active beyond the bounded retry window.");
         Assert.Equal(DownloadStatus.Failed, item.Status);
+        Assert.Equal(DownloadFailureKind.ReadTimeout, item.FailureDetails?.Kind);
         Assert.Equal(1, failed);
         Assert.Equal(0, completed);
         Assert.Equal(3, stalledRequests);

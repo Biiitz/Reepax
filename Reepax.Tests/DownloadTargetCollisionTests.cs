@@ -70,6 +70,73 @@ public sealed class DownloadTargetCollisionTests : IDisposable
         Assert.False(File.Exists(path + ".part.segments"));
     }
 
+    [Theory]
+    [InlineData(1, ".part")]
+    [InlineData(1, ".part.segments")]
+    [InlineData(4, ".part")]
+    [InlineData(4, ".part.segments")]
+    public async Task FreshTransfer_DoesNotAdoptALatePartialOnRetry(int connections, string suffix)
+    {
+        string path = Path.Combine(_root.FullName, "payload.bin");
+        string occupied = path + suffix;
+        byte[] foreign = [7, 9, 3];
+        byte[] payload = new byte[8 * 1024 * 1024];
+        new Random(29).NextBytes(payload);
+        int requests = 0;
+        using var client = new HttpClient(new TestMockHttpMessageHandler((request, _) =>
+        {
+            if (Interlocked.Increment(ref requests) == 1) File.WriteAllBytes(occupied, foreign);
+            var range = request.Headers.Range?.Ranges.Single();
+            int start = (int)(range?.From ?? 0), end = (int)(range?.To ?? payload.Length - 1);
+            var response = new HttpResponseMessage(range == null ? HttpStatusCode.OK : HttpStatusCode.PartialContent)
+            {
+                Content = new ByteArrayContent(payload, start, end - start + 1)
+            };
+            response.Headers.ETag = new EntityTagHeaderValue("\"v1\"");
+            if (range != null) response.Content.Headers.ContentRange = new ContentRangeHeaderValue(start, end, payload.Length);
+            return Task.FromResult(response);
+        }));
+        var item = new DownloadItem
+        {
+            FileName = "payload.bin", SaveFilePath = path, DirectDownloadUrl = "https://source.invalid/object",
+            OriginalUrl = "https://source.invalid/object", IsCustomName = true, IsMetadataResolved = true, TotalBytes = payload.Length
+        };
+        var engine = new DownloadEngine(client) { MaxConnectionsPerDownload = connections };
+        await engine.ResumeDownloadAsync(item);
+        Assert.Equal(DownloadFailureKind.DestinationExists, item.FailureDetails?.Kind);
+        Assert.Equal(DownloadStatus.Failed, item.Status);
+        Assert.Equal(foreign, File.ReadAllBytes(occupied));
+        Assert.Single(_root.GetFiles());
+
+        var package = new DownloadPackage { Name = "Payload", SaveDirectory = _root.FullName };
+        package.AddItems([item]);
+        using var storage = new DownloadPersistenceService(Path.Combine(_root.FullName, "queue.json"));
+        storage.SaveDownloads([package], sync: true);
+        var restored = Assert.Single(storage.LoadDownloads());
+        item = Assert.Single(restored.Items);
+        Assert.True(item.RejectedFiles?.PartialCollision);
+        Assert.Equal(0, item.DownloadedBytes);
+        var snapshotItem = Assert.Single(restored.CreateDiskCleanupSnapshot().Items);
+        Assert.Empty(Reepax.ViewModels.MainViewModel.GetItemFilesOnDisk(snapshotItem));
+        Assert.True(snapshotItem.Rename("alternate.bin"));
+        Assert.Equal(foreign, File.ReadAllBytes(occupied));
+        Assert.False(File.Exists(Path.Combine(_root.FullName, "alternate.bin") + suffix));
+        item.DirectDownloadUrl = "https://source.invalid/object";
+        var retry = new DownloadEngine(client) { MaxConnectionsPerDownload = connections };
+        await retry.ResumeDownloadAsync(item);
+        Assert.Equal(1, requests);
+        Assert.Equal(DownloadStatus.Failed, item.Status);
+        Assert.Equal(foreign, File.ReadAllBytes(occupied));
+        Assert.False(File.Exists(path));
+        File.Move(occupied, occupied + ".saved");
+        await retry.ResumeDownloadAsync(item);
+        Assert.Equal(DownloadStatus.Completed, item.Status);
+        Assert.Equal(payload, File.ReadAllBytes(path));
+        Assert.Equal(foreign, File.ReadAllBytes(occupied + ".saved"));
+        Assert.False(File.Exists(path + ".part"));
+        Assert.False(File.Exists(path + ".part.segments"));
+    }
+
     [Fact]
     public async Task LaterDownload_CannotReplaceAnAlreadyCompletedFile()
     {

@@ -630,6 +630,8 @@ public static class Strings_de
         ["DownloadFailure_HttpStatus"] = "Downloadanfrage fehlgeschlagen (HTTP {0}).",
         ["DownloadFailure_Network"] = "Die Downloadverbindung ist fehlgeschlagen. Prüfe die Verbindung und versuche es erneut.",
         ["DownloadFailure_FileAccess"] = "Auf die Downloaddatei konnte nicht zugegriffen werden. Prüfe die Berechtigungen und schließe Programme, die sie verwenden.",
+        ["DownloadFailure_DiskFull"] = "Zu wenig Speicherplatz. Gib Speicherplatz auf dem Ziellaufwerk frei und setze den Download fort.",
+        ["DownloadFailure_InvalidCheckpoint"] = "Der Speicherstand fehlt oder ist beschädigt. Die Teildatei bleibt erhalten. Wähle für einen Neustart einen anderen Dateinamen.",
         ["DownloadFailure_MissingFile"] = "Die heruntergeladene Datei wurde nicht gefunden.",
         ["DownloadFailure_Unknown"] = "Der Download konnte nicht abgeschlossen werden. Versuche es erneut oder öffne die Quellseite.",
         ["Status_RetryingAfterIntegrityError"] = "Wiederholung ({0}/{1}): {2}",

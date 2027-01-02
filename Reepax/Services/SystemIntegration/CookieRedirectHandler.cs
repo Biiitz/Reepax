@@ -19,6 +19,10 @@ internal sealed class CookieRedirectHandler(HttpMessageHandler innerHandler) : D
         for (int redirects = 0; ; redirects++)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (request.RequestUri!.Scheme == Uri.UriSchemeHttps && request.Version == HttpVersion.Version11 &&
+                request.VersionPolicy == HttpVersionPolicy.RequestVersionOrLower)
+                request.Version = HttpVersion.Version20;
+            LimitReferrer(request);
             request.Headers.Remove("Cookie");
             var header = cookies.GetCookieHeader(request.RequestUri!);
             if (header.Length > 0) request.Headers.TryAddWithoutValidation("Cookie", header);
@@ -42,6 +46,22 @@ internal sealed class CookieRedirectHandler(HttpMessageHandler innerHandler) : D
             request.Headers.Authorization = null;
             request.Headers.Host = null;
         }
+    }
+
+    private static void LimitReferrer(HttpRequestMessage request)
+    {
+        if (!request.Headers.NonValidated.TryGetValues("Referer", out var values)) return;
+        request.Headers.Remove("Referer");
+        var target = request.RequestUri!;
+        if (values.Count != 1 || !Uri.TryCreate(values.ToString(), UriKind.Absolute, out var source) ||
+            source.Scheme is not ("https" or "http") || (source.Scheme == "https" && target.Scheme != "https"))
+            return;
+
+        // Never restore a path on later hops once a redirect has crossed an origin.
+        bool sameOrigin = source.Scheme == target.Scheme && source.Port == target.Port &&
+            string.Equals(source.IdnHost, target.IdnHost, StringComparison.OrdinalIgnoreCase);
+        var origin = source.GetComponents(UriComponents.SchemeAndServer, UriFormat.UriEscaped);
+        request.Headers.Referrer = new Uri(origin + (sameOrigin ? source.PathAndQuery : "/"));
     }
 
     private static bool TryGetRedirect(HttpRequestMessage request, HttpResponseMessage response, out Uri target)

@@ -120,8 +120,7 @@ public partial class DownloadEngine
 
     public DownloadEngine(HttpClient? httpClient = null)
     {
-        _httpClient = httpClient ?? HttpUserAgentService.CreateHttpClient(TimeSpan.FromHours(6), HttpContentType.BinaryOrAny,
-            automaticDecompression: false, scopedCookies: true);
+        _httpClient = httpClient ?? HttpUserAgentService.CreateFileClient(TimeSpan.FromHours(6));
     }
 
     public async Task StartDownloadAsync(
@@ -314,13 +313,11 @@ public partial class DownloadEngine
 
             tempFilePath = destinationPath + ".part";
 
-            long existingBytes = 0;
-            if (File.Exists(tempFilePath))
-            {
-                existingBytes = new FileInfo(tempFilePath).Length;
-            }
-
-            item.PartFileLength = existingBytes;
+            var partial = new FileInfo(tempFilePath);
+            bool hadPartial = partial.Exists;
+            long existingBytes = hadPartial ? partial.Length : 0;
+            bool sparse = hadPartial && (partial.Attributes & FileAttributes.SparseFile) != 0;
+            item.PartFileLength = sparse ? null : existingBytes;
 
             // === Multi-Connection Download (Chunking) ===
             var segMetaPath = tempFilePath + ".segments";
@@ -329,6 +326,12 @@ public partial class DownloadEngine
             //    even if MaxConnectionsPerDownload was subsequently reduced to 1,
             //    so already-downloaded chunks in the preallocated .part file are never lost.
             var segState = LoadSegmentState(segMetaPath);
+            if (sparse && !ValidSparseCheckpoint(segState, existingBytes))
+            {
+                item.DownloadedBytes = 0;
+                item.ProgressPercentage = 0;
+                throw new InvalidCheckpointException();
+            }
             if (segState != null && File.Exists(tempFilePath))
             {
                 if (segState.IsSequential)
@@ -346,15 +349,13 @@ public partial class DownloadEngine
             }
             else if (File.Exists(segMetaPath))
             {
-                // Corrupt segment state: discard pre-allocated .part file so uninitialized bytes are never treated as complete.
-                try { File.Delete(segMetaPath); } catch { }
-                if (File.Exists(tempFilePath))
-                {
-                    Extractor.ArchiveExtractionService.DeleteOrMoveToTemp(tempFilePath);
-                }
-                existingBytes = 0;
-                item.PartFileLength = 0;
+                // Never infer progress from a preallocated file with an unreadable checkpoint.
+                await ExecuteSingleConnectionWithRetriesAsync(item, tempFilePath, cancellationToken, null, null, restart: true);
+                return;
             }
+
+            if (!hadPartial && _activeDownloads.TryGetValue(item.Id, out var transfer))
+                transfer.NeedsNewPartial = true;
 
             if (existingBytes == 0 && MaxConnectionsPerDownload > 1 &&
                 await TryStartRangedDownloadAsync(item, tempFilePath, segMetaPath, cancellationToken)) return;

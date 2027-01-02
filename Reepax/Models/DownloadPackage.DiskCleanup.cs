@@ -58,7 +58,8 @@ public partial class DownloadPackage
             {
                 Id = item.Id,
                 FileName = item.FileName,
-                SaveFilePath = item.SaveFilePath
+                SaveFilePath = item.SaveFilePath,
+                RejectedFiles = item.RejectedFiles
             });
         }
         foreach (var child in ClippedPackages)

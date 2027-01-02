@@ -12,7 +12,7 @@ public partial class DownloadEngine
 {
     private TimeSpan _networkReadTimeout = TimeSpan.FromMinutes(2);
 
-    /// <summary>Maximum network read wait, excluding local bandwidth and disk waits.</summary>
+    /// <summary>Maximum wait for response headers or a network read, excluding local bandwidth and disk waits.</summary>
     public TimeSpan NetworkReadTimeout
     {
         get => _networkReadTimeout;
@@ -24,8 +24,23 @@ public partial class DownloadEngine
         }
     }
 
-    private sealed class DownloadReadTimeoutException(Exception inner)
+    internal sealed class DownloadReadTimeoutException(Exception inner)
         : IOException(Loc.Get("Error_DownloadReadTimeout"), inner);
+
+    private async Task<HttpResponseMessage> SendForHeadersAsync(HttpRequestMessage request, CancellationToken token)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(NetworkReadTimeout);
+        try
+        {
+            return await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+        }
+        catch (OperationCanceledException ex) when (!token.IsCancellationRequested)
+        {
+            // Both the header deadline and a shorter client timeout are network failures.
+            throw new DownloadReadTimeoutException(ex);
+        }
+    }
 
     private async Task ExecuteSingleConnectionWithRetriesAsync(DownloadItem item, string tempFilePath,
         CancellationToken cancellationToken, byte[]? buffer, SegmentFileState? checkpoint, bool restart = false,
@@ -45,11 +60,18 @@ public partial class DownloadEngine
                     await ExecuteSingleConnectionCoreAsync(item, tempFilePath, cancellationToken, buffer, checkpoint, restart);
                 return;
             }
+            catch (RepresentationChangedException) when (!restart)
+            {
+                tempFilePath = item.SaveFilePath + ".part";
+                checkpoint = null;
+                restart = true;
+            }
             catch (DownloadReadTimeoutException) when (attempt < 2 && !cancellationToken.IsCancellationRequested)
             {
                 tempFilePath = item.SaveFilePath + ".part";
-                checkpoint = LoadSegmentState(tempFilePath + ".segments");
-                restart = false;
+                checkpoint = NeedsNewPartial(item, tempFilePath, cancellationToken) ? null : LoadSegmentState(tempFilePath + ".segments");
+                if (checkpoint is { IsSequential: false }) checkpoint = null;
+                restart = checkpoint == null;
                 await Task.Delay(Random.Shared.Next(400, 1200), cancellationToken);
             }
         }

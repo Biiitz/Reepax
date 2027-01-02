@@ -269,79 +269,20 @@ public class DownloadPersistenceService : IDisposable
         Converters = { new JsonStringEnumConverter() }
     };
 
-    /// <summary>JSON DTO for segment sidecar file (.part.segments) of DownloadEngine.</summary>
-    private sealed class SegmentStateDto
-    {
-        public long Start { get; set; }
-        public long End { get; set; }
-        public long Done { get; set; }
-    }
-
-    /// <summary>JSON DTO for segment sidecar file (.part.segments) of DownloadEngine.</summary>
-    private sealed class SegmentFileStateDto
-    {
-        public long TotalBytes { get; set; }
-        public List<SegmentStateDto> Segments { get; set; } = new();
-    }
-
-    /// <summary>
-    /// Reads the segment sidecar file (&lt;SaveFilePath&gt;.part.segments) of a chunked download
-    /// and returns the sum of actually downloaded bytes (sum of Done values).
-    /// Returns null if no sidecar exists or if it is invalid.
-    /// Background: In multi-connection downloads, the .part file is pre-allocated to full size
-    /// — file length is not an indicator of actual progress.
-    /// </summary>
+    /// <summary>Returns display progress, zero for an unusable checkpoint, or null for a regular file without one.</summary>
     public static long? GetSegmentedDownloadedBytes(string? saveFilePath)
     {
-        try
+        if (string.IsNullOrWhiteSpace(saveFilePath)) return null;
+        try { return Download.DownloadEngine.CheckpointBytes(new FileInfo(saveFilePath + ".part")); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
-            if (string.IsNullOrWhiteSpace(saveFilePath))
-                return null;
-
-            var segMetaPath = saveFilePath + ".part.segments";
-            if (!File.Exists(segMetaPath))
-                return null;
-
-            string json;
-            using (var stream = new FileStream(segMetaPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-            using (var reader = new StreamReader(stream))
-            {
-                json = reader.ReadToEnd();
-            }
-
-            if (string.IsNullOrWhiteSpace(json))
-                return null;
-
-            var state = JsonSerializer.Deserialize<SegmentFileStateDto>(json,
-                new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-            if (state == null || state.TotalBytes <= 0 || state.Segments.Count == 0)
-                return null;
-
-            // Same validation as DownloadEngine.LoadSegmentState: continuous coverage of 0..TotalBytes-1
-            long expectedStart = 0;
-            long doneSum = 0;
-            foreach (var seg in state.Segments)
-            {
-                if (seg.Start != expectedStart || seg.End < seg.Start ||
-                    seg.Done < 0 || seg.Done > seg.End - seg.Start + 1)
-                    return null;
-                doneSum += seg.Done;
-                expectedStart = seg.End + 1;
-            }
-            if (expectedStart != state.TotalBytes)
-                return null;
-
-            return doneSum;
-        }
-        catch
-        {
-            return null;
+            return 0;
         }
     }
 
     internal static bool RestorePartialFileProgress(DownloadItem item)
     {
-        if (string.IsNullOrWhiteSpace(item.SaveFilePath)) return false;
+        if (string.IsNullOrWhiteSpace(item.SaveFilePath) || item.RejectedFiles?.PartialCollision == true) return false;
         try
         {
             var part = new FileInfo(item.SaveFilePath + ".part");
@@ -353,8 +294,9 @@ public class DownloadPersistenceService : IDisposable
 
             // The sidecar records transferred bytes, while the file length includes reserved segments.
             long length = part.Length;
-            long downloaded = GetSegmentedDownloadedBytes(item.SaveFilePath) ?? Math.Max(length, item.DownloadedBytes);
-            item.PartFileLength = length == downloaded ? null : length;
+            bool sparse = (part.Attributes & FileAttributes.SparseFile) != 0;
+            long downloaded = Download.DownloadEngine.CheckpointBytes(part) ?? Math.Max(length, item.DownloadedBytes);
+            item.PartFileLength = sparse || length == downloaded ? null : length;
             item.DownloadedBytes = downloaded;
             return true;
         }
@@ -906,25 +848,17 @@ public class DownloadPersistenceService : IDisposable
 
                     long downloaded = item.DownloadedBytes;
                     if (itemStatus != DownloadStatus.Completed && item.PendingVerification == null &&
-                        !string.IsNullOrWhiteSpace(item.SaveFilePath))
+                        item.RejectedFiles?.PartialCollision != true && !string.IsNullOrWhiteSpace(item.SaveFilePath))
                     {
-                        var segBytes = GetSegmentedDownloadedBytes(item.SaveFilePath);
-                        if (segBytes.HasValue)
+                        try
                         {
-                            downloaded = segBytes.Value;
+                            var partial = new FileInfo(item.SaveFilePath + ".part");
+                            downloaded = Download.DownloadEngine.CheckpointBytes(partial)
+                                ?? (partial.Exists ? Math.Max(downloaded, partial.Length) : downloaded);
                         }
-                        else
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
                         {
-                            var part = item.SaveFilePath + ".part";
-                            if (File.Exists(part))
-                            {
-                                try
-                                {
-                                    var len = new FileInfo(part).Length;
-                                    if (len > downloaded) downloaded = len;
-                                }
-                                catch { }
-                            }
+                            downloaded = 0;
                         }
                     }
 

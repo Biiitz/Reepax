@@ -51,6 +51,46 @@ public sealed class DownloadThroughputTests : IDisposable
     }
 
     [Fact]
+    public async Task LateTimerAndShortDiskWait_RecoverOnlyTheElapsedBudget()
+    {
+        long now = 0;
+        var limiter = new BandwidthThrottler
+        {
+            Timestamp = () => now,
+            DelayAsync = (ms, _) =>
+            {
+                now += ((ms + 15) / 16) * 16 * Stopwatch.Frequency / 1000;
+                return Task.CompletedTask;
+            },
+            MaxBytesPerSecond = 100 * MiB
+        };
+        const int block = 64 * 1024;
+        for (int transferred = 0; transferred < 200 * MiB; transferred += block)
+        {
+            // Delays on an otherwise fast destination must not restart the limit every few blocks.
+            if (transferred > 0 && transferred % (8 * MiB) == 0)
+                now += 35 * Stopwatch.Frequency / 1000;
+            await limiter.AcquireReadQuotaAsync(block, default);
+            Assert.True(transferred <= (double)now * limiter.MaxBytesPerSecond / Stopwatch.Frequency + 1);
+        }
+        Assert.InRange(Stopwatch.GetElapsedTime(0, now).TotalMilliseconds, 1999, 2016);
+
+        now += 200 * Stopwatch.Frequency / 1000;
+        long restart = now;
+        await limiter.AcquireReadQuotaAsync(block, default);
+        Assert.Equal(restart, now);
+        await limiter.AcquireReadQuotaAsync(block, default);
+        Assert.True(now > restart);
+
+        now += 80 * Stopwatch.Frequency / 1000;
+        long late = now;
+        for (int i = 0; i < 81; i++) await limiter.AcquireReadQuotaAsync(block, default);
+        Assert.Equal(late, now);
+        await limiter.AcquireReadQuotaAsync(block, default);
+        Assert.True(now > late);
+    }
+
+    [Fact]
     public async Task IgnoredProbe_UsesFullResponseEvenForSingleUseLinks()
     {
         var data = new byte[128 * 1024 + 17];
@@ -205,6 +245,48 @@ public sealed class DownloadThroughputTests : IDisposable
 
     private static HttpClient ClientWithStream(Stream stream) => new(new TestMockHttpMessageHandler((_, _) =>
         Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(stream) })));
+
+    [Fact]
+    public async Task SingleStream_TransfersSmallFileInLargerBlocksAndKeepsTheTail()
+    {
+        byte[] data = new byte[2 * MiB + 17];
+        new Random(31).NextBytes(data);
+        var item = Item();
+        using var body = new CountingStream(data);
+        using var client = ClientWithStream(body);
+        var engine = new DownloadEngine(client) { MaxConnectionsPerDownload = 1 };
+        await engine.StartDownloadAsync(item, Url, null, null, null, null);
+        AssertCompleted(item, data);
+        Assert.InRange(body.Reads, 1, 10); // Eight full blocks, a short tail and EOF.
+    }
+
+    private sealed class CountingStream(byte[] bytes) : MemoryStream(bytes)
+    {
+        public int Reads { get; private set; }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
+        {
+            Reads++;
+            return base.ReadAsync(buffer, token);
+        }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(5 * MiB + 16)]
+    [InlineData(-1)]
+    public async Task SingleStream_FinalReadbackRejectsChangedBytesOrExtraData(int offset)
+    {
+        byte[] data = new byte[5 * MiB + 17];
+        using var integrity = new LocalDownloadIntegrity();
+        integrity.Append(data);
+        using var file = new FileStream(Item().SaveFilePath!, FileMode.CreateNew,
+            FileAccess.ReadWrite, FileShare.Read, 65536, FileOptions.Asynchronous);
+        await file.WriteAsync(data);
+        file.Position = offset < 0 ? data.Length : offset;
+        file.WriteByte(1);
+        await Assert.ThrowsAsync<InvalidDataException>(() => integrity.FlushAndVerifyAsync(file, data.Length, default));
+    }
 
     private sealed class PausedAfterFirstBlock(byte[] bytes, Task release) : MemoryStream(bytes)
     {

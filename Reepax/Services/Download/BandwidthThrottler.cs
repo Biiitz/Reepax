@@ -11,8 +11,9 @@ public class BandwidthThrottler
     internal Func<long> Timestamp { get; init; } = Stopwatch.GetTimestamp;
     internal Func<int, CancellationToken, Task> DelayAsync { get; init; } = Task.Delay;
 
-    // Absorb a late timer tick without accumulating credit across pauses or slow reads.
-    private static readonly long MaxDriftTicks = Stopwatch.Frequency / 50;
+    // Keep at most one 50 ms slice of elapsed budget. A stall starts a fresh schedule.
+    private static readonly long MaxDriftTicks = Stopwatch.Frequency / 20;
+    private static readonly long ResetAfterTicks = Stopwatch.Frequency / 10;
     private long _maxBytesPerSecond;
     private long? _nextAvailableTimestamp;
     private CancellationTokenSource _limitChangeCts = new();
@@ -67,7 +68,8 @@ public class BandwidthThrottler
                 if (limit <= 0) return default;
                 long now = Timestamp();
                 long start = _nextAvailableTimestamp ?? now;
-                if (now - start > MaxDriftTicks) start = now;
+                if (now - start >= ResetAfterTicks) start = now;
+                else if (now - start > MaxDriftTicks) start = now - MaxDriftTicks;
                 _nextAvailableTimestamp = start + Math.Max(1, DurationTicks(bytes, limit));
                 waitTicks = start - now;
                 generation = _limitChangeCts.Token;

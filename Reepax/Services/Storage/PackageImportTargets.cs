@@ -65,8 +65,20 @@ internal static class PackageImportTargets
 
     internal static bool HasOtherOwner(string path, DownloadItem item, IEnumerable<DownloadPackage> packages)
     {
-        var targets = ReservedPaths(path).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return GetPackagePaths(packages, except: item).Any(targets.Contains);
+        var targets = ReservedPaths(path).ToArray();
+        foreach (string candidate in GetPackageTargets(packages, except: item))
+        {
+            string full = Path.GetFullPath(candidate);
+            // Compare the remaining suffix without building every sibling's working paths.
+            foreach (string target in targets)
+            {
+                if (!target.StartsWith(full, StringComparison.OrdinalIgnoreCase)) continue;
+                var remainder = target.AsSpan(full.Length);
+                foreach (string suffix in ReservedSuffixes)
+                    if (remainder.Equals(suffix, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+        }
+        return false;
     }
 
     internal static HashSet<string> GetOccupiedPaths(IEnumerable<DownloadPackage> packages,
@@ -119,7 +131,10 @@ internal static class PackageImportTargets
         }
     }
 
-    private static IEnumerable<string> GetPackagePaths(IEnumerable<DownloadPackage> packages, DownloadItem? except = null)
+    private static IEnumerable<string> GetPackagePaths(IEnumerable<DownloadPackage> packages) =>
+        GetPackageTargets(packages).SelectMany(ReservedPaths);
+
+    private static IEnumerable<string> GetPackageTargets(IEnumerable<DownloadPackage> packages, DownloadItem? except = null)
     {
         foreach (var package in packages)
         foreach (var item in package.ItemsSnapshot)
@@ -130,13 +145,13 @@ internal static class PackageImportTargets
                 string path = item.SaveFilePath;
                 if (!Path.IsPathRooted(path) && !string.IsNullOrWhiteSpace(package.SaveDirectory))
                     path = Path.Combine(package.SaveDirectory, path);
-                foreach (string reserved in ReservedPaths(path)) yield return reserved;
+                yield return path;
             }
             if (!string.IsNullOrWhiteSpace(package.SaveDirectory) && !string.IsNullOrWhiteSpace(item.FileName))
             {
                 string fallback = Path.Combine(package.SaveDirectory, item.FileName);
                 if (!string.Equals(fallback, item.SaveFilePath, StringComparison.OrdinalIgnoreCase))
-                    foreach (string reserved in ReservedPaths(fallback)) yield return reserved;
+                    yield return fallback;
             }
         }
     }

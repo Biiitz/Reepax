@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -342,8 +343,26 @@ public class ChecksumVerificationService
         using (var stream = _openHashStream(filePath))
         {
             VerificationFileIo.LowerPriority(stream);
-            var hashBytes = await algorithm.ComputeHashAsync(stream, cancellationToken).ConfigureAwait(false);
-            return Convert.ToHexString(hashBytes).ToLowerInvariant();
+            if (stream is not FileStream || stream.Length < 1024 * 1024)
+                return Convert.ToHexStringLower(await algorithm.ComputeHashAsync(stream, cancellationToken).ConfigureAwait(false));
+
+            // Read large parts in bounded blocks, preserving short reads and cancellation.
+            const int blockSize = 256 * 1024;
+            var buffer = ArrayPool<byte>.Shared.Rent(blockSize);
+            try
+            {
+                while (true)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    int count = await stream.ReadAsync(buffer.AsMemory(0, blockSize), cancellationToken).ConfigureAwait(false);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (count == 0) break;
+                    algorithm.TransformBlock(buffer, 0, count, null, 0);
+                }
+                algorithm.TransformFinalBlock([], 0, 0);
+                return Convert.ToHexStringLower(algorithm.Hash!);
+            }
+            finally { ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
         }
     }
 

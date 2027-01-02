@@ -3,6 +3,8 @@ using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Reepax.Models;
+using Reepax.Services.Storage;
 using Reepax.Services.Verification;
 using Xunit;
 
@@ -16,11 +18,12 @@ public sealed partial class ProcessRecoveryTests : IDisposable
     private string Downloads => Path.Combine(_directory.FullName, "downloads");
 
     [Theory]
-    [InlineData(1)]
-    [InlineData(4)]
-    public async Task KilledDownload_ResumesItsDurableCheckpointInAFreshProcess(int connections)
+    [InlineData(1, 1)]
+    [InlineData(4, 8)]
+    [InlineData(4, 65)]
+    public async Task KilledDownload_ResumesItsDurableCheckpointInAFreshProcess(int connections, int sizeMiB)
     {
-        byte[] original = Data(connections == 1 ? 1024 * 1024 : 8 * 1024 * 1024, 73);
+        byte[] original = Data(sizeMiB * 1024 * 1024, 73);
         string final = Path.Combine(Downloads, "download.bin");
         File.WriteAllBytes(Path.Combine(_directory.FullName, "download.bin"), original);
         PrepareDestination();
@@ -56,6 +59,14 @@ public sealed partial class ProcessRecoveryTests : IDisposable
         }
         Assert.InRange(committed, 1, original.Length - 1);
         if (connections > 1) Assert.Equal(original.Length, new FileInfo(final + ".part").Length);
+        var partial = new DownloadItem { SaveFilePath = final, TotalBytes = original.Length };
+        Assert.True(DownloadPersistenceService.RestorePartialFileProgress(partial));
+        Assert.Equal(committed, partial.DownloadedBytes);
+        if (File.GetAttributes(final + ".part").HasFlag(FileAttributes.SparseFile))
+        {
+            Assert.Equal(65, sizeMiB);
+            Assert.Null(partial.PartFileLength);
+        }
         int previousRequests = source.Ranges.Count;
         string expectedHash = Convert.ToHexString(SHA256.HashData(original));
         for (int recovery = 0; recovery < 2; recovery++)
@@ -69,6 +80,7 @@ public sealed partial class ProcessRecoveryTests : IDisposable
             Assert.Equal(recovery == 0 ? committed : original.Length, state.ResumedFrom);
             Assert.Equal(expectedHash, state.Checksum, ignoreCase: true);
             Assert.Equal(original, File.ReadAllBytes(final));
+            Assert.False(File.GetAttributes(final).HasFlag(FileAttributes.SparseFile));
             Assert.False(File.Exists(final + ".part"));
             Assert.False(File.Exists(final + ".part.segments"));
             AssertUnaffected();

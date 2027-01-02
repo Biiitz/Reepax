@@ -630,6 +630,8 @@ public static class Strings_en
         ["DownloadFailure_HttpStatus"] = "Download request failed (HTTP {0}).",
         ["DownloadFailure_Network"] = "The download connection failed. Check your connection and try again.",
         ["DownloadFailure_FileAccess"] = "The download file could not be accessed. Check permissions and close programs using it.",
+        ["DownloadFailure_DiskFull"] = "Not enough disk space. Free up space on the destination drive and resume the download.",
+        ["DownloadFailure_InvalidCheckpoint"] = "The checkpoint is missing or damaged. The partial file was preserved. Choose a different file name to start a new download.",
         ["DownloadFailure_MissingFile"] = "The downloaded file could not be found.",
         ["DownloadFailure_Unknown"] = "The download could not be completed. Try again or reopen the source page.",
         ["Status_RetryingAfterIntegrityError"] = "Retry ({0}/{1}): {2}",

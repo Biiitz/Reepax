@@ -11,7 +11,6 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Win32.SafeHandles;
 using Reepax.Models;
 using Reepax.Services.Storage;
 
@@ -215,37 +214,76 @@ public partial class DownloadEngine
         };
     }
 
-    private Task SaveCheckpointAsync(string path, SegmentFileState state, SafeFileHandle handle)
+    private bool NeedsNewPartial(DownloadItem item, string path, CancellationToken token)
     {
-        // Freeze the committed prefix before the next write. The caller owns the handle until this task ends.
-        var snapshot = SnapshotState(state);
-        return Task.Run(() => WriteCheckpoint(path, snapshot, handle, required: false));
+        if (!_activeDownloads.TryGetValue(item.Id, out var transfer) || transfer.Token != token || !transfer.NeedsNewPartial)
+            return false;
+        if (Path.Exists(path) || Path.Exists(path + ".segments")) throw RejectPartialCollision(item);
+        return true;
     }
 
-    private void SaveSegmentState(string path, SegmentFileState state, bool required = false, FileStream? dataFile = null)
+    private static DownloadDestinationExistsException RejectPartialCollision(DownloadItem item)
     {
+        // No identities are ours. Even after restart a retry must not delete or adopt these files.
+        item.RejectedFiles = new RejectedDownloadFiles { PartialCollision = true };
+        return new DownloadDestinationExistsException();
+    }
+
+    private FileStream CreatePartial(DownloadItem item, string path, FileStreamOptions options,
+        SegmentFileState? checkpoint, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (Path.Exists(path + ".segments")) throw RejectPartialCollision(item);
+        options.Mode = FileMode.CreateNew;
+        FileStream file;
+        try { file = new FileStream(path, options); }
+        catch (IOException) when (Path.Exists(path)) { throw RejectPartialCollision(item); }
         try
         {
-            var snapshot = SnapshotState(state);
-            dataFile?.Flush();
-            WriteCheckpoint(path, snapshot, dataFile?.SafeFileHandle, required);
+            if (checkpoint != null)
+                SaveSegmentState(path + ".segments", checkpoint, required: true, createNew: true);
+            if (_activeDownloads.TryGetValue(item.Id, out var transfer) && transfer.Token == token)
+                transfer.NeedsNewPartial = false;
+            return file;
         }
-        catch when (!required) { }
+        catch
+        {
+            using (file)
+            {
+                bool collision = Path.Exists(path + ".segments");
+                item.RejectedFiles = new RejectedDownloadFiles
+                {
+                    Data = RejectedDownloadFiles.ReadIdentity(file.SafeFileHandle), PartialCollision = collision
+                };
+                if (collision) throw new DownloadDestinationExistsException();
+            }
+            throw;
+        }
     }
 
-    private void WriteCheckpoint(string path, SegmentFileState snapshot, SafeFileHandle? handle, bool required)
+    private void SaveSegmentState(string path, SegmentFileState state, bool required = false, FileStream? dataFile = null,
+        bool createNew = false)
+    {
+        // A metadata replacement can be optional. Failing to persist the payload is never optional.
+        if (dataFile != null)
+        {
+            dataFile.Flush();
+            FlushDataToDisk(dataFile.SafeFileHandle);
+        }
+        WriteCheckpoint(path, SnapshotState(state), required, createNew);
+    }
+
+    private void WriteCheckpoint(string path, SegmentFileState snapshot, bool required, bool createNew = false)
     {
         string stagingPath = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            // Commit data before publishing the corresponding progress snapshot.
-            if (handle != null) RandomAccess.FlushToDisk(handle);
             using (var staging = new FileStream(stagingPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 JsonSerializer.Serialize(staging, snapshot);
                 staging.Flush(flushToDisk: true);
             }
-            if (File.Exists(path)) ReplaceCheckpointWithRetry(stagingPath, path);
+            if (!createNew && File.Exists(path)) ReplaceCheckpointWithRetry(stagingPath, path);
             else File.Move(stagingPath, path);
             CheckpointPublished?.Invoke(path);
         }

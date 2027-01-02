@@ -16,7 +16,6 @@ namespace Reepax.Services.Download;
 public partial class DownloadEngine
 {
     internal TimeSpan SequentialProgressInterval { get; init; } = TimeSpan.FromMilliseconds(300);
-    internal TimeSpan CheckpointInterval { get; init; } = TimeSpan.FromSeconds(2);
 
     internal async Task ExecuteSingleConnectionDownloadAsync(
         DownloadItem item,
@@ -24,6 +23,10 @@ public partial class DownloadEngine
         CancellationToken cancellationToken,
         byte[]? buffer = null)
         => await ExecuteSingleConnectionWithRetriesAsync(item, tempFilePath, cancellationToken, buffer, null);
+
+    // Batch small network reads into larger writes without changing the quota or the network buffer.
+    private static int SequentialFileBuffer(long size, int buffer) =>
+        size >= 100L * 1024 * 1024 ? 1024 * 1024 : buffer;
 
     private async Task ExecuteSingleConnectionCoreAsync(
         DownloadItem item, string tempFilePath, CancellationToken cancellationToken,
@@ -35,8 +38,9 @@ public partial class DownloadEngine
             throw new InvalidOperationException("Destination path is not defined.");
         }
 
+        bool fresh = NeedsNewPartial(item, tempFilePath, cancellationToken);
         long existingBytes = 0;
-        if (File.Exists(tempFilePath))
+        if (!fresh && File.Exists(tempFilePath))
         {
             existingBytes = new FileInfo(tempFilePath).Length;
         }
@@ -63,7 +67,8 @@ public partial class DownloadEngine
         bool completeCandidate = mayFinalizeFromDisk && existingBytes == expectedTotal;
         using var prefix = checkpoint != null && existingBytes > 0
             ? new FileStream(tempFilePath, FileMode.Open, completeCandidate ? FileAccess.Read : FileAccess.ReadWrite,
-                FileShare.Read, DetermineBufferSize(expectedTotal), FileOptions.Asynchronous | FileOptions.SequentialScan)
+                FileShare.Read, SequentialFileBuffer(expectedTotal, DetermineBufferSize(expectedTotal)),
+                FileOptions.Asynchronous | FileOptions.SequentialScan)
             : null;
         if (prefix != null)
         {
@@ -92,10 +97,10 @@ public partial class DownloadEngine
             ApplyRangeValidator(request, checkpoint);
         }
 
-        using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        using var response = await SendForHeadersAsync(request, cancellationToken);
 
         if (existingBytes > 0 &&
-            (HasEncodedContent(response) || (checkpoint != null &&
+            ((response.IsSuccessStatusCode && HasEncodedContent(response)) || (checkpoint != null &&
                 (response.StatusCode == HttpStatusCode.PreconditionFailed ||
                  (response.StatusCode == HttpStatusCode.PartialContent && !MatchesRepresentation(response, checkpoint, item))))))
         {
@@ -169,6 +174,7 @@ public partial class DownloadEngine
             throw new InvalidDataException("The partial response does not establish the total file size.");
 
         // Try extracting Content-Disposition filename with sanitization & fallback
+        requireNewPartial |= NeedsNewPartial(item, tempFilePath, cancellationToken);
         string? extractedFileName = ExtractContentDispositionFileName(response);
 
         if (!item.IsCustomName && !string.IsNullOrWhiteSpace(extractedFileName) && !string.Equals(item.FileName, extractedFileName, StringComparison.OrdinalIgnoreCase))
@@ -195,6 +201,9 @@ public partial class DownloadEngine
         UiState(item).Clear(cancellationToken);
 
         int bufferSize = DetermineBufferSize(totalBytes);
+        // A single stream can use the regular transfer block even for a small file.
+        if (browserPause == null && totalBytes >= 1024 * 1024)
+            bufferSize = Math.Max(bufferSize, 256 * 1024);
         byte[] rentedBuffer = buffer ?? ArrayPool<byte>.Shared.Rent(bufferSize);
 
         try
@@ -216,7 +225,7 @@ public partial class DownloadEngine
                     checkpoint.SourceKey = sourceKey ?? GetSourceKey(item);
                     if (entityTag != null)
                         checkpoint.ResponseSourceKey = GetResponseSourceKey(response, checkpoint.SourceKey);
-                    SaveSegmentState(checkpointPath, checkpoint, required: true);
+                    if (!requireNewPartial) SaveSegmentState(checkpointPath, checkpoint, required: true);
                 }
             }
 
@@ -244,19 +253,21 @@ public partial class DownloadEngine
             }
             var fileStreamOptions = new FileStreamOptions
             {
-                Mode = requireNewPartial ? FileMode.CreateNew : initialDownloadedBytes > 0 ? FileMode.Open : FileMode.Create,
+                Mode = initialDownloadedBytes > 0 ? FileMode.Open : FileMode.Create,
                 Access = FileAccess.ReadWrite,
                 Share = browserPause == null ? FileShare.Read : FileShare.Read | FileShare.Delete,
-                BufferSize = bufferSize,
+                BufferSize = SequentialFileBuffer(totalBytes, bufferSize),
                 Options = FileOptions.Asynchronous | FileOptions.SequentialScan
             };
-            using var fileStream = verifiedPrefix ?? new FileStream(tempFilePath, fileStreamOptions);
+            using var fileStream = verifiedPrefix ?? (requireNewPartial
+                ? CreatePartial(item, tempFilePath, fileStreamOptions, checkpoint, cancellationToken)
+                : new FileStream(tempFilePath, fileStreamOptions));
             if (fileStream.Length < initialDownloadedBytes)
                 throw new IOException("Partial file was shortened before resuming.");
             fileStream.SetLength(initialDownloadedBytes);
             item.PartFileLength = null;
             fileStream.Position = initialDownloadedBytes;
-            if (checkpoint == null && File.Exists(checkpointPath)) File.Delete(checkpointPath);
+            if (!requireNewPartial && checkpoint == null && File.Exists(checkpointPath)) File.Delete(checkpointPath);
 
             using var transferIntegrity = verifiedPrefix != null
                 ? checkpoint!.Segments[0].Integrity!
@@ -273,7 +284,7 @@ public partial class DownloadEngine
             long currentDownloaded = initialDownloadedBytes;
             bool responseComplete = false;
             long lastCheckpoint = Stopwatch.GetTimestamp();
-            Task pendingSave = Task.CompletedTask;
+            var writeback = new TransferWriteback(this, fileStream.SafeFileHandle, totalBytes - initialDownloadedBytes);
             var progress = new SequentialProgress(UiState(item), cancellationToken, initialDownloadedBytes,
                 totalBytes, SequentialProgressInterval);
 
@@ -282,8 +293,10 @@ public partial class DownloadEngine
                 if (browserPause == null) return;
                 bool wasPaused = browserPause.IsPaused;
                 string previousPath = tempFilePath;
-                await browserPause.WaitAsync(cancellationToken, () =>
+                await browserPause.WaitAsync(cancellationToken, async () =>
                 {
+                    // Acknowledging a pause permits moving the partial file and its sidecar.
+                    await writeback.Pending;
                     item.RecordSessionDuration();
                     item.UpdateProgress(currentDownloaded, totalBytes, 0);
                     if (checkpoint != null)
@@ -306,23 +319,23 @@ public partial class DownloadEngine
             // Dedicated throttler for "Paused" trickle mode (500 KB/s per download)
             var trickleThrottler = new BandwidthThrottler { MaxBytesPerSecond = 500 * 1024 };
 
-            try
+            async Task CopyBodyAsync(Stream input, long? responseEnd)
             {
                 int effectiveReadSize = buffer != null ? buffer.Length : bufferSize;
                 while (true)
                 {
-                    await WaitForResumeAsync();
-                    int bytesRead = await ReadWithLimitAsync(item, contentStream, rentedBuffer.AsMemory(0, effectiveReadSize),
+                    if (browserPause != null) await WaitForResumeAsync();
+                    int bytesRead = await ReadWithLimitAsync(item, input, rentedBuffer.AsMemory(0, effectiveReadSize),
                         trickleThrottler, 1, cancellationToken);
 
-                    await WaitForResumeAsync();
+                    if (browserPause != null) await WaitForResumeAsync();
                     if (bytesRead <= 0)
                     {
                         break;
                     }
                     if (!cancellationToken.IsCancellationRequested && item.Status == DownloadStatus.Downloading)
                         item.StartDownloadSession();
-                    if (expectedEnd is long end && bytesRead > end - currentDownloaded)
+                    if (responseEnd is long end && bytesRead > end - currentDownloaded)
                         throw new InvalidDataException("Server sent more bytes than the declared file size.");
 
                     await fileStream.WriteAsync(rentedBuffer.AsMemory(0, bytesRead), cancellationToken);
@@ -331,52 +344,65 @@ public partial class DownloadEngine
                     long now = Stopwatch.GetTimestamp();
                     progress.Advance(currentDownloaded, now);
 
-                    if (checkpoint != null && pendingSave.IsCompleted && Stopwatch.GetElapsedTime(lastCheckpoint, now) >= CheckpointInterval)
+                    if (checkpoint != null && Stopwatch.GetElapsedTime(lastCheckpoint, now) >= CheckpointInterval &&
+                        !writeback.CheckpointPending)
                     {
                         checkpoint.Segments[0].Done = currentDownloaded;
-                        if (browserPause == null)
-                        {
-                            await fileStream.FlushAsync(cancellationToken);
-                            pendingSave = SaveCheckpointAsync(checkpointPath, checkpoint, fileStream.SafeFileHandle);
-                        }
-                        else
-                        {
-                            // Browser transfers may move while paused. Finish saving before acknowledging a pause.
-                            SaveSegmentState(checkpointPath, checkpoint, dataFile: fileStream);
-                        }
-                        lastCheckpoint = now;
+                        await fileStream.FlushAsync(cancellationToken);
+                        if (writeback.TryCheckpoint(checkpointPath, checkpoint)) lastCheckpoint = now;
                     }
+                    else writeback.Written(bytesRead);
+                }
+                if (responseEnd is long expected && currentDownloaded != expected)
+                    throw new IOException($"Download was interrupted: Only {currentDownloaded} of {expected} bytes were transferred.");
+            }
+
+            try
+            {
+                await CopyBodyAsync(contentStream, expectedEnd);
+
+                // A server can cap an open-ended range. Continue only after a clean EOF,
+                // keeping the verified prefix locked and hashing each byte just once.
+                while (initialDownloadedBytes > 0 && currentDownloaded < totalBytes && contentRange != null &&
+                       browserPause == null && CanCombineResponses(item, checkpoint?.EntityTag))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    using var next = await RequestRangeAsync(item, checkpoint, currentDownloaded, null, cancellationToken);
+                    if (next.StatusCode is HttpStatusCode.OK or HttpStatusCode.PreconditionFailed or HttpStatusCode.RequestedRangeNotSatisfiable)
+                        throw new RepresentationChangedException();
+                    next.EnsureSuccessStatusCode();
+                    if (next.StatusCode != HttpStatusCode.PartialContent || HasEncodedContent(next))
+                        throw new InvalidDataException("Expected an unencoded byte range.");
+                    if (checkpoint != null && !MatchesRepresentation(next, checkpoint, item))
+                        throw new RepresentationChangedException();
+                    var range = ValidateContentRange(next, currentDownloaded, totalBytes);
+                    ApplyResponseDigest(next, item);
+                    using var input = new NetworkReadTimeoutStream(await next.Content.ReadAsStreamAsync(cancellationToken),
+                        NetworkReadTimeout, cancellationToken);
+                    await CopyBodyAsync(input, checked(range.To!.Value + 1));
                 }
 
-                await progress.StopAsync();
-                await pendingSave;
-                await fileStream.FlushAsync(cancellationToken);
-                fileStream.Flush(flushToDisk: true);
-                if (fileStream.Length != currentDownloaded) throw new InvalidDataException("Downloaded file length changed.");
-                transferIntegrity.VerifyFile(fileStream.SafeFileHandle, 0, cancellationToken);
-                if (expectedEnd is long endOfResponse && currentDownloaded != endOfResponse)
-                    throw new IOException($"Download was interrupted: Only {currentDownloaded} of {endOfResponse} bytes were transferred.");
                 if (totalBytes > 0 && currentDownloaded != totalBytes)
                     throw new IOException($"Download was interrupted: Only {currentDownloaded} of {totalBytes} bytes were transferred.");
+                await progress.StopAsync();
+                EndPayload(item, cancellationToken);
+                await writeback.Pending;
+                await transferIntegrity.FlushAndVerifyAsync(fileStream, currentDownloaded, cancellationToken);
+                if (!requireNewPartial) SegmentAllocation.Finish(fileStream.SafeFileHandle, currentDownloaded);
                 responseComplete = true;
             }
             finally
             {
                 await progress.StopAsync();
-                await pendingSave;
                 if (browserPause != null && !string.IsNullOrWhiteSpace(item.SaveFilePath))
                 {
                     finalFilePath = item.SaveFilePath;
                     tempFilePath = finalFilePath + ".part";
                     checkpointPath = tempFilePath + ".segments";
                 }
-                if (checkpoint != null)
-                {
-                    if (browserPause != null && !RejectedDownloadFiles.MatchesOpenFile(tempFilePath, fileStream.SafeFileHandle))
-                        throw new IOException("The partial download no longer belongs to this transfer.");
-                    checkpoint.Segments[0].Done = currentDownloaded;
-                    if (!responseComplete) SaveSegmentState(checkpointPath, checkpoint, dataFile: fileStream);
-                }
+                if (checkpoint != null) checkpoint.Segments[0].Done = currentDownloaded;
+                await writeback.FinishAsync(item, tempFilePath, fileStream, checkpoint,
+                    checkOwnership: browserPause != null, verified: responseComplete);
                 try { await fileStream.FlushAsync(); } catch { }
                 try { fileStream.Close(); } catch { }
                 item.DownloadedBytes = currentDownloaded;

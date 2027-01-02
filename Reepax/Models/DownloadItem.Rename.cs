@@ -65,7 +65,7 @@ public partial class DownloadItem
             string to = target + suffix;
             if ((!caseOnly && Path.Exists(to)) || Directory.Exists(from))
                 return false;
-            if (File.Exists(from)) moves.Add((from, to));
+            if (RejectedFiles?.PartialCollision != true && File.Exists(from)) moves.Add((from, to));
         }
 
         if (moves.Count > 0 && QueueManager.IsInitialized &&

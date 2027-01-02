@@ -128,6 +128,17 @@ public static class HttpUserAgentService
     /// </summary>
     public static HttpClient CreateHttpClient(TimeSpan? timeout = null, HttpContentType contentType = HttpContentType.Html,
         bool automaticDecompression = true, bool scopedCookies = false, int? maxResponseDrainSize = null)
+        => CreateClient(CreateHandler(automaticDecompression, scopedCookies, maxResponseDrainSize),
+            timeout ?? TimeSpan.FromSeconds(30), contentType, disposeHandler: true);
+
+    // Probes and transfers can reuse the same connection. Cookies stay scoped to each request's item.
+    private static readonly Lazy<HttpMessageHandler> FileTransport = new(() =>
+        CreateHandler(automaticDecompression: false, scopedCookies: true, maxResponseDrainSize: 0));
+
+    internal static HttpClient CreateFileClient(TimeSpan timeout)
+        => CreateClient(FileTransport.Value, timeout, HttpContentType.BinaryOrAny, disposeHandler: false);
+
+    private static HttpMessageHandler CreateHandler(bool automaticDecompression, bool scopedCookies, int? maxResponseDrainSize)
     {
         var handler = new SocketsHttpHandler
         {
@@ -146,11 +157,12 @@ public static class HttpUserAgentService
         if (maxResponseDrainSize.HasValue)
             handler.MaxResponseDrainSize = maxResponseDrainSize.Value;
 
-        var client = new HttpClient(scopedCookies ? new CookieRedirectHandler(handler) : handler)
-        {
-            Timeout = timeout ?? TimeSpan.FromSeconds(30)
-        };
+        return scopedCookies ? new CookieRedirectHandler(handler) : handler;
+    }
 
+    private static HttpClient CreateClient(HttpMessageHandler handler, TimeSpan timeout, HttpContentType contentType, bool disposeHandler)
+    {
+        var client = new HttpClient(handler, disposeHandler) { Timeout = timeout };
         ApplyDefaultBrowserHeaders(client.DefaultRequestHeaders, null, contentType);
         return client;
     }
