@@ -5,6 +5,7 @@ using System.Net.Http.Headers;
 using Reepax.Models;
 using Reepax.Services.Download;
 using Reepax.Services.Storage;
+using Reepax.Services.Verification;
 using Reepax.ViewModels;
 using Xunit;
 
@@ -378,6 +379,102 @@ public sealed class DownloadCollisionActionTests : IDisposable
         Assert.Equal(_foreign, File.ReadAllBytes(path));
         Assert.Equal(_data, File.ReadAllBytes(path + ".saved"));
         Assert.Equal(checkpoint, File.ReadAllBytes(path + ".segments"));
+    }
+
+    private async Task RejectPublishedFileAsync()
+    {
+        File.WriteAllBytes(Target, _data);
+        Item.RetryCount = SettingsService.Instance.Settings.MaxAutoRetryOnCorruption;
+        Item.PendingVerification = new(RejectedDownloadFiles.CaptureIdentity(Target), Item.RetryCount);
+        Item.Status = DownloadStatus.Completed;
+        var queue = new QueueManager(false, (_, _) =>
+            Task.FromResult(ChecksumVerificationResult.Failure("Invalid data")));
+        await queue.HandleDownloadCompleted(Item, isNewTransfer: false).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(DownloadStatus.Failed, Item.Status);
+        Assert.Null(Item.PendingVerification);
+        var rejected = Assert.IsType<RejectedDownloadFiles>(Item.RejectedFiles);
+        Assert.True(rejected.Published);
+        Assert.Equal(RejectedDownloadFiles.CaptureIdentity(Target), rejected.Data);
+    }
+
+    public static IEnumerable<object[]> RejectedFileActions()
+    {
+        foreach (string action in new[] { "rename", "move", "delete", "recycle" })
+        foreach (bool replace in new[] { false, true })
+        foreach (bool reload in new[] { false, true })
+            yield return [action, replace, reload];
+    }
+
+    [Theory]
+    [MemberData(nameof(RejectedFileActions))]
+    public async Task RejectedPublishedFile_OnlyActsOnTheOriginal(string action, bool replace, bool reload)
+    {
+        await RejectPublishedFileAsync();
+        string retained = Path.Combine(_root.FullName, "retained.bin");
+        if (replace)
+        {
+            File.Move(Target, retained);
+            File.WriteAllBytes(Target, _foreign);
+            File.SetLastWriteTimeUtc(Target, File.GetLastWriteTimeUtc(retained));
+        }
+        var originalIdentity = RejectedDownloadFiles.CaptureIdentity(Target);
+        if (reload) Reload();
+        Assert.True(Item.RejectedFiles?.Published);
+        string bin = Path.Combine(_root.FullName, "recycled.bin");
+        if (action is "rename" or "move")
+        {
+            if (action == "rename") Assert.True(Item.Rename("alternate.bin"));
+            else Assert.True(await _model.ChangeDownloadPathsAsync([_package], Path.Combine(_root.FullName, "Moved")));
+            Assert.NotEqual(_original, Target);
+            Assert.Equal(!replace, File.Exists(Target));
+            if (!replace) Assert.Equal(_data, File.ReadAllBytes(Target));
+        }
+        else
+        {
+            var item = Item;
+            _model.CleanupConfirmationOverride = _ => (true, true, action == "recycle");
+            _model.RecyclePaths = paths => File.Move(Assert.Single(paths), bin);
+            if (action == "delete") await _model.RemoveItem(item);
+            else await _model.RemovePackage(_package);
+            Assert.DoesNotContain(_model.Packages, p => p.Items.Contains(item));
+            Assert.Equal(!replace && action == "recycle", File.Exists(bin));
+            if (File.Exists(bin)) Assert.Equal(_data, File.ReadAllBytes(bin));
+        }
+        Assert.Equal(replace, File.Exists(_original));
+        if (replace)
+        {
+            Assert.Equal(originalIdentity, RejectedDownloadFiles.CaptureIdentity(_original));
+            Assert.Equal(_foreign, File.ReadAllBytes(_original));
+            Assert.Equal(_data, File.ReadAllBytes(retained));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RejectedPublishedFile_RechecksIdentityAfterCleanupScan(bool recycle)
+    {
+        await RejectPublishedFileAsync();
+        int calls = 0;
+        _model.CleanupConfirmationOverride = _ => (true, true, recycle);
+        _model.RecyclePaths = paths => File.Move(Assert.Single(paths), _original + ".recycled");
+        _model.DiskCleanupRunner = action =>
+        {
+            if (++calls == 3)
+            {
+                File.Move(_original, _original + ".saved");
+                File.WriteAllBytes(_original, _foreign);
+            }
+            action();
+            return Task.CompletedTask;
+        };
+        await _model.RemovePackage(_package);
+        Assert.Equal(3, calls);
+        Assert.Equal(Reepax.Services.Localization.Loc.Get("Status_CleanupChanged"), _model.StatusSummary);
+        Assert.Contains(_package, _model.Packages);
+        Assert.Equal(_foreign, File.ReadAllBytes(_original));
+        Assert.Equal(_data, File.ReadAllBytes(_original + ".saved"));
+        Assert.False(File.Exists(_original + ".recycled"));
     }
 
     public void Dispose()

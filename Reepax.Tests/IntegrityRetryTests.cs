@@ -8,6 +8,7 @@ using Reepax.Services.Download;
 using Reepax.Services.Localization;
 using Reepax.Services.Storage;
 using Reepax.Services.Verification;
+using Reepax.ViewModels;
 using Xunit;
 
 namespace Reepax.Tests;
@@ -627,32 +628,122 @@ public sealed class IntegrityRetryTests : IDisposable
     public async Task ManualRetry_AfterVerifiedCopyMoveOnlyResetsTheOriginalRejectedFiles(bool published, bool replaced)
     {
         var (queue, item) = RejectedItem(published);
-        if (replaced)
-        {
-            string data = item.SaveFilePath + (published ? "" : ".part");
-            File.Move(data, data + ".retained");
-            File.WriteAllText(data, "unrelated data");
-        }
         var package = new DownloadPackage { Name = "Sample", SaveDirectory = _root, IsCustomName = true, AutoPar2Repair = false };
         package.Items.Add(item);
         string destination = Path.Combine(_root, "destination");
         var plan = Assert.Single(PackageDirectoryMoveService.Prepare(new[] { package }, new[] { package }, destination));
         Assert.True(await new PackageDirectoryMoveService(allowHardLinks: false).ExecuteAsync(plan));
-        package.SaveDirectory = plan.Target;
-        item.SaveFilePath = plan.ItemPaths[item];
+        plan.ApplyPaths();
+        string data = item.SaveFilePath + (published ? "" : ".part");
+        Assert.Equal("rejected data", File.ReadAllText(data));
+        Assert.Equal(RejectedDownloadFiles.CaptureIdentity(data), item.RejectedFiles?.Data);
+        if (replaced)
+        {
+            File.Move(data, data + ".retained");
+            File.WriteAllText(data, "unrelated data");
+        }
         queue.RetryItem(item);
         Assert.Equal(replaced ? DownloadStatus.Failed : DownloadStatus.Queued, item.Status);
         if (replaced)
         {
             Assert.NotNull(item.RejectedFiles);
-            Assert.Equal("unrelated data", File.ReadAllText(item.SaveFilePath + (published ? "" : ".part")));
+            Assert.True(item.FailureDetails?.RetryBlocked);
+            Assert.Equal("unrelated data", File.ReadAllText(data));
+            Assert.Equal("rejected data", File.ReadAllText(data + ".retained"));
         }
         else
         {
             Assert.Null(item.RejectedFiles);
-            Assert.False(File.Exists(item.SaveFilePath + (published ? "" : ".part")));
+            Assert.False(File.Exists(data));
         }
         queue.StopQueue();
+    }
+
+    [Theory]
+    [InlineData("", false)]
+    [InlineData("", true)]
+    [InlineData(".part", false)]
+    [InlineData(".part", true)]
+    [InlineData(".part.segments", false)]
+    [InlineData(".part.segments", true)]
+    public async Task VerifiedCopyMove_LeavesReplacedRejectedFileAtSource(string suffix, bool restart)
+    {
+        bool published = suffix == "";
+        var (queue, item) = RejectedItem(published);
+        if (!published && restart) PartialDownloadFixture.Bind(item);
+        var package = new DownloadPackage { Name = "Sample", SaveDirectory = _root, IsCustomName = true, AutoPar2Repair = false };
+        string sibling = Path.Combine(_root, "other.bin");
+        File.WriteAllText(sibling, "sibling");
+        package.AddItems([item, new DownloadItem { FileName = "other.bin", SaveFilePath = sibling, Status = DownloadStatus.Completed }]);
+        string original = item.SaveFilePath + suffix;
+        var retained = original + ".retained";
+        File.Move(original, retained);
+        byte[] rejected = File.ReadAllBytes(retained);
+        byte[] foreign = rejected.Select(b => (byte)(b ^ 1)).ToArray();
+        File.WriteAllBytes(original, foreign);
+        File.SetLastWriteTimeUtc(original, File.GetLastWriteTimeUtc(retained));
+        var replacement = RejectedDownloadFiles.CaptureIdentity(original);
+        Assert.NotNull(replacement);
+        if (restart)
+        {
+            using var storage = new DownloadPersistenceService(Path.Combine(_root, "queue.json"));
+            storage.SaveDownloads([package], sync: true);
+            package = Assert.Single(storage.LoadDownloads());
+            item = package.Items.Single(file => file.Id == item.Id);
+        }
+
+        queue.RetryItem(item);
+        Assert.Equal(DownloadStatus.Failed, item.Status);
+        Assert.NotNull(item.RejectedFiles);
+        Assert.True(item.FailureDetails?.RetryBlocked);
+        Assert.Equal(foreign, File.ReadAllBytes(original));
+
+        string destination = Path.Combine(_root, "destination");
+        var plan = Assert.Single(PackageDirectoryMoveService.Prepare([package], [package], destination));
+        Assert.True(await new PackageDirectoryMoveService(allowHardLinks: false).ExecuteAsync(plan));
+        plan.ApplyPaths();
+        Assert.Equal("sibling", File.ReadAllText(Path.Combine(plan.Target, "other.bin")));
+        Assert.False(File.Exists(sibling));
+        Assert.NotEqual(original, item.SaveFilePath + suffix);
+        Assert.True(File.Exists(original));
+        Assert.Equal(replacement, RejectedDownloadFiles.CaptureIdentity(original));
+        Assert.Equal(foreign, File.ReadAllBytes(original));
+        Assert.False(File.Exists(item.SaveFilePath + suffix));
+        Assert.Equal(rejected, File.ReadAllBytes(retained));
+        if (!published)
+        {
+            string other = suffix == ".part" ? ".part.segments" : ".part";
+            Assert.Equal(other == ".part" ? "rejected data" : "checkpoint data", File.ReadAllText(item.SaveFilePath + other));
+        }
+
+        queue.RetryItem(item);
+        Assert.Equal(DownloadStatus.Queued, item.Status);
+        Assert.Null(item.RejectedFiles);
+        Assert.Equal(foreign, File.ReadAllBytes(original));
+        Assert.Equal(rejected, File.ReadAllBytes(retained));
+        Assert.False(File.Exists(item.SaveFilePath + ".part"));
+        Assert.False(File.Exists(item.SaveFilePath + ".part.segments"));
+        queue.StopQueue();
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(".part")]
+    [InlineData(".part.segments")]
+    public void RejectedFileCleanup_PreservesInPlaceChangesAndUnclaimedFiles(string suffix)
+    {
+        bool published = suffix == "";
+        var (_, item) = RejectedItem(published);
+        if (!published) PartialDownloadFixture.Bind(item);
+        string unclaimed = item.SaveFilePath + (published ? ".part" : "");
+        File.WriteAllText(unclaimed, "unrelated");
+        string changed = item.SaveFilePath + suffix;
+        File.AppendAllText(changed, " changed");
+        string expected = suffix == ".part.segments" ? "checkpoint data changed" : "rejected data changed";
+        MainViewModel.DeleteItemFilesFromDisk(item);
+        Assert.Equal(expected, File.ReadAllText(changed));
+        Assert.Equal("unrelated", File.ReadAllText(unclaimed));
+        if (!published) Assert.False(File.Exists(item.SaveFilePath + (suffix == ".part" ? ".part.segments" : ".part")));
     }
 
     private (QueueManager Queue, DownloadItem Item) RejectedItem(bool published)

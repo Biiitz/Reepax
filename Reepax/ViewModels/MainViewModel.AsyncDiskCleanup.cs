@@ -517,7 +517,7 @@ public partial class MainViewModel
             foreach (var item in package.ItemsSnapshot)
             {
                 if (!_packageIds.Contains(package.Id) && !_itemIds.Contains(item.Id)) continue;
-                if (item.PartialFiles == null && item.PendingVerification == null) continue;
+                if (item.PartialFiles == null && item.PendingVerification == null && item.RejectedFiles == null) continue;
                 string? target = GetItemCandidatePaths(item, package.SaveDirectory).FirstOrDefault();
                 if (target == null) continue;
                 foreach (string path in PackageImportTargets.ReservedPaths(target))

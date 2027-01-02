@@ -77,6 +77,18 @@ public partial class DownloadItem
             identity = RejectedDownloadFiles.CaptureIdentity(path, requireSingleLink: true);
             return identity == pending.FileIdentity;
         }
+        if (RejectedFiles is { PartialCollision: false } rejected)
+        {
+            var expected = (rejected.Published, suffix) switch
+            {
+                (true, "") or (false, ".part") => rejected.Data,
+                (false, ".part.segments") => rejected.Checkpoint,
+                _ => null
+            };
+            if (expected == null) return false;
+            identity = RejectedDownloadFiles.CaptureIdentity(path, requireSingleLink: true);
+            if (identity != expected) return false;
+        }
         if (PartialFiles is { } files)
         {
             var expected = suffix switch
@@ -86,7 +98,7 @@ public partial class DownloadItem
                 _ => null
             };
             if (files.ItemId != Id || expected == null) return false;
-            identity = RejectedDownloadFiles.CaptureIdentity(path, requireSingleLink: true);
+            identity ??= RejectedDownloadFiles.CaptureIdentity(path, requireSingleLink: true);
             return PartialFileId.From(identity) == expected;
         }
         return RejectedFiles?.PartialCollision != true;
