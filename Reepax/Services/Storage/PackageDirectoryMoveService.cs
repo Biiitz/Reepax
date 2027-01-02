@@ -124,8 +124,9 @@ internal sealed class PackageDirectoryMoveService
             foreach (var path in PackageImportTargets.ReservedPaths(original))
             {
                 if (!itemSources.Add(path)) throw new IOException("Download source paths overlap.");
-                if (File.Exists(path))
-                    AddFile(path, relative + path[original.Length..]);
+                string suffix = path[original.Length..];
+                if (File.Exists(path) && item.CanManageDownloadFile(path, suffix, out var identity))
+                    AddFile(path, relative + suffix, verified: identity);
             }
         }
 
@@ -172,12 +173,13 @@ internal sealed class PackageDirectoryMoveService
         return new Plan(package, source, target, cleanSource, itemPaths, extraction, files.Values.ToArray(),
             directories.ToArray(), outputs, useEmptyDestination);
 
-        void AddFile(string path, string relative, ExtractedPackageFile? output = null)
+        void AddFile(string path, string relative, ExtractedPackageFile? output = null,
+            RejectedDownloadFiles.Identity? verified = null)
         {
             EnsurePlainPath(path);
             if (otherFiles.Contains(path))
                 throw new IOException("A source file is shared by another package.");
-            var identity = RejectedDownloadFiles.CaptureIdentity(path)
+            var identity = verified ?? RejectedDownloadFiles.CaptureIdentity(path)
                 ?? throw new IOException("The source file could not be identified.");
             if (output != null && (identity.Length != (ulong)output.Length ||
                 DateTime.FromFileTimeUtc(identity.Written).Ticks != output.LastWriteTicks))

@@ -59,6 +59,8 @@ public partial class DownloadPackage
                 Id = item.Id,
                 FileName = item.FileName,
                 SaveFilePath = item.SaveFilePath,
+                PartialFiles = item.PartialFiles,
+                PendingVerification = item.PendingVerification,
                 RejectedFiles = item.RejectedFiles
             });
         }

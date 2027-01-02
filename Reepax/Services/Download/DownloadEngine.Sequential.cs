@@ -451,8 +451,22 @@ public partial class DownloadEngine
             }
 
             if (browserPause != null) await browserPause.WaitAsync(cancellationToken);
-            // Download completed, atomically rename temp file to final destination
-            await FinalizeCompletedPartFileAsync(item, tempFilePath, finalFilePath, currentDownloaded, totalBytes, cancellationToken, browserPause);
+            try
+            {
+                await FinalizeCompletedPartFileAsync(item, tempFilePath, finalFilePath, currentDownloaded, totalBytes, cancellationToken, browserPause);
+            }
+            catch (DownloadDestinationExistsException) when (checkpoint == null && currentDownloaded > 0 &&
+                item.PartialFiles?.Matches(item, tempFilePath) == true)
+            {
+                // Decoded bytes cannot resume by range, but a verified complete response can be published locally.
+                var complete = CreateSegments(currentDownloaded, 1);
+                complete.IsSequential = true;
+                complete.ResponseCompleted = true;
+                complete.SourceKey = sourceKey ?? GetSourceKey(item);
+                complete.Segments[0].Integrity = transferIntegrity;
+                SaveSegmentState(item, checkpointPath, complete, createNew: true);
+                throw;
+            }
         }
         finally
         {

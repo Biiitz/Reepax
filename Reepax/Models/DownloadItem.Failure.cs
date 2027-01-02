@@ -2,7 +2,17 @@ namespace Reepax.Models;
 
 public partial class DownloadItem
 {
-    public DownloadFailure? FailureDetails { get; set; }
+    public DownloadFailure? FailureDetails
+    {
+        get;
+        set
+        {
+            // A retry can clear the message before it acquires a new file.
+            if (value?.Kind == DownloadFailureKind.DestinationExists && PendingVerification == null)
+                PartialFiles ??= new(Id, null, null);
+            field = value;
+        }
+    }
 
     internal void SetDownloadFailure(DownloadFailure failure)
     {

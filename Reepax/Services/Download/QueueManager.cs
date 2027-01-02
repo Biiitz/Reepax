@@ -815,7 +815,7 @@ public partial class QueueManager
                     item.Referer = referer;
                     if (!item.IsCustomName && !string.IsNullOrWhiteSpace(suggestedFileName) && !suggestedFileName.Equals("download", StringComparison.OrdinalIgnoreCase))
                     {
-                        item.Rename(suggestedFileName, isUserAction: false);
+                        item.RenameBeforeDownload(suggestedFileName);
                         var pkg = Packages.FirstOrDefault(p => p.Id == item.PackageId || p.Items.Contains(item));
                         if (pkg != null && !pkg.IsCustomName)
                             Extractor.LinkMetadataResolverService.TryUpdatePackageNameUnderLease(pkg);
@@ -1478,6 +1478,7 @@ public partial class QueueManager
             {
                 var path = filePath ?? item.SaveFilePath;
                 item.PendingVerification = PendingDownloadVerification.Capture(path, item);
+                item.PartialFiles = null;
                 long? received = finalProgress?.Received;
                 if (received == null)
                 {

@@ -142,8 +142,7 @@ public partial class MainViewModel
     }
 
     public static List<string> GetItemFilesOnDisk(DownloadItem item, string? fallbackDir = null)
-        => item.RejectedFiles?.PartialCollision == true
-            ? [] : GetItemCandidatePaths(item, fallbackDir).Where(File.Exists).ToList();
+        => GetItemCandidatePaths(item, fallbackDir, ownedOnly: true).Where(File.Exists).ToList();
 
     private static IEnumerable<string> GetPackageCleanupDirectories(DownloadPackage package,
         IEnumerable<DownloadPackage> allPackages, IReadOnlyCollection<string> files)

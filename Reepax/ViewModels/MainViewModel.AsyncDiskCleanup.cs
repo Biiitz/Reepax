@@ -217,13 +217,24 @@ public partial class MainViewModel
                         {
                             if (recoveredPathsConfirmed)
                                 current.ConfirmRecoveredPaths();
+                            bool changed = false;
                             await DiskCleanupRunner(() =>
                             {
+                                if (!current.StillOwnsDownloadFiles())
+                                {
+                                    changed = true;
+                                    return;
+                                }
                                 if (moveToRecycleBin)
                                     current.Recycle(RecyclePaths);
                                 else
                                     current.Delete();
                             });
+                            if (changed)
+                            {
+                                StatusSummary = Loc.Get("Status_CleanupChanged");
+                                return;
+                            }
                             ApplyHealedPaths(current, affectedPackages);
                             RemoveSelectionFromUi(selectedPackages, selectedItems);
                             removed = true;
@@ -498,6 +509,21 @@ public partial class MainViewModel
             }
             HasEmptyPackageDirectory = Files.Count == 0 && Directories.Any(IsEmptyCleanupDirectory);
             Size = GetTotalFilesSizeOnDisk(Files);
+        }
+
+        internal bool StillOwnsDownloadFiles()
+        {
+            foreach (var package in Packages)
+            foreach (var item in package.ItemsSnapshot)
+            {
+                if (!_packageIds.Contains(package.Id) && !_itemIds.Contains(item.Id)) continue;
+                if (item.PartialFiles == null && item.PendingVerification == null) continue;
+                string? target = GetItemCandidatePaths(item, package.SaveDirectory).FirstOrDefault();
+                if (target == null) continue;
+                foreach (string path in PackageImportTargets.ReservedPaths(target))
+                    if (Files.Contains(path) && !item.CanManageDownloadFile(path, path[target.Length..])) return false;
+            }
+            return true;
         }
 
         internal bool HasSameSelectionPaths(CleanupSnapshot other) =>

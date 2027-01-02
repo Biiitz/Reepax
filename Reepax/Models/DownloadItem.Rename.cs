@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using Reepax.Services.Download;
 using Reepax.Services.Localization;
 using Reepax.Services.Storage;
@@ -15,6 +16,12 @@ public partial class DownloadItem
         Status is DownloadStatus.Downloading or DownloadStatus.InBrowser or DownloadStatus.InBrowserSlot1 or
             DownloadStatus.InBrowserSlot2 or DownloadStatus.SolvingCaptcha or DownloadStatus.WaitingForBrowser ||
         (DownloadEngine.Instance.IsDownloading(Id) && !DownloadEngine.Instance.IsBrowserResponsePaused(Id));
+
+    internal bool RenameBeforeDownload(string name)
+    {
+        PartialFiles ??= new(Id, null, null);
+        return Rename(name, isUserAction: false);
+    }
 
     public bool Rename(string newName, bool isUserAction = true)
     {
@@ -58,9 +65,36 @@ public partial class DownloadItem
         return true;
     }
 
+    internal bool CanManageDownloadFile(string path, string suffix) =>
+        CanManageDownloadFile(path, suffix, out _);
+
+    internal bool CanManageDownloadFile(string path, string suffix, out RejectedDownloadFiles.Identity? identity)
+    {
+        identity = null;
+        if (PendingVerification is { } pending)
+        {
+            if (suffix != "" || pending.FileIdentity == null) return false;
+            identity = RejectedDownloadFiles.CaptureIdentity(path, requireSingleLink: true);
+            return identity == pending.FileIdentity;
+        }
+        if (PartialFiles is { } files)
+        {
+            var expected = suffix switch
+            {
+                ".part" => files.Data,
+                ".part.segments" => files.Checkpoint,
+                _ => null
+            };
+            if (files.ItemId != Id || expected == null) return false;
+            identity = RejectedDownloadFiles.CaptureIdentity(path, requireSingleLink: true);
+            return PartialFileId.From(identity) == expected;
+        }
+        return RejectedFiles?.PartialCollision != true;
+    }
+
     private bool TryRenameFiles(string source, string target)
     {
-        var moves = new List<(string Source, string Target)>();
+        var moves = new List<(string Source, string Target, string Suffix)>();
         bool caseOnly = string.Equals(source, target, StringComparison.OrdinalIgnoreCase);
         foreach (string suffix in new[] { ".part", ".part.segments", "" })
         {
@@ -68,12 +102,24 @@ public partial class DownloadItem
             string to = target + suffix;
             if ((!caseOnly && Path.Exists(to)) || Directory.Exists(from))
                 return false;
-            if (RejectedFiles?.PartialCollision != true && File.Exists(from)) moves.Add((from, to));
+            if (File.Exists(from) && CanManageDownloadFile(from, suffix)) moves.Add((from, to, suffix));
         }
 
-        if (moves.Count > 0 && QueueManager.IsInitialized &&
-            PackageImportTargets.HasOtherOwner(source, this, QueueManager.Instance.Packages))
-            return false;
+        if (moves.Count > 0 && QueueManager.IsInitialized)
+        {
+            var packages = QueueManager.Instance.Packages;
+            if (PackageImportTargets.HasOtherOwner(source, this, packages) ||
+                packages.SelectMany(p => p.ExtractedFiles).Any(file =>
+                    moves.Exists(move => string.Equals(move.Source, file.Path, StringComparison.OrdinalIgnoreCase))))
+                return false;
+        }
+
+        void MoveChecked(string from, string to, string suffix)
+        {
+            if (!CanManageDownloadFile(from, suffix))
+                throw new IOException("The source changed during the rename.");
+            RenameFile(from, to);
+        }
 
         int moved = 0;
         try
@@ -81,7 +127,7 @@ public partial class DownloadItem
             // Keep the completed file at its original location until sidecars are ready.
             foreach (var move in moves)
             {
-                RenameFile(move.Source, move.Target);
+                MoveChecked(move.Source, move.Target, move.Suffix);
                 moved++;
             }
             return true;
@@ -91,7 +137,7 @@ public partial class DownloadItem
             bool restored = true;
             for (int index = moved - 1; index >= 0; index--)
             {
-                try { RenameFile(moves[index].Target, moves[index].Source); }
+                try { MoveChecked(moves[index].Target, moves[index].Source, moves[index].Suffix); }
                 catch (Exception rollbackError) when (rollbackError is IOException or UnauthorizedAccessException)
                 {
                     restored = false;

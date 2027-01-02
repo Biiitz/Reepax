@@ -589,7 +589,7 @@ public partial class BrowserWindowController : IDisposable
         var suggestedFileName = Path.GetFileName(e.ResultFilePath);
         if (!item.IsCustomName && !string.IsNullOrWhiteSpace(suggestedFileName) &&
             !suggestedFileName.Equals("download", StringComparison.OrdinalIgnoreCase) &&
-            item.Rename(suggestedFileName, isUserAction: false))
+            item.RenameBeforeDownload(suggestedFileName))
         {
             var pkg = _queue.Packages.FirstOrDefault(p => p.Id == item.PackageId || p.Items.Contains(item));
             if (pkg is { IsCustomName: false })

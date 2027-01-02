@@ -262,7 +262,28 @@ public sealed partial class BrowserDownloadHandoffTests
             Assert.Equal(expected, item.TotalBytes);
             Assert.Equal(occupied ? 0 : fixture.Source.Bytes.LongLength, item.DownloadedBytes);
             Assert.Equal(occupied ? foreign : fixture.Source.Bytes, File.ReadAllBytes(path));
+            if (occupied) Assert.Empty(MainViewModel.GetItemFilesOnDisk(item));
             Assert.Equal(0, fixture.CompletedPackages);
+        });
+
+    [Fact]
+    public Task NativeBlob_NameHintLeavesTheOccupiedOriginalPathUntouched()
+        => RunAsync(async fixture =>
+        {
+            await fixture.LoadAsync("/start");
+            var item = fixture.Item;
+            item.IsCustomName = false;
+            string original = item.SaveFilePath!;
+            string directory = Directory.CreateDirectory(Path.GetDirectoryName(original)!).FullName;
+            byte[] foreign = [11, 13, 17];
+            File.WriteAllBytes(original, foreign);
+            await DownloadBlobAsync(fixture, "alternate.zip");
+            Assert.True(File.Exists(original));
+            Assert.Equal(foreign, File.ReadAllBytes(original));
+            Assert.True(item.IsReadyForPostProcessing, item.StatusMessage);
+            Assert.Equal(Path.Combine(directory, "alternate.zip"), item.SaveFilePath);
+            Assert.Equal(item.SaveFilePath, Assert.Single(MainViewModel.GetItemFilesOnDisk(item)));
+            Assert.Equal(fixture.Source.Bytes, File.ReadAllBytes(item.SaveFilePath!));
         });
 
     private static async Task DownloadBlobAsync(BrowserHandoffFixture fixture, string suggestedName)

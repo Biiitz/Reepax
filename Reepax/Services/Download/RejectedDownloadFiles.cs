@@ -42,6 +42,13 @@ public sealed class RejectedDownloadFiles
     {
         string? path = item.SaveFilePath;
         if (string.IsNullOrWhiteSpace(path)) return false;
+        // Once the original working pair is back, resume it without deleting committed bytes.
+        if (PartialCollision && Data == null && item.PartialFiles?.Matches(item, path + ".part") == true)
+        {
+            item.RejectedFiles = null;
+            DownloadPersistenceService.Instance.RequestSave();
+            return true;
+        }
         var leases = new List<RelocationFileAccess.SourceLease>();
         try
         {
@@ -62,7 +69,7 @@ public sealed class RejectedDownloadFiles
             foreach (var lease in leases) lease.Dispose();
         }
         item.RejectedFiles = null;
-        item.PartialFiles = null;
+        item.PartialFiles = new(item.Id, null, null);
         item.PartFileLength = null;
         item.DownloadedBytes = 0;
         item.ProgressPercentage = 0;

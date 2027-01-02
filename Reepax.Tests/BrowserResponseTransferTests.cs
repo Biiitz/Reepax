@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using Reepax.Models;
 using Reepax.Services.Download;
 using Reepax.Services.Storage;
+using Reepax.ViewModels;
 
 namespace Reepax.Tests;
 
@@ -336,6 +337,7 @@ public sealed partial class BrowserDownloadHandoffTests
         Assert.Equal(originalPath, fixture.Item.SaveFilePath);
         if (suggestedRename) Assert.False(File.Exists(Path.Combine(fixture.Package.SaveDirectory, "payload.zip")));
         if (partial) Assert.Equal("unrelated-checkpoint", File.ReadAllText(target + ".segments"));
+        Assert.Empty(MainViewModel.GetItemFilesOnDisk(fixture.Item));
         Assert.Equal(0, fixture.PublishedDownloads);
         Assert.Equal(0, fixture.CompletedPackages);
         Assert.False(fixture.Package.HasCompletedNotified);

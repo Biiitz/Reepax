@@ -19,10 +19,11 @@ internal readonly record struct PartialFileId(uint Volume, ulong Index)
         From(RejectedDownloadFiles.CaptureIdentity(path, requireSingleLink: true)) == this;
 }
 
-internal sealed record PartialDownloadFiles(Guid ItemId, PartialFileId Data, PartialFileId? Checkpoint)
+// Until publication, only working files with a recorded identity belong to the item.
+internal sealed record PartialDownloadFiles(Guid ItemId, PartialFileId? Data, PartialFileId? Checkpoint)
 {
     internal bool Matches(DownloadItem item, string part) =>
-        ItemId == item.Id && Data.Matches(part) && MatchesCheckpoint(part + ".segments");
+        ItemId == item.Id && Data?.Matches(part) == true && MatchesCheckpoint(part + ".segments");
 
     internal bool MatchesCheckpoint(string path) =>
         !Path.Exists(path) || Checkpoint?.Matches(path) == true;

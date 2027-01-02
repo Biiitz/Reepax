@@ -56,7 +56,8 @@ public partial class MainViewModel
         return paths;
     }
 
-    internal static IEnumerable<string> GetItemCandidatePaths(DownloadItem item, string? fallbackDirectory, bool includeWorkingFiles = true)
+    internal static IEnumerable<string> GetItemCandidatePaths(DownloadItem item, string? fallbackDirectory,
+        bool includeWorkingFiles = true, bool ownedOnly = false)
     {
         var path = item.SaveFilePath;
         if (string.IsNullOrWhiteSpace(path))
@@ -91,7 +92,8 @@ public partial class MainViewModel
         }
 
         foreach (var candidate in PackageImportTargets.ReservedPaths(fullPath))
-            yield return candidate;
+            if (!ownedOnly || item.CanManageDownloadFile(candidate, candidate[fullPath.Length..]))
+                yield return candidate;
     }
 
     private static string NormalizeCleanupPath(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));

@@ -249,6 +249,8 @@ internal static partial class WindowDownloadFlowWorker
         File.WriteAllBytes(done.SaveFilePath, full);
         File.WriteAllBytes(rest.SaveFilePath + ".part", partial);
         File.WriteAllBytes(rest.SaveFilePath + ".part.segments", segments);
+        Assert.Equal(0L, DownloadEngine.CheckpointBytes(new FileInfo(rest.SaveFilePath + ".part"), rest));
+        PartialDownloadFixture.Bind(rest);
         var package = new DownloadPackage { Name = "Example", SaveDirectory = directory };
         package.AddItems([done, rest]);
         model.Packages.Add(package);
@@ -306,6 +308,8 @@ internal static partial class WindowDownloadFlowWorker
             Assert.Equal(rest.OriginalUrl, resumed.OriginalUrl);
             Assert.Equal(rest.ExpectedChecksum, resumed.ExpectedChecksum);
             Assert.Equal(4, resumed.DownloadedBytes);
+            Assert.Equal(rest.PartialFiles, resumed.PartialFiles);
+            Assert.True(resumed.PartialFiles?.Matches(resumed, resumed.SaveFilePath + ".part"));
             Assert.Equal(full, File.ReadAllBytes(done.SaveFilePath));
             Assert.Equal(partial, File.ReadAllBytes(resumed.SaveFilePath + ".part"));
             Assert.Equal(segments, File.ReadAllBytes(resumed.SaveFilePath + ".part.segments"));

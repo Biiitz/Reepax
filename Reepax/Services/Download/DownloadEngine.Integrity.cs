@@ -218,15 +218,15 @@ public partial class DownloadEngine
     {
         if (string.IsNullOrWhiteSpace(item.SaveFilePath)) return;
         var path = item.SaveFilePath + ".part";
-        if (item.PartialFiles != null && !Path.Exists(path) && !Path.Exists(path + ".segments"))
-            item.PartialFiles = null;
+        if (item.PartialFiles == null || (!Path.Exists(path) && !Path.Exists(path + ".segments")))
+            item.PartialFiles = new(item.Id, null, null);
         NeedsNewPartial(item, path, token);
     }
 
     private static bool NeedsNewPartial(DownloadItem item, string path, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (item.PartialFiles is { } files)
+        if (item.PartialFiles is { Data: not null } files)
         {
             if (!files.Matches(item, path)) throw RejectPartialCollision(item);
             return false;
@@ -243,8 +243,7 @@ public partial class DownloadEngine
 
     private static DownloadDestinationExistsException RejectPartialCollision(DownloadItem item)
     {
-        // Keep ambiguous files in place, even when the item is retried after a restart.
-        item.PartialFiles = null;
+        // A replaced file does not invalidate the identity of its untouched sibling.
         item.PartFileLength = null;
         item.DownloadedBytes = 0;
         item.ProgressPercentage = 0;
