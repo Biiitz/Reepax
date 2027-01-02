@@ -3,6 +3,8 @@ using System.ComponentModel;
 using System.Linq;
 using System.Text.Json;
 using Reepax.Models;
+using Reepax.Services.Download;
+using Reepax.Services.Localization;
 using Reepax.Services.Storage;
 using Reepax.ViewModels;
 using Xunit;
@@ -365,6 +367,132 @@ public class DownloadFilterTests : IDisposable
 
         Assert.False(MainViewModel.MatchesStatusFilter(package, DownloadStatusFilter.Running));
         Assert.True(MainViewModel.MatchesStatusFilter(package, DownloadStatusFilter.Failed));
+    }
+
+    [Fact]
+    public void RunningFilter_IgnoresFailedStatusTextButKeepsIndependentWork()
+    {
+        var package = new DownloadPackage { Status = DownloadStatus.Failed, StatusMessage = "Verifying checksum failed" };
+        Assert.False(MainViewModel.MatchesStatusFilter(package, DownloadStatusFilter.Running));
+        var failed = new DownloadItem { FileName = "failed.bin", Status = DownloadStatus.Failed, StatusMessage = "Prüfsummenfehler" };
+        package.Items.Add(failed);
+        package.Status = DownloadStatus.Queued;
+        package.StatusMessage = string.Empty;
+        Assert.False(MainViewModel.MatchesStatusFilter(package, DownloadStatusFilter.Running));
+
+        package.Status = DownloadStatus.Failed;
+        var child = new DownloadPackage { Name = "Child" };
+        var active = new DownloadItem { FileName = "active.bin", Status = DownloadStatus.Downloading };
+        child.Items.Add(active);
+        package.ClippedPackages.Add(child);
+        Assert.True(MainViewModel.MatchesStatusFilter(package, DownloadStatusFilter.Running));
+        active.Status = DownloadStatus.Paused;
+        child.RecalculateAggregates(force: true);
+        Assert.False(MainViewModel.MatchesStatusFilter(package, DownloadStatusFilter.Running));
+        var extraction = new NextTaskStep { Key = "Extract", State = NextTaskStepState.Running };
+        package.NextTaskSteps.Add(extraction);
+        Assert.True(MainViewModel.MatchesStatusFilter(package, DownloadStatusFilter.Running));
+        extraction.State = NextTaskStepState.Done;
+        Assert.False(MainViewModel.MatchesStatusFilter(package, DownloadStatusFilter.Running));
+        Assert.True(MainViewModel.MatchesStatusFilter(package, DownloadStatusFilter.Failed));
+    }
+
+    [Fact]
+    public void RunningFilter_QueuedFailureIsNotAnActiveVerification()
+    {
+        string previous = LocalizationService.Instance.CurrentLanguage;
+        try
+        {
+            LocalizationService.Instance.CurrentLanguage = "de";
+            var package = new DownloadPackage { AutoExtractArchives = false, AutoPar2Repair = false };
+            var item = new DownloadItem { FileName = "retry.bin", Status = DownloadStatus.Queued };
+            item.SetDownloadFailure(new DownloadFailure
+            {
+                Kind = DownloadFailureKind.ChecksumMismatch, RetryAttempt = 1, RetryLimit = 2
+            });
+            package.Items.Add(item);
+            Assert.False(MainViewModel.MatchesStatusFilter(package, DownloadStatusFilter.Running));
+            item.IsVerifyingIntegrity = true;
+            Assert.True(MainViewModel.MatchesStatusFilter(package, DownloadStatusFilter.Running));
+            item.IsVerifyingIntegrity = false;
+            Assert.False(MainViewModel.MatchesStatusFilter(package, DownloadStatusFilter.Running));
+            Assert.Equal(1, item.FailureDetails?.RetryAttempt);
+        }
+        finally { LocalizationService.Instance.CurrentLanguage = previous; }
+    }
+
+    [Theory]
+    [InlineData(DownloadFailureKind.ChecksumMismatch, "DownloadFailure_Checksum")]
+    [InlineData(DownloadFailureKind.FileAccess, "DownloadFailure_FileAccess")]
+    public void RunningFilter_LocalizedFailuresLeaveTheListAndFilteredOverview(DownloadFailureKind kind, string key)
+    {
+        var overview = _viewModel.Overview;
+        var previousScope = overview.Scope;
+        bool wasShown = overview.IsShown;
+        string previousLanguage = LocalizationService.Instance.CurrentLanguage;
+        var settings = SettingsService.Instance.Settings;
+        bool wasSoundEnabled = settings.EnableErrorSound;
+        try
+        {
+            settings.EnableErrorSound = false;
+            LocalizationService.Instance.CurrentLanguage = "de";
+            var package = new DownloadPackage { Name = "Example", AutoExtractArchives = false, AutoPar2Repair = false };
+            var item = new DownloadItem { FileName = "probe.bin", Status = DownloadStatus.Downloading,
+                RetryCount = settings.MaxAutoRetryOnCorruption };
+            package.Items.Add(item);
+            var other = new DownloadPackage { Name = "Other", IsSelected = true };
+            other.Items.Add(new DownloadItem { FileName = "other.bin", Status = DownloadStatus.Downloading });
+            _viewModel.Packages.Add(package);
+            _viewModel.Packages.Add(other);
+            _viewModel.SelectedStatusFilter = DownloadStatusFilter.Running;
+            overview.IsShown = true;
+            overview.Scope = DownloadOverviewScope.Filtered;
+            overview.SetPresentationActive(true);
+            Assert.Equal(Loc.Format("Overview_Compact", 2, 2), overview.CompactSummary);
+
+            var queue = new QueueManager(subscribeToDownloadEvents: false);
+            queue.OnBackgroundDownloadFailed(item, kind == DownloadFailureKind.ChecksumMismatch
+                ? new DownloadIntegrityException("Mismatch", new InvalidOperationException())
+                : new UnauthorizedAccessException());
+            var failure = Assert.IsType<DownloadFailure>(item.FailureDetails);
+            Assert.Equal(kind, failure.Kind);
+            Assert.Equal(DownloadStatus.Failed, item.Status);
+            Assert.False(item.IsVerifyingIntegrity);
+            foreach (string language in new[] { "de", "en", "de" })
+            {
+                LocalizationService.Instance.CurrentLanguage = language;
+                _viewModel.RecalculateGlobalStats();
+                Assert.Equal(Loc.Get(key), item.StatusMessage);
+                Assert.Equal(Loc.Get(key), item.ErrorMessage);
+                Assert.Same(failure, item.FailureDetails);
+                Assert.True(MainViewModel.MatchesStatusFilter(package, DownloadStatusFilter.Failed));
+                Assert.Same(other, Assert.Single(_viewModel.RootPackages));
+                Assert.Equal(Loc.Format("Overview_Compact", 1, 1), overview.CompactSummary);
+                Assert.True(other.IsSelected);
+            }
+
+            var sibling = new DownloadItem { FileName = "sibling.bin", Status = DownloadStatus.Downloading };
+            package.Items.Add(sibling);
+            _viewModel.RecalculateGlobalStats();
+            Assert.Contains(package, _viewModel.RootPackages);
+            Assert.Equal(Loc.Format("Overview_Compact", 3, 2), overview.CompactSummary);
+            sibling.Status = DownloadStatus.Paused;
+            _viewModel.RecalculateGlobalStats();
+            Assert.Same(other, Assert.Single(_viewModel.RootPackages));
+            Assert.Equal(Loc.Format("Overview_Compact", 1, 1), overview.CompactSummary);
+            _viewModel.SelectedStatusFilter = DownloadStatusFilter.Failed;
+            Assert.Same(package, Assert.Single(_viewModel.RootPackages));
+            Assert.Same(failure, item.FailureDetails);
+            Assert.True(other.IsSelected);
+        }
+        finally
+        {
+            overview.SetPresentationActive(false);
+            overview.Scope = previousScope;
+            overview.IsShown = wasShown;
+            settings.EnableErrorSound = wasSoundEnabled;
+            LocalizationService.Instance.CurrentLanguage = previousLanguage;
+        }
     }
 
     [Fact]

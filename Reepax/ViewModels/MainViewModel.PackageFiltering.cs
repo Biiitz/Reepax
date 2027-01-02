@@ -225,7 +225,7 @@ public partial class MainViewModel
         if (pkg.Status == DownloadStatus.Downloading)
             return true;
 
-        bool hasTerminalResult = pkg.Status == DownloadStatus.Completed ||
+        bool hasTerminalResult = pkg.Status is DownloadStatus.Completed or DownloadStatus.Failed ||
             pkg.NextTaskSteps?.Any(step => step.State == NextTaskStepState.Failed) == true;
         if (!hasTerminalResult && IsRunningStatus(pkg.StatusMessage))
             return true;
@@ -237,8 +237,10 @@ public partial class MainViewModel
         if (pkg.NextTaskSteps != null && pkg.NextTaskSteps.Any(s => s.State == NextTaskStepState.Running))
             return true;
 
+        // Localized failure and retry messages can contain the same words as active work.
         if (pkg.Items != null && pkg.Items.Any(i => i.Status == DownloadStatus.Downloading || i.IsVerifyingIntegrity ||
-            (!hasTerminalResult && IsRunningStatus(i.StatusMessage))))
+            (!hasTerminalResult && i.Status != DownloadStatus.Failed && i.FailureDetails == null &&
+                IsRunningStatus(i.StatusMessage))))
             return true;
 
         if (pkg.ClippedPackages != null && pkg.ClippedPackages.Any(IsRunningPackage))
