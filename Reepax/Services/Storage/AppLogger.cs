@@ -34,7 +34,21 @@ public static class AppLogger
         AppDomain.CurrentDomain.ProcessExit += (_, _) => Flush(1000);
     }
 
-    public static bool IsLoggingEnabled { get; set; } = false;
+    private static volatile bool _isLoggingEnabled;
+    private static volatile int _loggingSession;
+
+    public static bool IsLoggingEnabled
+    {
+        get => _isLoggingEnabled;
+        set
+        {
+            lock (_enqueueLock)
+            {
+                if (value && !_isLoggingEnabled) _loggingSession++;
+                _isLoggingEnabled = value;
+            }
+        }
+    }
 
     public static string LogsDirectory
     {
@@ -95,8 +109,16 @@ public static class AppLogger
         string appDataDirectory = SettingsService.AppDataDirectory;
         string[] emergencyLogPaths = CrashLogService.ResolveEmergencyLogPaths();
         lock (_enqueueLock)
-            if (!IsLoggingEnabled) _logChannel.Writer.TryWrite(new LogItem(null, null, null,
-                () => SettingsService.CleanupLogFiles(logsDirectory, appDataDirectory, emergencyLogPaths)));
+        {
+            if (IsLoggingEnabled) return;
+            int session = _loggingSession;
+            _logChannel.Writer.TryWrite(new LogItem(null, null, null, () =>
+            {
+                // A failed reload can pause logging again while an old cleanup waits for the path gate.
+                if (session == _loggingSession)
+                    SettingsService.CleanupLogFiles(logsDirectory, appDataDirectory, emergencyLogPaths);
+            }));
+        }
     }
 
     private static async Task ProcessQueueAsync()

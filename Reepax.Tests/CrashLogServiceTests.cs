@@ -222,6 +222,108 @@ public class CrashLogServiceTests : IDisposable
         Assert.False(File.Exists(path));
     }
 
+    [Theory]
+    [InlineData("locked")]
+    [InlineData("corrupt")]
+    [InlineData("provisional")]
+    [InlineData("provisional-disabled")]
+    public void SettingsReload_PreservesLogsAndStopsWritingUntilThePreferenceIsKnown(string scenario)
+    {
+        string settings = Path.Combine(_testTempDir, "settings.json");
+        string backup = settings + ".bak";
+        string enabled = SecureAppDataStorage.EncryptString("""{"EnableFileLogging":true}""");
+        File.WriteAllText(settings, enabled);
+        File.WriteAllText(backup, scenario == "provisional-disabled"
+            ? SecureAppDataStorage.EncryptString("""{"EnableFileLogging":false}""") : enabled);
+        var storage = new SettingsService(settings);
+        Assert.True(AppLogger.IsLoggingEnabled);
+        var originals = WriteRegularLogs().ToDictionary(p => p, File.ReadAllBytes);
+
+        if (scenario == "corrupt")
+        {
+            File.WriteAllText(settings, "{");
+            File.WriteAllText(backup, "invalid");
+            storage.LoadSettings();
+        }
+        else
+        {
+            using var primaryLock = File.Open(settings, FileMode.Open, FileAccess.Read, FileShare.None);
+            using var backupLock = scenario == "locked"
+                ? File.Open(backup, FileMode.Open, FileAccess.Read, FileShare.None) : null;
+            storage.LoadSettings();
+        }
+        Assert.Equal(scenario is "locked" or "corrupt", storage.HasSettingsLoadFailed);
+        AppLogger.Info("While settings are unavailable");
+        AppLogger.Flush();
+        AssertUnchanged(originals);
+        Assert.False(AppLogger.IsLoggingEnabled);
+        Assert.False(storage.Settings.EnableFileLogging);
+        var sourceFiles = new[] { settings, backup }.ToDictionary(p => p, File.ReadAllBytes);
+        storage.SaveSettings();
+        AppLogger.Flush();
+        Assert.False(AppLogger.IsLoggingEnabled);
+        AssertUnchanged(sourceFiles);
+        AssertUnchanged(originals);
+
+        File.WriteAllText(settings, enabled);
+        storage.LoadSettings();
+        Assert.False(storage.HasSettingsLoadFailed);
+        Assert.True(AppLogger.IsLoggingEnabled);
+        AssertUnchanged(originals);
+        AppLogger.Info("After successful reload");
+        AppLogger.Flush();
+        Assert.Contains("After successful reload", File.ReadAllText(AppLogger.GetCurrentLogFilePath()));
+        ReloadWithLoggingDisabled();
+        Assert.All(originals.Keys, path => Assert.False(File.Exists(path), path));
+    }
+
+    [Fact]
+    public async Task FailedReload_DoesNotReviveCleanupAfterLoggingWasReenabled()
+    {
+        var model = new MainViewModel(readWindowsAutostart: () => false);
+        Assert.True(model.EnableFileLogging);
+        var originals = WriteRegularLogs().ToDictionary(p => p, File.ReadAllBytes);
+        string settings = Path.Combine(_testTempDir, "settings.json");
+        File.WriteAllText(settings, "{");
+
+        using (await PackagePathOperationGate.Instance.EnterAsync())
+        {
+            model.EnableFileLogging = false;
+            Assert.False(AppLogger.IsLoggingEnabled);
+            AssertUnchanged(originals);
+            model.EnableFileLogging = true;
+            Assert.True(AppLogger.IsLoggingEnabled);
+            Assert.True(new SettingsService(settings).HasSettingsLoadFailed);
+        }
+        AppLogger.Flush();
+        Assert.False(AppLogger.IsLoggingEnabled);
+        AssertUnchanged(originals);
+        ReloadWithLoggingDisabled();
+        Assert.All(originals.Keys, path => Assert.False(File.Exists(path), path));
+    }
+
+    [Fact]
+    public void FailedProfileLoad_OtherSettingsCannotResumeLogging()
+    {
+        string settings = Path.Combine(_testTempDir, "settings.json");
+        var originals = WriteRegularLogs().ToDictionary(p => p, File.ReadAllBytes);
+        AppLogger.IsLoggingEnabled = false;
+        File.WriteAllText(settings, "{");
+        Assert.True(new SettingsService(settings).HasSettingsLoadFailed);
+
+        string other = Directory.CreateDirectory(Path.Combine(_testTempDir, "other")).FullName;
+        string path = Path.Combine(other, "settings.json");
+        File.WriteAllText(path, SecureAppDataStorage.EncryptString("""{"EnableFileLogging":true}"""));
+        var foreign = new SettingsService(path);
+        Assert.True(foreign.Settings.EnableFileLogging);
+        Assert.False(AppLogger.IsLoggingEnabled);
+        foreign.SaveSettings();
+        AppLogger.Info("Unrelated profile");
+        AppLogger.Flush();
+        Assert.False(AppLogger.IsLoggingEnabled);
+        AssertUnchanged(originals);
+    }
+
     [Fact]
     public void EmergencyLog_OnlyCleansTheOriginalFileForTheCurrentProfile()
     {

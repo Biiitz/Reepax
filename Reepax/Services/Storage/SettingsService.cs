@@ -36,6 +36,9 @@ public partial class SettingsService
 
     public AppSettings Settings => _currentSettings;
 
+    private bool IsCurrentProfile => string.Equals(_settingsFilePath,
+        Path.Combine(AppDataDirectory, "settings.json"), StringComparison.OrdinalIgnoreCase);
+
     public SettingsService(string? customSettingsFilePath = null) : this(customSettingsFilePath, null)
     {
     }
@@ -94,6 +97,9 @@ public partial class SettingsService
                 if (_isSettingsDirty) return;
             }
 
+            // A previous opt-in must not log read failures before the current preference is known.
+            if (IsCurrentProfile) AppLogger.IsLoggingEnabled = false;
+
             bool loadedSuccessfully = false;
             _settingsLoad = new ProtectedStorageLoad(_settingsFilePath, _isCustomPath ? null : ProtectedStorageLoad.AskToRetry);
             var raw = _settingsLoad.Read(_settingsFilePath, out bool primaryExists);
@@ -146,6 +152,8 @@ public partial class SettingsService
                             loadedFromBackup.ColumnOrder = AppSettings.SanitizeColumnOrder(loadedFromBackup.ColumnOrder);
                             ArchivePasswordEntry.NormalizeSettings(loadedFromBackup);
                             AppSettings.SanitizeSoundSettings(loadedFromBackup);
+                            // A provisional backup also feeds the settings UI, crash reporter and subsequent saves.
+                            if (_settingsLoad.ConflictPath != null) loadedFromBackup.EnableFileLogging = false;
                             _currentSettings = loadedFromBackup;
                             loadedSuccessfully = true;
                             AppLogger.Warn("Settings successfully restored from backup.");
@@ -190,14 +198,10 @@ public partial class SettingsService
         }
         catch { }
 
-        // A provisional backup cannot authorize deletion of the current profile's logs.
-        if (_settingsLoad.ConflictPath != null) return;
-
-        // Sync logger state with loaded settings
+        // Only a resolved preference from this profile may resume logging or delete reports.
+        if (!IsCurrentProfile || _hasSettingsLoadFailed || _settingsLoad.ConflictPath != null) return;
         AppLogger.IsLoggingEnabled = _currentSettings.EnableFileLogging;
-        // Defaults after a failed read or settings for a different profile cannot authorize deletion.
-        if (!_currentSettings.EnableFileLogging && !_hasSettingsLoadFailed &&
-            string.Equals(_settingsFilePath, Path.Combine(AppDataDirectory, "settings.json"), StringComparison.OrdinalIgnoreCase))
+        if (!_currentSettings.EnableFileLogging)
         {
             CleanupLogFiles();
         }
@@ -337,7 +341,7 @@ public partial class SettingsService
                 catch { }
             }
 
-            AppLogger.IsLoggingEnabled = _currentSettings.EnableFileLogging;
+            if (IsCurrentProfile) AppLogger.IsLoggingEnabled = _currentSettings.EnableFileLogging;
 
             string? tempFile = null;
             try
